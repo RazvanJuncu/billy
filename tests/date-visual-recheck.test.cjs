@@ -62,7 +62,7 @@ test("Independent model reread is bounded, image-grounded, and no unrelated fiel
 });
 test("Extraction persists reconciled dates and auditable corrections, not guessed current year",()=>{
   const i=edge.indexOf("const [dateVisualCorrections,externalChecks]=await Promise.all([");
-  const j=edge.indexOf("const warnings=validate(fields,type,regions,profile);",i);
+  const j=edge.indexOf("const warnings=validate(fields,type,regions,profile,crossContext);",i);
   assert.ok(i>0&&j>i);
   assert.match(edge.slice(i,j),/visuallyRecheckDates\(bytes,mime,fields,regions,timing\)/);
   assert.match(edge,/date_visual_corrections:dateVisualCorrections/);

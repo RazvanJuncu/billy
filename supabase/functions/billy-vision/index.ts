@@ -89,14 +89,26 @@ const ENGLISH_TRANSLATIONS = arraySchema(["field_path","source_text","english_te
 const ENTITY_HINTS = {type:"array",items:{type:"string",enum:[
   "supplier_name","operator_name","property_name","airport","airport_icao"
 ]}};
+// Private supporting observations, never part of editable extraction fields.
+const CROSS_CHECK_ROLES=["aircraft_registration","flight_number","service_date","period_start","period_end",
+  "exchange_rate","foreign_line_net","handling_basic","handling_additional_total","handling_total",
+  "airport_landing","airport_lighting","airport_passenger","airport_security","airport_parking",
+  "airport_total","charge_note_grand_total"];
+const CROSS_CHECK_EVIDENCE=arraySchema(["role","value","page","box_2d","currency","target_currency","line_index"],{
+  role:{type:"string",enum:CROSS_CHECK_ROLES},value:{type:"string"},page:{type:"integer"},
+  box_2d:{type:"array",items:{type:"integer"}},currency:textSchema,target_currency:textSchema,
+  line_index:{type:["integer","null"]}
+});
+const CROSS_CHECK_PROMPT=" For a handling invoice only, collect cross_check_evidence from the visible primary invoice and its clearly linked supporting pages. Return [] when not applicable or ambiguous. Transcribe each independently visible registration, flight number and service date for a single explicitly linked flight, and the explicit invoice billing period endpoints (shared month/year may be repeated only when printed). Capture printed exchange rates with explicit FROM currency and TO target_currency, separately printed foreign line net amounts with their zero-based matching primary invoice line_index ONLY when linkage is clear, and one clearly linked charge note's printed basic handling, additional handling TOTAL, handling total, airport landing/lighting/passenger/security/parking amounts, airport total, and grand total. For airport components explicitly printed as a dash use 0 only when the dash clearly means no charge; never invent missing components or a zero. Do not combine different flights, invoices or charge notes. For every observation provide its source page and bounding box; omit uncertain, inferred, calculated or illegible observations. Use explicit currencies for monetary amounts, null otherwise. Do not emit any unrelated identifiers or banking data. Never calculate a value to complete evidence.";
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
     ...(PROFILE_FIELDS[profile]||[]),...CARD_EVIDENCE_FIELDS])];
   return {type:"object",properties:{...props(fields),
     lines:arraySchema(LINE_FIELDS,props(LINE_FIELDS)),
     notes:{type:"array",items:{type:"string"}},regions:EVIDENCE,
-    document_language:{type:"string"},english_translations:ENGLISH_TRANSLATIONS,entity_check_fields:ENTITY_HINTS},
-    required:[...fields,"lines","notes","regions","document_language","english_translations","entity_check_fields"],additionalProperties:false};
+    document_language:{type:"string"},english_translations:ENGLISH_TRANSLATIONS,entity_check_fields:ENTITY_HINTS,
+     ...(profile==="handling_invoice"?{cross_check_evidence:CROSS_CHECK_EVIDENCE}:{})},
+    required:[...fields,"lines","notes","regions","document_language","english_translations","entity_check_fields",...(profile==="handling_invoice"?["cross_check_evidence"]:[])],additionalProperties:false};
 };
 const CLASSIFIER_SCHEMA = {
   type:"object",properties:{
@@ -779,7 +791,132 @@ function normalizeDocument(document,type,profile="generic_invoice"){
     values,amounts,fuel,line_items,fields,issues};
 }
 
-function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_release":"generic_invoice") {
+// Billy Cross-Check Engine 1.0: deterministic, fail-open for absent evidence,
+// never infer a missing reading, never overwrite a field or upgrade confidence.
+function cleanCrossEvidence(raw){
+  if(!Array.isArray(raw))return [];
+  const out=[],seen=new Set();
+  for(const item of raw.slice(0,100)){
+    if(!item||!CROSS_CHECK_ROLES.includes(item.role)||typeof item.value!=="string"||
+       !item.value.trim()||item.value.length>60||!/^[\p{L}\d.,%+/\-–— ]+$/u.test(item.value)||
+       !Number.isInteger(item.page)||item.page<1||item.page>30)continue;
+    const b=item.box_2d;
+    if(!Array.isArray(b)||b.length!==4||b.some(v=>!Number.isInteger(v)||v<0||v>1000)||b[2]<=b[0]||b[3]<=b[1])continue;
+    const currency=canonicalCurrency(item.currency).value??null,target_currency=canonicalCurrency(item.target_currency).value??null;
+    const line_index=Number.isInteger(item.line_index)&&item.line_index>=0&&item.line_index<200?item.line_index:null;
+    const value=item.value.trim(),key=JSON.stringify([item.role,item.page,b,value,currency,target_currency,line_index]);
+    if(seen.has(key))continue;seen.add(key);
+    out.push({role:item.role,value,page:item.page,box_2d:b,currency,target_currency,line_index});
+  }
+  return out;
+}
+function documentCrossChecks(doc,type,profile,evidence=[]){
+  const checks=[],warnings=[];
+  const number=v=>{const n=canonicalNumber(v).value;return typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<1e12?n:null;};
+  const valid=n=>typeof n==="number"&&Number.isFinite(n);
+  const sum=values=>values.length&&values.every(valid)?values.reduce((a,b)=>a+b,0):null;
+  const round=n=>Math.sign(n)*Math.round((Math.abs(n)+Number.EPSILON)*100)/100;
+  const money=(id,actual,expected,paths,tolerance=.01,pages=[],currency=null)=>{
+    let status="inconclusive",difference=null;
+    if(valid(actual)&&valid(expected)){
+      difference=round(Math.abs(round(actual)-round(expected)));
+      status=difference===0?"consistent":difference<=tolerance?"rounding":"conflict";
+    }
+    checks.push({id,status,paths,pages,actual,expected,difference,tolerance,currency});
+    if(status==="conflict")warnings.push("Cross-check discrepancy: "+paths.join(", ")+" — "+id.replaceAll("_"," ")+"; verify the original.");
+  };
+  if(type==="fuel_release"){
+    const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish),amount=parseFuelQuantity(doc.delivered_quantity);
+    money("fuel_meter_arithmetic",amount,start!==null&&finish!==null&&finish>=start?finish-start:null,
+      ["meter_start","meter_finish","delivered_quantity"],.01);
+    return {version:"1.0",checks,warnings};
+  }
+  if(type!=="invoice")return {version:"1.0",checks,warnings};
+  const rows=Array.isArray(doc.lines)?doc.lines:[];
+  const currency=canonicalCurrency(doc.currency).value;
+  // Preserve the established five-cent invoice tolerances; only use the
+  // conservative typed parser, and never manufacture a check from missing data.
+  const subtotal=number(doc.subtotal),vat=number(doc.vat_total),total=number(doc.grand_total);
+  money("invoice_subtotal_plus_vat",total,sum([subtotal,vat]),["subtotal","vat_total","grand_total"],.05,[],currency);
+  money("invoice_line_net_sum",subtotal,sum(rows.map(r=>number(r.net_amount))),["subtotal",...rows.map((_,i)=>"lines["+i+"].net_amount")],.05,[],currency);
+  rows.forEach((row,i)=>{
+    const p="lines["+i+"].",q=number(row.quantity),unitPrice=resolveLineUnitPrice(row,currency)?.value??number(row.unit_price),net=number(row.net_amount),tax=number(row.vat_amount);
+    money("line_quantity_times_price",net,valid(q)&&valid(unitPrice)?q*unitPrice:null,[p+"quantity",p+"unit_price",p+"net_amount"],.05,[],currency);
+    // Tax codes without an explicitly printed percent are NOT percentages.
+    const raw=String(row.vat_rate??"").trim(),rate=raw.endsWith("%")?number(raw.slice(0,-1)):null;
+    money("line_vat_rate",tax,valid(net)&&valid(rate)&&rate>=0&&rate<=100?net*rate/100:null,[p+"vat_rate",p+"vat_amount",p+"net_amount"],.01,[],currency);
+  });
+  if(rows.length&&rows.every(r=>number(r.vat_amount)!==null))
+    money("invoice_line_vat_sum",vat,sum(rows.map(r=>number(r.vat_amount))),["vat_total",...rows.map((_,i)=>"lines["+i+"].vat_amount")],.05,[],currency);
+  if(profile!=="handling_invoice")return {version:"1.0",checks,warnings};
+  const role=r=>evidence.filter(x=>x.role===r);
+  const pages=items=>[...new Set(items.map(x=>x.page))];
+  const unique=(items,key)=>{const values=[...new Set(items.map(key))];return values.length===1&&values[0]!==null?values[0]:null;};
+  const textKey=(raw,kind)=>{
+    if(kind==="aircraft_registration")return canonicalRegistration(raw).value??null;
+    if(kind==="service_date")return canonicalDate(raw).value??null;
+    const s=String(raw??"").toUpperCase().replace(/[\s-]/g,"");return /^[A-Z0-9]{2,12}$/.test(s)?s:null;
+  };
+  for(const field of ["aircraft_registration","flight_number","service_date"]){
+    const observations=role(field),readings=observations.map(x=>textKey(x.value,field));
+    const selected=textKey(doc[field],field);
+    const comparable=pages(observations).length>=2&&readings.every(x=>x!==null)&&selected!==null;
+    const status=!comparable?"inconclusive":new Set([...readings,selected]).size===1?"consistent":"conflict";
+    checks.push({id:"cross_page_"+field,status,paths:[field],pages:pages(observations)});
+    if(status==="conflict")warnings.push("Cross-check discrepancy: "+field+" differs across linked pages; verify the source.");
+  }
+  const starts=role("period_start"),ends=role("period_end"),service=role("service_date");
+  const from=unique(starts,x=>canonicalDate(x.value).value??null),to=unique(ends,x=>canonicalDate(x.value).value??null);
+  const date=textKey(doc.service_date,"service_date");
+  const dateStatus=!from||!to||!date?"inconclusive":from<=to&&date>=from&&date<=to?"consistent":"conflict";
+  checks.push({id:"service_date_within_billing_period",status:dateStatus,paths:["service_date"],pages:pages([...starts,...ends,...service])});
+  if(dateStatus==="conflict")warnings.push("Cross-check discrepancy: service_date is outside the stated billing period; verify the source.");
+  // Only reconcile explicit EUR/RON pairs in this version. No live FX quotes,
+  // assumptions about rates, inferred currencies or reverse rate guesses.
+  const fx=(from,to)=>{
+    if(!["EUR","RON"].includes(from)||!["EUR","RON"].includes(to)||from===to)return null;
+    return unique(role("exchange_rate").filter(x=>x.currency===from&&x.target_currency===to),
+      x=>{const n=number(x.value);return valid(n)&&n>0?n:null;});
+  };
+  rows.forEach((row,i)=>{
+    const items=role("foreign_line_net").filter(x=>x.line_index===i);
+    const fromCurrency=unique(items,x=>x.currency),source=unique(items,x=>number(x.value)),rate=fx(fromCurrency,currency);
+    money("foreign_line_conversion",number(row.net_amount),valid(source)&&valid(rate)?source*rate:null,
+      ["lines["+i+"].net_amount"],.01,pages([...items,...role("exchange_rate")]),currency);
+  });
+  const chargeRoles=["handling_basic","handling_additional_total","handling_total","airport_landing","airport_lighting","airport_passenger","airport_security","airport_parking","airport_total","charge_note_grand_total"];
+  const note=evidence.filter(x=>chargeRoles.includes(x.role));
+  // Mixed notes / currencies are not a single financial event. Abstain.
+  const noteCurrency=unique(note,x=>x.currency),singleNote=pages(note).length===1&&["EUR","RON"].includes(noteCurrency);
+  const amount=r=>singleNote?unique(role(r),x=>number(x.value)):null;
+  money("charge_note_handling_total",amount("handling_total"),sum([amount("handling_basic"),amount("handling_additional_total")]),["subtotal"],.01,pages(note),noteCurrency);
+  money("charge_note_airport_total",amount("airport_total"),sum(["airport_landing","airport_lighting","airport_passenger","airport_security","airport_parking"].map(amount)),["subtotal"],.01,pages(note),noteCurrency);
+  const noteTotal=amount("charge_note_grand_total"),rate=fx(noteCurrency,currency);
+  money("charge_note_grand_total_conversion",total,valid(noteTotal)?noteCurrency===currency?noteTotal:valid(rate)?noteTotal*rate:null:null,["grand_total"],.05,pages([...note,...role("exchange_rate")]),currency);
+  // Only use explicitly linked supporting amounts for line reconciliation.
+  for(const [id,roles] of [["handling_charge_to_invoice",["handling_total"]],["landing_charge_to_invoice",["airport_landing"]],["passenger_security_to_invoice",["airport_passenger","airport_security"]]]){
+    const linked=roles.flatMap(role),index=unique(linked,x=>x.line_index),foreign=role("foreign_line_net").filter(x=>x.line_index===index&&x.currency===noteCurrency);
+    if(!singleNote||index===null||!rows[index]||roles.some(r=>role(r).length===0))continue;
+    money(id,unique(foreign,x=>number(x.value)),sum(roles.map(amount)),["lines["+index+"].net_amount"],.01,pages([...linked,...foreign]),noteCurrency);
+  }
+  return {version:"1.0",checks,warnings};
+}
+async function saveCrossCheckAudit(principal,id,phase,evidence,audit){
+  try{
+    await database(principal,"POST","document_cross_check_audit",{on_conflict:"document_id,phase"},{
+      document_id:id,organization_id:principal.organization_id,phase,evidence,report:audit
+    },"resolution=merge-duplicates,return=representation");
+  }catch{console.warn("Billy cross-check audit unavailable; document review remains available.");}
+}
+async function loadCrossCheckEvidence(principal,id){
+  try{
+    const rows=await database(principal,"GET","document_cross_check_audit",{select:"evidence",document_id:"eq."+id,
+      organization_id:"eq."+principal.organization_id,phase:"eq.extracted",limit:"1"});
+    return cleanCrossEvidence(rows?.[0]?.evidence);
+  }catch{console.warn("Billy cross-check evidence unavailable during approval.");return [];}
+}
+
+function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_release":"generic_invoice",crossContext=null) {
   const warnings=[];
   if(type==="fuel_release"){
     for(const [key,label] of [["aircraft_registration","Aircraft registration"],["delivered_quantity","Delivered fuel quantity"],["quantity_unit","Fuel quantity unit"],["delivery_date","Fuel delivery date"]]){
@@ -837,7 +974,9 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     const reason=typeof region.visual_reason==="string"&&region.visual_reason.trim()?" ("+region.visual_reason.slice(0,120)+")":"";
     warnings.push("Needs verification: "+field+" has "+quality.replaceAll("_"," ")+" source evidence"+reason+".");
   }
-  return [...new Set(warnings)].slice(0,60);
+  const cross=documentCrossChecks(doc,type,profile,crossContext?.evidence||[]);
+  if(crossContext)crossContext.report=cross;
+  return [...new Set([...cross.warnings,...warnings])].slice(0,60);
 }
 function mimeOf(name,bytes){
   const ext=(name.split(".").pop()||"").toLowerCase(),mime=MIME.get(ext);
@@ -1851,6 +1990,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     contents:[{role:"user",parts:[
       {text:INSTRUCTIONS+" Extraction profile: "+profile+". Expense category: "+
         classification.expense_category+". "+PROFILE_INSTRUCTIONS[profile]+
+        (profile==="handling_invoice"&&!nestedPrimary?CROSS_CHECK_PROMPT:profile==="handling_invoice"?" Return cross_check_evidence=[].":"")+
         " The classification name does not justify inferring text not present on the paper."+
         (nestedPrimary?" IMPORTANT: A separate document is physically attached/overlaid on this PRIMARY page. "+
           "Extract only the large underlying PRIMARY document. Ignore all data printed on the smaller overlaid paper. "+
@@ -1879,13 +2019,14 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   timing.recordProvider("extraction",google,response);
   timing.mark("extraction_ai_ms",extractionStarted);
   const parsingStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  let fields,sourceDoc,regions,translation,identityHints=[];
+  let fields,sourceDoc,regions,translation,identityHints=[],crossEvidence=[];
   try{
     const message=(response.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
     const parsed=JSON.parse(message);
     regions=cleanRegions(parsed.regions,type);
     const {regions: _evidence,document_language:_language,
-      english_translations:_translations,entity_check_fields:_identityHints,...structured}=parsed;
+      english_translations:_translations,entity_check_fields:_identityHints,cross_check_evidence:_crossEvidence,...structured}=parsed;
+     crossEvidence=profile==="handling_invoice"&&!nestedPrimary?cleanCrossEvidence(_crossEvidence):[];
     identityHints=Array.isArray(_identityHints)?
       _identityHints.filter(path=>Object.hasOwn(PUBLIC_ENTITY_FIELDS,path)).slice(0,MAX_AUTO_ENTITY_LOOKUPS):[];
     sourceDoc=cleanDoc(structured,type);
@@ -1921,7 +2062,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   ]);
   timing.mark("verification_wall_ms",verificationStarted);
   const validationStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  const warnings=validate(fields,type,regions,profile);
+  const crossContext={evidence:crossEvidence};
+  const warnings=validate(fields,type,regions,profile,crossContext);
   const normalized=normalizeDocument(fields,type,profile);
   timing.mark("validation_ms",validationStarted);
   const usage={
@@ -1945,6 +2087,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
       ...(nestedPrimary?{nested_primary:true}:{})},
     model_name:extractionModel,token_usage:usage
   });
+  await saveCrossCheckAudit(principal,id,"extracted",crossEvidence,crossContext.report);
   timing.mark("db_write_ms",saveStarted);
   if(backgroundChildren.length){
     const stageStarted=(typeof performance==="undefined"?Date.now():performance.now());
@@ -2186,8 +2329,14 @@ async function approve(req,principal){
   // stale AI legibility warnings after an operator has explicitly resolved them.
   // Arithmetic and other deterministic checks still evaluate the approved values.
   const approvalRegions=(source.regions_data||[]).filter(row=>!operatorVerified.has(row.field_path));
+  let approvalEvidence=await loadCrossCheckEvidence(principal,source.id);
+  // Index-based foreign-line links remain valid only when row identity/order
+  // has not changed. Do not compare a removed or re-ordered invoice line.
+  if(data.document_type==="invoice")approvalEvidence=approvalEvidence.filter(item=>item.line_index===null||
+    (checked.lines?.[item.line_index]?.description&&checked.lines[item.line_index].description===source.extracted_data?.lines?.[item.line_index]?.description));
+  const crossContext={evidence:approvalEvidence};
   const warnings=validate(checked,data.document_type,approvalRegions,
-    source.review_metadata?.classification?.profile);
+    source.review_metadata?.classification?.profile,crossContext);
   const approvedNormalized=normalizeDocument(checked,data.document_type,
     source.review_metadata?.classification?.profile);
   const reviewMetadata={
@@ -2213,6 +2362,7 @@ async function approve(req,principal){
     approved_at:new Date().toISOString(),approved_by:principal.user_id
   });
   if(!Array.isArray(updated)||updated.length!==1)return error("This document was already approved.",409);
+  await saveCrossCheckAudit(principal,source.id,"approved",approvalEvidence,crossContext.report);
   // Registration is based on the FINAL approved reading, never raw extraction.
   // An unavailable directory must not silently invalidate the saved approval.
   let vendorRegistration="skipped";
