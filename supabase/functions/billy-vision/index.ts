@@ -1158,7 +1158,7 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
   const payload={
     contents:[{role:"user",parts:[{text:CLASSIFIER_PROMPT},
       {inline_data:{mime_type:mime,data:b64(bytes)}}]}],
-    generationConfig:{responseMimeType:"application/json",responseJsonSchema:CLASSIFIER_SCHEMA,maxOutputTokens:2048,thinkingConfig:{thinkingLevel:"LOW"}},
+    generationConfig:{responseMimeType:"application/json",responseJsonSchema:CLASSIFIER_SCHEMA,maxOutputTokens:4096,thinkingConfig:{thinkingLevel:"LOW"}},
     store:false
   };
   for(let attempt=0;attempt<2;attempt++){
@@ -1511,7 +1511,7 @@ async function extract(req,principal,authMs=0){
     ]}],
     generationConfig:{responseMimeType:"application/json",
       responseJsonSchema:type==="invoice"?invoiceSchemaFor(profile):FUEL_SCHEMA,
-      maxOutputTokens:16384},
+      maxOutputTokens:16384,thinkingConfig:{thinkingLevel:"LOW"}},
     store:false
   };
   timing.count("extraction_calls");
