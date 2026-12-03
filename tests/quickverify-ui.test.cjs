@@ -61,6 +61,7 @@ function fakeDocument(){
         this.append(...children);
       },
       get firstChild(){return this.children[0]||null;},
+      contains(candidate){return this===candidate||this.children.some(child=>child.contains(candidate));},
       setAttribute(name,value){this.attrs[name]=String(value);},
       addEventListener(type,cb){
         if(!this.listeners.has(type))this.listeners.set(type,[]);
@@ -102,6 +103,7 @@ function simulate(options={}){
     subtotal:null,vat_total:null,grand_total:"119.00",lines:[],notes:[]
   };
   if(options.missing)copied[options.missing]=null;
+  if(options.reviewPlan)copied.issue_date="09.11.2026";
   const rawRegion=(path,clarity)=>({
     field_path:path,visual_clarity:clarity,page:1,box_2d:[100,200,150,390],
     alternate_readings:[],visual_reason:"Faint ink"
@@ -140,12 +142,15 @@ function simulate(options={}){
   class Event{
     constructor(type,opts={}){this.type=type;this.bubbles=!!opts.bubbles;}
   }
-  vm.runInNewContext(ramp,{window,document:dom.document,structuredClone,Event,console});
+  class FormData {set(){}}
+  vm.runInNewContext(ramp,{window,document:dom.document,structuredClone,Event,console,AbortController,FormData,fetch:options.fetch});
   const result={
     document_type:"invoice",invoice:copied,
     regions:[rawRegion("invoice_number","ambiguous"),rawRegion("grand_total","slight_uncertainty")],
-    validation_warnings:[],translation:null
+    validation_warnings:[],translation:null,
+    ...(options.reviewPlan?{review_verification:{date_paths:["issue_date"],entity_paths:[]},extraction_id:"test"}:{})
   };
+  if(options.reviewPlan){result.regions.push(rawRegion("issue_date","slight_uncertainty"));result.validation_warnings.push("Needs verification: issue_date is awaiting independent review-time verification; confirm the source if needed.");}
   window.BillyReview.render(result,"https://example.supabase.co/functions/v1/billy-vision",
     async()=>({}),{name:"scan.jpg",type:"image/jpeg"});
   const find=cls=>dom.root.querySelector("."+cls);
@@ -387,4 +392,39 @@ test("Confidence v1 logs initial risk and final operator action without document
   assert.equal(confirmed.action,"confirmed");
   assert.equal(JSON.stringify(after).includes("INV-42"),false);
   assert.equal(JSON.stringify(after).includes("119.00"),false);
+});
+
+test("Deferred matching date clears an untouched flag while human review can proceed",async()=>{
+  let respond;
+  const pending=new Promise(resolve=>{respond=resolve;});
+  const h=simulate({reviewPlan:true,fetch:()=>pending});
+  assert.match(h.segment("issue_date").className,/ramp-yellow/);
+  assert.match(h.segment("invoice_number").className,/ramp-red/);
+  // A separate unresolved field remains fully operable during the request.
+  h.segment("invoice_number").click();h.find("ramp-confirm").click();
+  assert.match(h.segment("invoice_number").className,/ramp-blue/);
+  respond({ok:true,json:async()=>({status:"complete",confirmed_paths:["issue_date"],date_suggestions:[],external_checks:{checks:[]}})});
+  await new Promise(resolve=>setImmediate(resolve));
+  // The flow may automatically focus the next unresolved date. In that case
+  // it deliberately preserves the human's active editor rather than repaint it.
+  if(h.find("ramp-field-title").textContent.startsWith("Issue date"))assert.match(h.segment("issue_date").className,/ramp-yellow/);
+  else assert.match(h.segment("issue_date").className,/ramp-green/);
+  assert.equal(h.sourceDraft.issue_date,"09.11.2026");
+});
+test("A late conflicting reread never overwrites an operator-confirmed date",async()=>{
+  let respond;
+  const pending=new Promise(resolve=>{respond=resolve;});
+  const h=simulate({reviewPlan:true,fetch:()=>pending});
+  h.segment("issue_date").click();h.find("ramp-confirm").click();
+  assert.match(h.segment("issue_date").className,/ramp-blue/);
+  respond({ok:true,json:async()=>({status:"complete",confirmed_paths:[],date_suggestions:[{field_path:"issue_date",verified_date:"09.11.2020"}],external_checks:{checks:[]}})});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(h.segment("issue_date").className,/ramp-blue/);
+  assert.equal(h.sourceDraft.issue_date,"09.11.2026");
+});
+test("Matching reread automatically clears an unopened date without a second UI interaction",async()=>{
+  const h=simulate({reviewPlan:true,fetch:async()=>({ok:true,json:async()=>({status:"complete",confirmed_paths:["issue_date"],date_suggestions:[],external_checks:{checks:[]}})})});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(h.segment("issue_date").className,/ramp-green/);
+  assert.equal(h.sourceDraft.issue_date,"09.11.2026");
 });

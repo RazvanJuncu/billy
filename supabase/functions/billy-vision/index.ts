@@ -2062,7 +2062,8 @@ function reviewVerificationWarnings(plan){
 }
 function reviewWarningRelated(w,path){
   const s=String(w).toLowerCase();
-  return s.includes(path.toLowerCase())||s.includes(path.replaceAll("_"," ").toLowerCase());
+  return s.includes(path.toLowerCase())||s.includes(path.replaceAll("_"," ").toLowerCase())||
+    (["check_in_date","check_out_date"].includes(path)&&/check-out is before check-in/.test(s));
 }
 function reviewVerifiedPaths(source,updates,warnings,normalized,externalChecks,plan){
   const issues=normalized?.issues||[],allowed=new Set(plan?.date_paths||[]);
@@ -2109,11 +2110,16 @@ async function runReviewVerification(req,principal){
   const fields=structuredClone(source.extracted_data),regions=structuredClone(source.regions_data||[]);
   const profile=source.review_metadata?.classification?.profile||"generic_invoice";
   try{
+    const began=performance.now();
     const [updates,external]=await Promise.all([
-      plan.date_paths.length?visuallyRecheckDates(bytes,mime,fields,regions,timer).catch(()=>[]):Promise.resolve([]),
-      plan.entity_paths.length?autoVerifyEntities(fields,regions,plan.identity_hints||[]).catch(()=>({checks:[],attempts:0,search_queries_count:0})):
-        Promise.resolve({checks:[],attempts:0,search_queries_count:0})
+      (async()=>{const t=performance.now();try{return plan.date_paths.length?await visuallyRecheckDates(bytes,mime,fields,regions,timer):[];}
+        catch{return [];}finally{timer.mark("date_recheck_ms",t);}})(),
+      (async()=>{const t=performance.now();try{
+        const result=plan.entity_paths.length?await autoVerifyEntities(fields,regions,plan.identity_hints||[]):{checks:[],attempts:0,search_queries_count:0};
+        timer.count("entity_lookup_calls",result.attempts);return result;
+      }catch{return {checks:[],attempts:0,search_queries_count:0};}finally{timer.mark("entity_verification_ms",t);}})()
     ]);
+    timer.mark("verification_wall_ms",began);
     // Do not evaluate a different reread as though it had been accepted:
     // recompute consistency only on unchanged source values.
     const accepted=updates.filter(u=>plan.date_paths.includes(u.field_path)&&u.verified_date===source.extracted_data[u.field_path]);

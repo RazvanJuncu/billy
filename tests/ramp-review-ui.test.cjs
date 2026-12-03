@@ -255,7 +255,7 @@ test("Mathematical promotion is silent, yellow-only, and reversible after an edi
 test("review-time verification never overwrites human input and does not gate manual approval",()=>{
   assert.match(ramp,/void verifyWhileReviewing\(\)/);
   assert.match(ramp,/touched\.has\(p\)\|\|humanReviewed\.has\(p\)\|\|documentEdited\|\|selected===p/);
-  assert.match(ramp,/reviewActive=false;controller\.abort\(\)/);
+  assert.match(ramp,/reviewActive=false;controller\?\.abort\(\)/);
   assert.match(ramp,/approvalStarted\|\|!root\.contains\(compact\)/);
   assert.match(ramp,/const readyToApprove=\(\)=>!busy&&allResolved\(\)/);
   assert.match(ramp,/verifiedDuringReview\.clear\(\)/);

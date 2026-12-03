@@ -273,11 +273,11 @@
     const verificationPlan=result.review_verification;
     const verifiedDuringReview=new Map(),touched=new Set();
     let reviewActive=true,approvalStarted=false,documentEdited=false,verificationPending=false;
-    const controller=new AbortController();
+    const controller=verificationPlan?new AbortController():null;
     let busy=false;
     let selected=null,editMode=false;
     const cropper=window.BillyQuickVerifyCrop?.create(sourceFile)||null;
-    disposeActiveCrop=()=>{reviewActive=false;controller.abort();cropper?.dispose();};
+    disposeActiveCrop=()=>{reviewActive=false;controller?.abort();cropper?.dispose();};
     // The original detailed UI remains functional, but is hidden by default.
     const advanced=create("section","ramp-advanced");
     advanced.hidden=true;
@@ -399,6 +399,7 @@
     // Adding/removing rows changes the dependency graph. Restore original
     // uncertainty rather than using a proof bound to the old row indexes.
     advanced.addEventListener("click",event=>{
+      if(event.target?.closest?.(".review-approve")&&readyToApprove())approvalStarted=true;
       if(!event.target?.closest?.(".review-add-line, .line-remove"))return;
       invalidateMathematicalPromotions(state,originalDecisions);
       documentEdited=true;
@@ -418,7 +419,7 @@
     const readyToApprove=()=>!busy&&allResolved();
     window.BillyReview.canApprove=readyToApprove;
     window.BillyReview.rampAudit=()=>({
-      ai_recheck_count:0,
+      ai_recheck_count:0, // No post-confirmation AI review; deferred checks have their own backend audit.
       confidence_engine:{
         version:"1.0",
         field_reviews:paths.slice(0,180).map(field_path=>{
