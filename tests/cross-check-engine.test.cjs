@@ -40,3 +40,23 @@ test("no additional provider call, audit not returned as document data, approval
   assert.match(edge,/saveCrossCheckAudit\(principal,source.id,"approved",approvalEvidence,crossContext.report\)/);
   assert.doesNotMatch(edge,/review_metadata:\{[^}]*crossEvidence/);
 });
+test("partial charge note cannot reconcile an entire multi-line invoice",()=>{
+  const changed=structuredClone(invoice);
+  changed.lines.push({description:"Another unrelated service",quantity:"1",unit_price:"100.00",net_amount:"100.00",vat_rate:"0%",vat_amount:"0.00"});
+  changed.subtotal="300.00";changed.grand_total="342.00";
+  const report=ctx.run(changed,"invoice","handling_invoice",evidence);
+  assert.equal(byId(report,"charge_note_grand_total_conversion").status,"inconclusive");
+  assert.ok(!report.warnings.some(w=>w.includes("charge note grand total conversion")));
+});
+test("fuel arithmetic pass is private and a real mismatch remains actionable",()=>{
+  const fuel={meter_start:"100",meter_finish:"200",delivered_quantity:"100"};
+  const report=ctx.run(fuel,"fuel_release","fuel_release");
+  assert.equal(byId(report,"fuel_meter_arithmetic").status,"consistent");
+  assert.equal(report.warnings.length,0);
+  assert.ok(ctx.run({...fuel,delivered_quantity:"101"},"fuel_release","fuel_release").warnings.some(w=>w.includes("Meter mismatch")));
+});
+test("unit-aware invoice arithmetic abstains when incompatible units are printed",()=>{
+  const changed=structuredClone(invoice);
+  changed.lines[0]={...changed.lines[0],quantity:"2 t",unit_price:"100.00 RON/h"};
+  assert.equal(byId(ctx.run(changed,"invoice","generic_invoice"),"line_quantity_times_price").status,"inconclusive");
+});

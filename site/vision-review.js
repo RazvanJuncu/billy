@@ -74,7 +74,7 @@ let fieldKeys=invoiceFieldKeys,lineKeys=invoiceLineKeys,documentType="invoice",e
 let original=null,draft=null,sha="",api="",approved=false,approveButton=null,notice=null,exportPanel=null,auditMeta=null,approvalResult=null;
 const node=(tag,cls="",content)=>{const e=document.createElement(tag);e.className=cls;if(content!==undefined)e.textContent=content;return e;};
 const textbox=(value,onUpdate,cls="review-input",path=null)=>{const e=node("input",cls);e.type="text";e.value=value??"";e.autocomplete="off";if(path)e.dataset.evidencePath=path;e.addEventListener("input",()=>{onUpdate(e.value||null);dirty();});return e;};
-function dirty(){approved=false;if(approveButton){approveButton.disabled=false;approveButton.textContent="Approve document";}if(notice)notice.textContent="Changes not submitted. Verify the values against the original.";if(exportPanel)exportPanel.hidden=true;const meter=document.querySelector(".review-meter-check");if(meter&&documentType==="fuel_release")meter.textContent=localMeterCheck(draft);}
+function dirty(){approved=false;if(approveButton){approveButton.disabled=false;approveButton.textContent="Approve document";}if(notice)notice.textContent="Changes not submitted. Verify the values against the original.";if(exportPanel)exportPanel.hidden=true;const meter=document.querySelector(".review-meter-check");if(meter&&documentType==="fuel_release"){meter.textContent=localMeterCheck(draft);meter.hidden=!meter.textContent;}}
 function download(text,name,mime){const u=URL.createObjectURL(new Blob([text],{type:mime}));const a=node("a");a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);}
 function escapeCell(value){const s=String(value??"");const dangerous=/^\s*[=+@]/.test(s) || (/^\s*-/.test(s) && !/^\s*-\d+(?:[.,]\d+)?\s*$/.test(s));const safe=dangerous?"'"+s:s;return '"'+safe.replaceAll('"','""')+'"';}
 // Presentation-only conservative fallback for pre-normalization records.
@@ -192,7 +192,7 @@ function localMeterCheck(doc){
   const quantity=/^\d{1,3}(?:,\d{3})+$/.test(raw)?Number(raw.replace(/,/g,"")):Number(raw.replace(/\s*(?:GAL|GALLONS|LITRES|LITERS|LTR|L)$/i,"").trim().replace(",","."));
   if(!Number.isFinite(quantity)||!raw)return "Meter difference: "+difference+". Delivered quantity missing or unreadable.";
   return Math.abs(difference-quantity)<=0.01
-    ? "Meter check: "+difference+" matches delivered quantity. Verify original digits visually; arithmetic is not OCR proof."
+    ? "" // A passing check stays silent; arithmetic is not OCR proof.
     : "METER MISMATCH: "+difference+" calculated from readings vs "+doc.delivered_quantity+" delivered. Needs verification.";
 }
 function render(result,endpoint,authHeaders,sourceFile=null){
@@ -228,7 +228,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
  rawButton.type="button";rawButton.addEventListener("click",exportRawJSON);
  root.appendChild(rawButton);
  const flaggedPaths=new Set((result.regions||[]).filter(region=>region?.visual_clarity!=="clear").map(region=>region.field_path));
- const warnings=result.validation_warnings||[];
+ const warnings=(result.validation_warnings||[]).filter(w=>!/^Meter arithmetic matches \(/i.test(String(w)));
  const warn=node("div","review-warnings");
  warn.append(node("strong","",warnings.length?warnings.length+" initial AI warnings require review":"No initial validation warnings detected"),node("p","",warnings.join(" · ")||"This does not prove that extraction is correct. Check each field."));root.appendChild(warn);
  const grid=node("div","review-grid");
@@ -245,7 +245,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
    grid.appendChild(label);
  });root.appendChild(grid);
  const meterNote=node("p","review-meter-check","");
- if(documentType==="fuel_release"){meterNote.textContent=localMeterCheck(draft);root.appendChild(meterNote);}
+ if(documentType==="fuel_release"){meterNote.textContent=localMeterCheck(draft);meterNote.hidden=!meterNote.textContent;root.appendChild(meterNote);}
 
  const heading=node("div","review-list-header");heading.appendChild(node("strong","",documentType==="fuel_release"?"Handwritten fields":entryTitle));const add=node("button","review-add-line",documentType==="fuel_release"?"+ Add handwritten field":"+ Add line");add.type="button";heading.appendChild(add);root.appendChild(heading);
  const scroll=node("div","review-table-scroll");const table=node("table","review-items");const head=node("thead");const hrow=node("tr");lineKeys.forEach(x=>hrow.appendChild(node("th","",x[1])));hrow.appendChild(node("th","",""));head.appendChild(hrow);table.appendChild(head);

@@ -99,7 +99,7 @@ const CROSS_CHECK_EVIDENCE=arraySchema(["role","value","page","box_2d","currency
   box_2d:{type:"array",items:{type:"integer"}},currency:textSchema,target_currency:textSchema,
   line_index:{type:["integer","null"]}
 });
-const CROSS_CHECK_PROMPT=" For a handling invoice only, collect cross_check_evidence from the visible primary invoice and its clearly linked supporting pages. Return [] when not applicable or ambiguous. Transcribe each independently visible registration, flight number and service date for a single explicitly linked flight, and the explicit invoice billing period endpoints (shared month/year may be repeated only when printed). Capture printed exchange rates with explicit FROM currency and TO target_currency, separately printed foreign line net amounts with their zero-based matching primary invoice line_index ONLY when linkage is clear, and one clearly linked charge note's printed basic handling, additional handling TOTAL, handling total, airport landing/lighting/passenger/security/parking amounts, airport total, and grand total. For airport components explicitly printed as a dash use 0 only when the dash clearly means no charge; never invent missing components or a zero. Do not combine different flights, invoices or charge notes. For every observation provide its source page and bounding box; omit uncertain, inferred, calculated or illegible observations. Use explicit currencies for monetary amounts, null otherwise. Do not emit any unrelated identifiers or banking data. Never calculate a value to complete evidence.";
+const CROSS_CHECK_PROMPT=" For a handling invoice only, collect cross_check_evidence from the visible primary invoice and its clearly linked supporting pages. Return [] when not applicable or ambiguous. Transcribe each independently visible registration, flight number and service date for a single explicitly linked flight, and the explicit invoice billing period endpoints (shared month/year may be repeated only when printed). Capture printed exchange rates with explicit FROM currency and TO target_currency, separately printed foreign line net amounts with their zero-based matching primary invoice line_index ONLY when linkage is clear, and one clearly linked charge note's printed basic handling, additional handling TOTAL, handling total, airport landing/lighting/passenger/security/parking amounts, airport total, and grand total. For airport components explicitly printed as a dash use 0 only when the dash clearly means no charge; never invent missing components or a zero. For handling_total and each airport component, supply line_index only if it explicitly corresponds to the primary invoice line; otherwise null. Do not combine different flights, invoices or charge notes. For every observation provide its source page and bounding box; omit uncertain, inferred, calculated or illegible observations. Use explicit currencies for monetary amounts, null otherwise. Do not emit any unrelated identifiers or banking data. Never calculate a value to complete evidence.";
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
     ...(PROFILE_FIELDS[profile]||[]),...CARD_EVIDENCE_FIELDS])];
@@ -804,7 +804,14 @@ function cleanCrossEvidence(raw){
     if(!Array.isArray(b)||b.length!==4||b.some(v=>!Number.isInteger(v)||v<0||v>1000)||b[2]<=b[0]||b[3]<=b[1])continue;
     const currency=canonicalCurrency(item.currency).value??null,target_currency=canonicalCurrency(item.target_currency).value??null;
     const line_index=Number.isInteger(item.line_index)&&item.line_index>=0&&item.line_index<200?item.line_index:null;
-    const value=item.value.trim(),key=JSON.stringify([item.role,item.page,b,value,currency,target_currency,line_index]);
+    const value=item.value.trim();
+    const identifier=item.role==="aircraft_registration"?canonicalRegistration(value).value:
+      item.role==="flight_number"?canonicalFlight(value).value:null;
+    if(["aircraft_registration","flight_number"].includes(item.role)&&!identifier)continue;
+    if(["service_date","period_start","period_end"].includes(item.role)&&!canonicalDate(value).value)continue;
+    if(!["aircraft_registration","flight_number","service_date","period_start","period_end"].includes(item.role)&&
+       (canonicalNumber(value).value==null||!currency))continue;
+    const key=JSON.stringify([item.role,item.page,b,value,currency,target_currency,line_index]);
     if(seen.has(key))continue;seen.add(key);
     out.push({role:item.role,value,page:item.page,box_2d:b,currency,target_currency,line_index});
   }
@@ -816,19 +823,25 @@ function documentCrossChecks(doc,type,profile,evidence=[]){
   const valid=n=>typeof n==="number"&&Number.isFinite(n);
   const sum=values=>values.length&&values.every(valid)?values.reduce((a,b)=>a+b,0):null;
   const round=n=>Math.sign(n)*Math.round((Math.abs(n)+Number.EPSILON)*100)/100;
-  const money=(id,actual,expected,paths,tolerance=.01,pages=[],currency=null)=>{
+  const money=(id,actual,expected,paths,tolerance=.01,pages=[],currency=null,rawUnits=false)=>{
     let status="inconclusive",difference=null;
     if(valid(actual)&&valid(expected)){
-      difference=round(Math.abs(round(actual)-round(expected)));
+      difference=rawUnits?Math.abs(actual-expected):round(Math.abs(round(actual)-round(expected)));
       status=difference===0?"consistent":difference<=tolerance?"rounding":"conflict";
     }
     checks.push({id,status,paths,pages,actual,expected,difference,tolerance,currency});
-    if(status==="conflict")warnings.push("Cross-check discrepancy: "+paths.join(", ")+" — "+id.replaceAll("_"," ")+"; verify the original.");
+    if(status==="conflict"&&id!=="fuel_meter_arithmetic")warnings.push("Cross-check discrepancy: "+paths.join(", ")+" — "+id.replaceAll("_"," ")+"; verify the original.");
+    return status;
   };
   if(type==="fuel_release"){
     const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish),amount=parseFuelQuantity(doc.delivered_quantity);
-    money("fuel_meter_arithmetic",amount,start!==null&&finish!==null&&finish>=start?finish-start:null,
-      ["meter_start","meter_finish","delivered_quantity"],.01);
+    const result=money("fuel_meter_arithmetic",amount,start!==null&&finish!==null&&finish>=start?finish-start:null,
+      ["meter_start","meter_finish","delivered_quantity"],.01,[],null,true);
+    if(start!==null&&finish!==null){
+      if(finish<start)warnings.push("Meter finish is less than start: verify a possible rollover or transcription error.");
+      else if(amount===null)warnings.push("Meter difference is "+(finish-start)+"; delivered quantity is absent or unreadable.");
+      else if(result==="conflict")warnings.push("Meter mismatch: finish minus start is "+(finish-start)+" but delivered quantity is "+doc.delivered_quantity+". Check the original meter ticket.");
+    }
     return {version:"1.0",checks,warnings};
   }
   if(type!=="invoice")return {version:"1.0",checks,warnings};
@@ -840,8 +853,11 @@ function documentCrossChecks(doc,type,profile,evidence=[]){
   money("invoice_subtotal_plus_vat",total,sum([subtotal,vat]),["subtotal","vat_total","grand_total"],.05,[],currency);
   money("invoice_line_net_sum",subtotal,sum(rows.map(r=>number(r.net_amount))),["subtotal",...rows.map((_,i)=>"lines["+i+"].net_amount")],.05,[],currency);
   rows.forEach((row,i)=>{
-    const p="lines["+i+"].",q=number(row.quantity),unitPrice=resolveLineUnitPrice(row,currency)?.value??number(row.unit_price),net=number(row.net_amount),tax=number(row.vat_amount);
-    money("line_quantity_times_price",net,valid(q)&&valid(unitPrice)?q*unitPrice:null,[p+"quantity",p+"unit_price",p+"net_amount"],.05,[],currency);
+    const p="lines["+i+"].",quantity=canonicalLineMeasure(row.quantity,"quantity"),
+      price=canonicalLineMeasure(row.unit_price,"unit_price"),q=quantity.value,
+      unitPrice=price.value??resolveLineUnitPrice(row,currency)?.value??null,net=number(row.net_amount),tax=number(row.vat_amount);
+    const compatible=(!price.currency||price.currency===currency)&&(!price.unit||price.unit===quantity.unit);
+    money("line_quantity_times_price",net,compatible&&valid(q)&&valid(unitPrice)?q*unitPrice:null,[p+"quantity",p+"unit_price",p+"net_amount"],.05,[],currency);
     // Tax codes without an explicitly printed percent are NOT percentages.
     const raw=String(row.vat_rate??"").trim(),rate=raw.endsWith("%")?number(raw.slice(0,-1)):null;
     money("line_vat_rate",tax,valid(net)&&valid(rate)&&rate>=0&&rate<=100?net*rate/100:null,[p+"vat_rate",p+"vat_amount",p+"net_amount"],.01,[],currency);
@@ -892,7 +908,20 @@ function documentCrossChecks(doc,type,profile,evidence=[]){
   money("charge_note_handling_total",amount("handling_total"),sum([amount("handling_basic"),amount("handling_additional_total")]),["subtotal"],.01,pages(note),noteCurrency);
   money("charge_note_airport_total",amount("airport_total"),sum(["airport_landing","airport_lighting","airport_passenger","airport_security","airport_parking"].map(amount)),["subtotal"],.01,pages(note),noteCurrency);
   const noteTotal=amount("charge_note_grand_total"),rate=fx(noteCurrency,currency);
-  money("charge_note_grand_total_conversion",total,valid(noteTotal)?noteCurrency===currency?noteTotal:valid(rate)?noteTotal*rate:null:null,["grand_total"],.05,pages([...note,...role("exchange_rate")]),currency);
+  // A single attached charge note may cover only one of several invoice
+  // flights. Compare grand totals only when every primary line and every
+  // nonzero charge component is explicitly mapped to this one note.
+  const componentRoles=["handling_total","airport_landing","airport_lighting","airport_passenger","airport_security","airport_parking"];
+  const components=componentRoles.map(r=>({value:amount(r),index:unique(role(r),x=>x.line_index)}));
+  const nonzero=components.filter(c=>valid(c.value)&&c.value!==0);
+  const componentTotals=new Map();
+  for(const c of nonzero)if(c.index!==null)componentTotals.set(c.index,(componentTotals.get(c.index)||0)+c.value);
+  const completeCoverage=singleNote&&rows.length>0&&components.every(c=>valid(c.value))&&nonzero.every(c=>c.index!==null&&!!rows[c.index])&&
+    componentTotals.size===rows.length&&rows.every((row,i)=>{
+      const source=noteCurrency===currency?number(row.net_amount):unique(role("foreign_line_net").filter(x=>x.line_index===i&&x.currency===noteCurrency),x=>number(x.value));
+      return valid(source)&&Math.abs(round(source-componentTotals.get(i)))<=.01;
+    });
+  money("charge_note_grand_total_conversion",total,completeCoverage&&valid(noteTotal)?noteCurrency===currency?noteTotal:valid(rate)?noteTotal*rate:null:null,["grand_total"],.05,pages([...note,...role("exchange_rate")]),currency);
   // Only use explicitly linked supporting amounts for line reconciliation.
   for(const [id,roles] of [["handling_charge_to_invoice",["handling_total"]],["landing_charge_to_invoice",["airport_landing"]],["passenger_security_to_invoice",["airport_passenger","airport_security"]]]){
     const linked=roles.flatMap(role),index=unique(linked,x=>x.line_index),foreign=role("foreign_line_net").filter(x=>x.line_index===index&&x.currency===noteCurrency);
@@ -929,27 +958,8 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     if(doc.meter_finish && finish===null)warnings.push("Needs verification: meter finish reading has invalid or ambiguous digits.");
     if((doc.meter_start&&!doc.meter_finish)||(!doc.meter_start&&doc.meter_finish))
       warnings.push("Only one meter reading is available; verify the missing reading and delivered quantity.");
-    if(start!==null&&finish!==null){
-      if(finish<start)warnings.push("Meter finish is less than start: verify a possible rollover or transcription error.");
-      else {
-        const difference=finish-start;
-        if(amount===null)warnings.push("Meter difference is "+difference+"; delivered quantity is absent or unreadable.");
-        else if(Math.abs(difference-amount)>.01)
-          warnings.push("Meter mismatch: finish minus start is "+difference+" but delivered quantity is "+doc.delivered_quantity+". Check the original meter ticket.");
-        else warnings.push("Meter arithmetic matches ("+difference+"), but verify both original meter readings visually. Arithmetic is not proof of OCR accuracy.");
-      }
-    }
     if(doc.delivered_quantity && amount===null)warnings.push("Needs verification: delivered fuel quantity is not a valid numeric amount.");
   }else{
-    const total=parseAmount(doc.grand_total),net=parseAmount(doc.subtotal),vat=parseAmount(doc.vat_total);
-    if(total!==null&&net!==null&&vat!==null&&Math.abs(net+vat-total)>.05)warnings.push("Subtotal + VAT does not match the invoice total; inspect discounts and other charges.");
-    const amounts=doc.lines.map(x=>parseAmount(x.net_amount));
-    if(doc.lines.length&&amounts.every(x=>x!==null)&&net!==null&&Math.abs(amounts.reduce((a,b)=>a+b,0)-net)>.05)
-      warnings.push("Sum of line net amounts differs from subtotal.");
-    doc.lines.forEach((row,i)=>{
-      const q=parseAmount(row.quantity),p=resolveLineUnitPrice(row,canonicalCurrency(doc.currency).value)?.value??parseAmount(row.unit_price),n=parseAmount(row.net_amount);
-      if(q!==null&&p!==null&&n!==null&&Math.abs(q*p-n)>.05)warnings.push("Line "+(i+1)+": quantity × unit price differs from net amount (could include discounts).");
-    });
     if(["generic_invoice","fuel_invoice","handling_invoice"].includes(profile) && !doc.invoice_number)
       warnings.push("Invoice number not found; verify the source.");
     if(!["generic_document","supplier_statement"].includes(profile) && !doc.supplier_name)
@@ -2329,7 +2339,7 @@ async function approve(req,principal){
   // stale AI legibility warnings after an operator has explicitly resolved them.
   // Arithmetic and other deterministic checks still evaluate the approved values.
   const approvalRegions=(source.regions_data||[]).filter(row=>!operatorVerified.has(row.field_path));
-  let approvalEvidence=await loadCrossCheckEvidence(principal,source.id);
+  let approvalEvidence=source.review_metadata?.classification?.profile==="handling_invoice"?await loadCrossCheckEvidence(principal,source.id):[];
   // Index-based foreign-line links remain valid only when row identity/order
   // has not changed. Do not compare a removed or re-ordered invoice line.
   if(data.document_type==="invoice")approvalEvidence=approvalEvidence.filter(item=>item.line_index===null||
