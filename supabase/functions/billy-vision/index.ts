@@ -1492,7 +1492,142 @@ async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
   return {classification:await classifyDocument(bytes,mime,forceNestedCheck,timing),
     classificationInput:"original"};
 }
-async function extract(req,principal,authMs=0){
+// Background attachments: stage exact crops before approval; claim only after
+// the parent and its original are durably archived. No worker auto-approves.
+const BACKGROUND_JOBS="billy_background_jobs";
+const backgroundScope=principal=>({organization_id:"eq."+principal.organization_id,created_by:"eq."+principal.user_id});
+async function stageBackgroundAttachments(principal,parentId,files){
+  const rows=[];
+  for(let i=0;i<files.length;i++){
+    const bytes=new Uint8Array(await files[i].arrayBuffer());
+    if(mimeOf(files[i].name,bytes)!=="image/jpeg")throw Error("Invalid attachment crop.");
+    rows.push({parent_id:parentId,organization_id:principal.organization_id,
+      created_by:principal.user_id,slot:i+1,source_sha256:await sha256(bytes),source_b64:b64(bytes)});
+  }
+  const saved=await database(principal,"POST",BACKGROUND_JOBS,{select:"id"},rows);
+  if(!Array.isArray(saved)||saved.length!==rows.length)throw Error("Could not stage every attachment.");
+}
+async function finishBackgroundJob(principal,job,changes){
+  await database(principal,"PATCH",BACKGROUND_JOBS,{id:"eq."+job.id,status:"eq.running",
+    lease_token:"eq."+job.lease_token,...backgroundScope(principal),select:"id"},
+    {...changes,lease_token:null,lease_until:null,updated_at:new Date().toISOString()});
+}
+async function backgroundWorker(req){
+  const token=req.headers.get("X-Billy-Worker")||"";
+  if(!/^[a-f0-9-]{72}$/.test(token))return error("Worker authorization required.",401);
+  const principal=supabaseEnv();
+  const hash=await sha256(new TextEncoder().encode(token));
+  const keys=await database(principal,"GET","billy_background_worker_auth",{select:"token_hash",token_hash:"eq."+hash,limit:"1"});
+  if(keys.length!==1)return error("Worker authorization required.",401);
+  const rows=await database(principal,"POST","rpc/billy_claim_attachment",{},{}),job=rows[0];
+  if(!job)return json({processed:false});
+  const owner={...principal,organization_id:job.organization_id,user_id:job.created_by};
+  try{
+    const members=await database(owner,"GET","organization_memberships",{select:"role",
+      organization_id:"eq."+job.organization_id,user_id:"eq."+job.created_by,limit:"1"});
+    if(!["owner","reviewer","operator"].includes(members[0]?.role)){
+      await finishBackgroundJob(owner,job,{status:"failed"});
+      return json({processed:true});
+    }
+    const existing=await database(owner,"GET","document_records",{select:"id,state,original_storage_key",
+      id:"eq."+job.id,parent_document_id:"eq."+job.parent_id,source_sha256:"eq."+job.source_sha256,
+      ...backgroundScope(owner),limit:"1"});
+    if(existing.length){
+      const done=existing[0].state==="approved"&&Boolean(existing[0].original_storage_key);
+      await finishBackgroundJob(owner,job,done?{status:"done",source_b64:null}:{status:"ready"});
+      return json({processed:true});
+    }
+    const bytes=Uint8Array.from(atob(job.source_b64),c=>c.charCodeAt(0));
+    if(await sha256(bytes)!==job.source_sha256)throw Error("Attachment integrity check failed.");
+    const form=new FormData();
+    form.set("file",new File([bytes],"attachment.jpg",{type:"image/jpeg"}));
+    form.set("document_type","auto");
+    form.set("parent_document_id",job.parent_id);
+    if(job.profile_override){
+      form.set("profile_override",job.profile_override);
+      form.set("category_override",FORCED_CATEGORY[job.profile_override]||"unknown");
+    }
+    const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),owner,0,job.id);
+    if(!response.ok)throw Error("Attachment extraction unavailable.");
+    const result=await response.json();
+    if(result.classification_required){
+      await finishBackgroundJob(owner,job,{status:"needs_type"});
+    }else if(result.extraction_id===job.id){
+      await finishBackgroundJob(owner,job,{status:"ready"});
+    }else throw Error("Attachment extraction not persisted.");
+    return json({processed:true});
+  }catch{
+    await finishBackgroundJob(owner,job,{status:job.attempts>=3?"failed":"queued",
+      run_after:new Date(Date.now()+60000).toISOString()});
+    return json({processed:true,retry:job.attempts<3});
+  }
+}
+async function backgroundJobs(req,principal){
+  const url=new URL(req.url),id=url.searchParams.get("job_id");
+  const scope=backgroundScope(principal);
+  if(req.method==="POST"){
+    let data;
+    try{data=await req.json();}catch{return error("Invalid retry request.",400);}
+    if(!UUID_FORMAT.test(data?.job_id||""))return error("Invalid attachment ID.",400);
+    const profile=data.profile||null;
+    if(profile&&(!PROFILE_NAMES.includes(profile)||profile==="unknown"))return error("Invalid document profile.",400);
+    const jobs=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,status,profile_override",
+      id:"eq."+data.job_id,...scope,limit:"1"});
+    const job=jobs[0];
+    if(!job||!["failed","needs_type"].includes(job.status))return error("Attachment is not awaiting retry.",409);
+    if(job.status==="needs_type"&&!profile)return error("Choose the attachment document type.",400);
+    const updated=await database(principal,"PATCH",BACKGROUND_JOBS,{id:"eq."+job.id,
+      status:"eq."+job.status,...scope,select:"id"},{status:"queued",attempts:0,run_after:new Date().toISOString(),
+      profile_override:profile||job.profile_override,updated_at:new Date().toISOString()});
+    return updated.length===1?json({queued:true}):error("Attachment changed. Refresh.",409);
+  }
+  if(!id){
+    const rows=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,created_at",
+      ...scope,status:"neq.done",order:"created_at.desc",limit:"100"});
+    // Do not display abandoned, unapproved parent scans as processing tasks.
+    const ids=[...new Set(rows.map(j=>j.parent_id))];
+    const parents=ids.length?await database(principal,"GET","document_records",{select:"id,original_storage_key",
+      ...scope,id:"in.("+ids.join(",")+")",state:"eq.approved"}):[];
+    const approved=new Set(parents.filter(p=>p.original_storage_key).map(p=>p.id));
+    return json({jobs:rows.filter(j=>approved.has(j.parent_id))});
+  }
+  if(!UUID_FORMAT.test(id))return error("Invalid attachment ID.",400);
+  const jobs=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,source_b64,source_sha256",
+    id:"eq."+id,...scope,limit:"1"});
+  const job=jobs[0];
+  if(!job||!["ready","failed","needs_type"].includes(job.status))return error("Attachment not ready.",409);
+  const parents=await database(principal,"GET","document_records",{select:"id,original_storage_key",
+    ...scope,id:"eq."+job.parent_id,state:"eq.approved",limit:"1"});
+  if(!parents[0]?.original_storage_key)return error("Parent archive unavailable.",409);
+  let result=null,approved=false;
+  if(job.status==="ready"){
+    const rows=await database(principal,"GET","document_records",{select:"id,state,document_type,source_sha256,extracted_data,regions_data,validation_warnings,translation_metadata,review_metadata,model_name,original_storage_key",
+      id:"eq."+id,parent_document_id:"eq."+job.parent_id,source_sha256:"eq."+job.source_sha256,...scope,limit:"1"});
+    const record=rows[0];
+    if(!record)return error("Attachment record unavailable.",404);
+    approved=record.state==="approved";
+    if(approved&&record.original_storage_key){
+      await database(principal,"PATCH",BACKGROUND_JOBS,{id:"eq."+id,...scope,select:"id"},{status:"done",source_b64:null,updated_at:new Date().toISOString()});
+      return json({done:true});
+    }
+    result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",
+      document_type:record.document_type,classification:record.review_metadata?.classification,model:record.model_name,
+      filename:"attachment.jpg",parent_document_id:job.parent_id,extraction_id:id,source_sha256:record.source_sha256,
+      invoice:record.document_type==="invoice"?record.extracted_data:null,
+      fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
+      validation_warnings:record.validation_warnings,regions:record.regions_data,
+      external_checks:record.review_metadata?.external_checks,normalized_data:record.review_metadata?.normalization?.extracted,
+      translation:record.translation_metadata,handwriting_training_capture_enabled:false};
+  }
+  return json({job_id:id,status:job.status,source_b64:job.source_b64,approved,result});
+}
+async function completeBackgroundAttachment(principal,id){
+  // An archived exact child is the only success condition. Retain crops until then.
+  try{await database(principal,"PATCH",BACKGROUND_JOBS,{id:"eq."+id,status:"eq.ready",
+    ...backgroundScope(principal),select:"id"},{status:"done",source_b64:null,updated_at:new Date().toISOString()});}
+  catch{console.warn("Billy background archive completion pending.");}
+}
+async function extract(req,principal,authMs=0,backgroundJobId=null){
   const timing=extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
     const trace=timing.snapshot();
@@ -1532,6 +1667,11 @@ async function extract(req,principal,authMs=0){
       if(excludedNested.some(item=>!item))throw Error("Invalid attached region.");
     }catch{return timedError("Invalid attached region coordinates.",400);}
   }
+  const backgroundChildren=form.getAll("background_child");
+  if(backgroundChildren.length&&(!nestedPrimary||backgroundChildren.length!==excludedNested.length||
+     backgroundChildren.some(f=>!(f instanceof File)||!f.size||f.size>MAX_BYTES)||
+     file.size+backgroundChildren.reduce((sum,f)=>sum+f.size,0)>MAX_BYTES))
+    return timedError("Invalid background attachment batch.",400);
   const parentId=form.get("parent_document_id");
   if(parentId!==null&&(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(parentId)||nestedPrimary))
     return timedError("Invalid parent record.",400);
@@ -1666,7 +1806,7 @@ async function extract(req,principal,authMs=0){
     output_tokens:response.usageMetadata?.candidatesTokenCount??null,
     total_tokens:response.usageMetadata?.totalTokenCount??null
   };
-  const id=extractId();
+  const id=backgroundJobId||extractId();
   const saveStarted=(typeof performance==="undefined"?Date.now():performance.now());
   await database(principal,"POST","document_records",{},{
     id,organization_id:principal.organization_id,created_by:principal.user_id,
@@ -1682,10 +1822,17 @@ async function extract(req,principal,authMs=0){
     model_name:MODEL,token_usage:usage
   });
   timing.mark("db_write_ms",saveStarted);
+  if(backgroundChildren.length){
+    const stageStarted=(typeof performance==="undefined"?Date.now():performance.now());
+    try{await stageBackgroundAttachments(principal,id,backgroundChildren);}
+    catch{return timedError("Could not securely stage attachments. Retry the scan before approval.",503);}
+    timing.mark("background_stage_ms",stageStarted);
+  }
   return timedJson({
     schema_version:"0.7",engine:"Billy Vision",provider:"gemini",
     document_type:type,classification,model:MODEL,filename:safeFileName(file.name),
     parent_document_id:parentId||null,
+    background_staged:backgroundChildren.length>0,
     source_sha256:hash,extraction_id:id,
     invoice:type==="invoice"?fields:null,
     fuel_release:type==="fuel_release"?fields:null,
@@ -3610,6 +3757,7 @@ async function uploadOriginal(req,principal){
     await removeOriginalObject(principal,path);
     return error("Original already linked or document changed. Refresh your archive.",409);
   }
+  await completeBackgroundAttachment(principal,id);
   return json({stored:true,record_id:id,original_mime:mime,original_bytes:bytes.byteLength});
 }
 async function downloadOriginal(req,principal){
@@ -3661,6 +3809,8 @@ async function deleteRecord(req,principal){
   });
   if(!Array.isArray(removed)||removed.length!==1)
     return error("Document not found or you are not its creator.",404);
+  try{await database(principal,"DELETE",BACKGROUND_JOBS,{id:"eq."+id,...backgroundScope(principal)});}
+  catch{console.warn("Billy background deletion cleanup pending.");}
   return json({deleted:true,record_id:id});
 }
 
@@ -4406,15 +4556,20 @@ Deno.serve(async req=>{
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
   // Match only known routes regardless of which valid prefix the edge runtime preserves.
-  const routes=["/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
+  const routes=["/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
   const suffix=routes.find(route=>path===route||path.endsWith("/billy-vision"+route));
   if(!suffix)return error("Not found.",404);
-  if(req.method!==(suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
+  if(suffix==="/api/vision/background-run"){
+    if(req.method!=="POST")return error("Method not allowed.",405);
+    try{return await backgroundWorker(req);}catch{return error("Background worker unavailable.",503);}
+  }
+  if(req.method!==(suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
   try{
     const authStarted=(typeof performance==="undefined"?Date.now():performance.now());
     const principal=await trusted(req);
     const authenticationMs=(typeof performance==="undefined"?Date.now():performance.now())-authStarted;
     if(!principal)return error("Sign in to an approved Billy team first.",401);
+    if(suffix==="/api/vision/background")return await backgroundJobs(req,principal);
     if(suffix==="/api/vision/cards")
       return req.method==="POST"?await paymentCardsPost(req,principal):await paymentCardsGet(principal);
     if(suffix==="/api/vision/financial")return financialGet(principal,req);
@@ -4427,7 +4582,7 @@ Deno.serve(async req=>{
       status:"online",provider:"gemini",model:MODEL,configured:!!providerKey(),
       requires_review:true,excel_write_enabled:false,
       document_types:["auto","invoice","fuel_release"],profiles:PROFILE_NAMES.filter(p=>p!=="unknown"),categories:CATEGORIES,organization_id:principal.organization_id,
-      handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
+      background_attachments:true,handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
     });
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
     if(suffix==="/api/vision/analytics")return await piggyAnalyticsAsk(req,principal);
