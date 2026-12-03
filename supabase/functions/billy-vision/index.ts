@@ -1158,12 +1158,15 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
   const payload={
     contents:[{role:"user",parts:[{text:CLASSIFIER_PROMPT},
       {inline_data:{mime_type:mime,data:b64(bytes)}}]}],
-    generationConfig:{responseMimeType:"application/json",responseJsonSchema:CLASSIFIER_SCHEMA,maxOutputTokens:2048},
+    generationConfig:{responseMimeType:"application/json",responseJsonSchema:CLASSIFIER_SCHEMA,maxOutputTokens:2048,thinkingConfig:{thinkingLevel:"LOW"}},
     store:false
   };
   for(let attempt=0;attempt<2;attempt++){
     // Retry only malformed/unsupported responses, not HTTP errors.
-    if(attempt)payload.generationConfig.maxOutputTokens=4096;
+    if(attempt){
+      payload.generationConfig.maxOutputTokens=4096;
+      payload.generationConfig.thinkingConfig.thinkingLevel="MEDIUM";
+    }
     timing?.count("classifier_calls");
     const classifierStarted=(typeof performance==="undefined"?Date.now():performance.now());
     const response=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+MODEL+":generateContent",{
@@ -4003,7 +4006,7 @@ async function piggyInterpret(question,previous,day){
       "x-goog-api-key":providerKey()},
     body:JSON.stringify({contents:[{role:"user",parts:[{text:prompt}]}],
       generationConfig:{responseMimeType:"application/json",
-        responseJsonSchema:PIGGY_PLAN_SCHEMA,maxOutputTokens:1100},store:false}),
+        responseJsonSchema:PIGGY_PLAN_SCHEMA,maxOutputTokens:1100,thinkingConfig:{thinkingLevel:"LOW"}},store:false}),
     signal:AbortSignal.timeout(55000)
   });
   if(!response.ok)throw Error("Analytics planner unavailable");
