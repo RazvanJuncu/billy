@@ -27,7 +27,7 @@
     return {sx,sy,sw:desiredWidth,sh:desiredHeight};
   }
   function create(file){
-    let disposed=false,ticket=0,sourceUrl=null,imagePromise=null,pdfPromise=null;
+    let disposed=false,ticket=0,sourceUrl=null,imagePromise=null,pdfPromise=null,loadingTask=null;
     const pdfInput=!!file&&(file.type==="application/pdf"||/\.pdf$/i.test(file.name||""));
     function info(text){
       const p=document.createElement("p");
@@ -57,7 +57,9 @@
           });
           const lib=await pdfLibrary;
           const bytes=new Uint8Array(await file.arrayBuffer());
-          return lib.getDocument({data:bytes,isEvalSupported:false,enableScripting:false}).promise;
+          if(disposed)throw Error("Source viewer closed");
+          loadingTask=lib.getDocument({data:bytes,isEvalSupported:false,enableScripting:false});
+          return loadingTask.promise;
         })();
       }
       return pdfPromise;
@@ -121,7 +123,7 @@
       if(sourceUrl)URL.revokeObjectURL(sourceUrl);
       // PDF page canvases are not cached, and source bytes are kept only in
       // this in-memory viewer until the document changes.
-      if(pdfPromise)pdfPromise.then(pdf=>pdf.destroy()).catch(()=>{});
+      if(loadingTask)void Promise.resolve().then(()=>loadingTask.destroy()).catch(()=>{});
     }
     return {show,cancel:()=>{ticket++;},dispose};
   }
