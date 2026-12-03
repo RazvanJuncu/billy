@@ -44,7 +44,7 @@
   function renderBubbles(host=bubbleHost){
     if(!host||!host.isConnected)return;
     bubbleHost=host;
-    const items=activeJobs();
+    const items=window.BillyAccounts?.active?.()?activeJobs():[];
     if(!items.some(i=>i.key===selectedBubble)&&selectedBubble!=="overflow")selectedBubble=null;
     if(items.length<=3&&selectedBubble==="overflow")selectedBubble=null;
     host.replaceChildren();host.hidden=!items.length||!visible()||document.getElementById("simpleUploaded")?.dataset.billyDocView!=="Home";
@@ -158,6 +158,7 @@
 
     }catch(error){
       if(generation!==requestVersion||!visible())return;
+      jobsSnapshot=[];updateBubbles();
       root.hidden=false;root.replaceChildren(el("p",error.message||"Background queue temporarily unavailable.","simple-subline"),
         button("Retry",()=>void refresh(true)));
     }
@@ -178,4 +179,5 @@
   window.addEventListener("billy:original-archived",()=>{if(visible())void refresh(true);});
   document.addEventListener("visibilitychange",()=>{if(visible())void refresh();});
   window.BillyBackground={refresh,renderBubbles};
+  document.addEventListener("keydown",event=>{if(event.key==="Escape"&&selectedBubble){selectedBubble=null;updateBubbles();}});
 })();
