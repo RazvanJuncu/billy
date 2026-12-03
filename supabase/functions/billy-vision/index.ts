@@ -1465,6 +1465,33 @@ async function visuallyRecheckDates(bytes,mime,fields,regions,timing=null){
   const parsed=JSON.parse(message);
   return applyDateVisualReadings(fields,regions,requests,parsed.readings);
 }
+// Classify a single-page scan using its browser-rendered JPEG when available.
+ // Keep the PDF bytes for ordinary extraction, hashing and archiving.
+async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
+  const rendered=form.get("classification_image");
+  if(mime==="application/pdf"&&rendered instanceof File&&rendered.size>0&&
+     fileSize+rendered.size<=MAX_BYTES){
+    try{
+      const raster=new Uint8Array(await rendered.arrayBuffer());
+      const rasterMime=mimeOf(rendered.name,raster);
+      if(rasterMime!=="image/jpeg")throw Error("Unsupported classification image.");
+      timing.count("pdf_rendered_classification");
+      const c=await classifyDocument(raster,rasterMime,forceNestedCheck,timing);
+      if(c.status==="confident"&&c.profile!=="unknown"&&
+         (c.expense_category!=="unknown"||NON_EXPENSE_PROFILES.includes(c.profile))&&
+         (!c.multiple_documents_visible||
+           (c.nested_documents.length&&!NON_EXPENSE_PROFILES.includes(c.profile)))){
+        return {classification:c,classificationInput:"rendered_page"};
+      }
+    }catch{
+      // The original native PDF route is still available if rendering or
+      // image classification is unsuccessful. No user contents are logged.
+    }
+    timing.count("pdf_rendered_classification_fallback");
+  }
+  return {classification:await classifyDocument(bytes,mime,forceNestedCheck,timing),
+    classificationInput:"original"};
+}
 async function extract(req,principal,authMs=0){
   const timing=extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
@@ -1521,7 +1548,7 @@ async function extract(req,principal,authMs=0){
   }
   // Explicit overrides skip an extra classifier invocation.
   const classificationStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  let classification;
+  let classification,classificationInput="original";
   const override=form.get("profile_override");
   if(override!==null){
     try{classification=manualClassification(override,form.get("category_override")||"unknown");}
@@ -1531,7 +1558,11 @@ async function extract(req,principal,authMs=0){
     classification=manualClassification(profile,FORCED_CATEGORY[profile]||"unknown");
   }else{
     const forceNestedCheck=form.get("layout_overlay_hint")==="true"&&mime.startsWith("image/");
-    try{classification=await classifyDocument(bytes,mime,forceNestedCheck,timing);}
+    try{
+      const classified=await classifyUpload(bytes,mime,form,file.size,forceNestedCheck,timing);
+      classification=classified.classification;
+      classificationInput=classified.classificationInput;
+    }
     catch(e){
       console.error("Billy auto-detect",String(e).slice(0,140));
       return timedError("Automatic classification failed. Retry or select a document profile manually.",502);
@@ -1540,7 +1571,7 @@ async function extract(req,principal,authMs=0){
     if(classification.status!=="confident"||classification.profile==="unknown"||
       (classification.expense_category==="unknown"&&!NON_EXPENSE_PROFILES.includes(classification.profile))||
       classification.multiple_documents_visible){
-      return timedJson({classification_required:true,classification,
+      return timedJson({classification_required:true,classification,classification_input:classificationInput,
         detail:classification.multiple_documents_visible?
           "Multiple physical documents detected. Review their boundaries before continuing.":
           "Classification uncertain. Choose the appropriate document profile to continue."});
