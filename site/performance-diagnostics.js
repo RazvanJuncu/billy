@@ -27,7 +27,8 @@
       ["Parse AI fields",s.parsing_ms],
       ["Checks (parallel wall time)",s.verification_wall_ms],
       ["Validation / normalization",s.validation_ms],
-      ["Database write",s.db_write_ms]
+      ["Database write",s.db_write_ms],
+      ["Queue staging",s.background_stage_ms]
     ];
     const recorded=known.reduce((sum,[,ms])=>sum+round(ms),0);
     const serverTotal=round(server.server_total_ms);
@@ -78,6 +79,16 @@
     panel.append(box("p",entry.outcome+" · total "+fmt(client.total_ms)+" · server "+(server.server_total_ms==null?"not instrumented":fmt(server.server_total_ms)),{
       color:"#c2c5c8",fontSize:"11px",margin:"7px 0 13px"
     }));
+    const inference=safe(server.inference);
+    if(["standard","priority"].includes(inference.requested)){
+      panel.append(box("p","Requested: "+inference.requested.toUpperCase(),{fontWeight:"600",color:"#dedede"}));
+      for(const row of Array.isArray(inference.responses)?inference.responses:[]){
+        const served=["standard","priority","flex"].includes(row.served)?row.served.toUpperCase():"UNCONFIRMED";
+        const label=String(row.stage||"AI").replaceAll("_"," ");
+        const tokens=Number.isSafeInteger(row.thoughts_tokens)?" · thoughts "+row.thoughts_tokens:"";
+        panel.append(box("p",label+" · served "+served+tokens,{color:"#a7a9ab",fontSize:"11px",margin:"3px 0"}));
+      }
+    }
     const bars=reportStages(entry);
     const topMs=Math.max(1,...bars.map(x=>x.ms));
     for(const item of bars){
