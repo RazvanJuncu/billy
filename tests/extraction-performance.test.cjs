@@ -63,7 +63,7 @@ test("Frontend captures timings on every response, including manual-classificati
   assert.match(app,/review_ms:/);
   assert.match(app,/total_ms:/);
   assert.match(html,/performance-diagnostics\.js\?v=1\.1\.0/);
-  assert.match(html,/app\.js\?v=0\.9\.7/);
+  assert.match(html,/app\.js\?v=0\.9\.8/);
   assert.ok(html.indexOf("performance-diagnostics.js")<html.indexOf("app.js"));
   assert.match(sw,/performance-diagnostics\.js/);
 });
@@ -184,7 +184,7 @@ test("Hydrogen is explicit, allowlisted, isolated from background jobs and audit
   assert.match(server,/const extractionModel=backgroundJobId\?MODEL:selectedModel==="hydrogen"\?"gemini-4-hydrogen":MODEL/);
   assert.match(server,/models\/"\+extractionModel\+":generateContent"/);
   assert.match(server,/model_name:extractionModel,token_usage:usage/);
-  assert.match(server,/model:stage==="extraction"\?this\.extractionModel:MODEL/);
+  assert.match(server,/model:stage==="extraction"\?this\.extractionModel:\(providerModel\|\|MODEL\)/);
   assert.match(server,/extraction_model:this\.extractionModel/);
   const css=read("site/simple.css");
   assert.match(css,/\.billy-tier-toggle input:checked\+\.billy-tier-track::after\{transform:translateX\(20px\)\}/);
