@@ -233,3 +233,21 @@ test("External entity double-check is autonomous, evidence-only, and confined to
   assert.doesNotMatch(ramp,/saveValue\(path,\s*publicCheck\.suggested_name/);
 });
 
+
+test("Mathematical promotion is silent, yellow-only, and reversible after an edit",()=>{
+  const injected=ramp.replace("  function mount(result,endpoint,getHeaders,sourceFile){",
+    "  window.__promote=applyMathematicalPromotion;window.__invalidate=invalidateMathematicalPromotions;\n  function mount(result,endpoint,getHeaders,sourceFile){");
+  const ctx={window:{BillyReview:{render:()=>{}}}};vm.runInNewContext(injected,ctx);
+  const p=ctx.window.__promote,restore=ctx.window.__invalidate;
+  const yellow={level:"yellow",signal:"source_slight_uncertainty",reason:"Original uncertainty"};
+  assert.equal(p(yellow,true,null,null).level,"green");
+  assert.equal(p({...yellow,level:"red"},true,null,null).level,"red");
+  assert.equal(p(yellow,true,{code:"ambiguous"},null).level,"yellow");
+  assert.equal(p(yellow,false,null,null).level,"yellow");
+  assert.equal(p({...yellow,signal:"competing_reading"},true,null,null).level,"yellow");
+  const state=new Map([["vat_total",p(yellow,true,null,null)],["subtotal",{level:"blue"}]]);
+  restore(state,new Map([["vat_total",yellow]]));
+  assert.equal(state.get("vat_total").level,"yellow");
+  assert.equal(state.get("subtotal").level,"blue");
+  assert.match(ramp,/invalidateMathematicalPromotions\(state,originalDecisions\)/);
+});

@@ -209,6 +209,19 @@
     }
     return {level,reason,signal};
   }
+  // The backend sends only a field decision, never equations, amounts or audit
+  // evidence. A mathematical green is not an operator confirmation.
+  function applyMathematicalPromotion(entry,allowed,normalizationIssue,externalCheck){
+    if(!allowed||entry.level!=="yellow"||normalizationIssue||externalCheck||
+      !["source_slight_uncertainty","validation_warning"].includes(entry.signal))return entry;
+    return {level:"green",signal:"mathematical_corroboration",reason:"No outstanding verification issue."};
+  }
+  function invalidateMathematicalPromotions(state,originalDecisions){
+    for(const [path,entry] of state){
+      if(entry.signal==="mathematical_corroboration"&&entry.level==="green")
+        state.set(path,{...originalDecisions.get(path)});
+    }
+  }
   function mount(result,endpoint,getHeaders,sourceFile){
     const root=$("formattedOutput");
     const type=result.document_type;
@@ -229,6 +242,8 @@
     const translation=result.translation||null;
     const englishPairs=Array.isArray(translation?.translations)?translation.translations:[];
     const translatedPaths=new Map(englishPairs.map(pair=>[pair.field_path,pair]));
+    const promotedPaths=new Set(Array.isArray(result.confidence_promotions)?result.confidence_promotions:[]);
+    const originalDecisions=new Map();
     const state=new Map(paths.map(path=>{
       const translated=translatedPaths.get(path);
       const entry=classification(path,doc,type,regions,warnings,profile,
@@ -247,7 +262,8 @@
         entry.signal="external_identity_needs_confirmation";
         entry.reason="Entity identity needs double-check. Compare the document with the public sources.";
       }
-      return [path,entry];
+      originalDecisions.set(path,{...entry});
+      return [path,applyMathematicalPromotion(entry,promotedPaths.has(path),normalizationIssue,check)];
     }));
     // Snapshot the initial AI decisions; operator verification is the final review step.
     const initialState=new Map([...state].map(([path,entry])=>[path,{
@@ -344,6 +360,8 @@
         paths.push(path);
         state.set(path,{level:"yellow",reason:"New field requires operator confirmation."});
       }
+      if(String(valueAt(doc,path)??"")!==String(value??""))
+        invalidateMathematicalPromotions(state,originalDecisions);
       setAt(doc,path,value);
       humanReviewed.delete(path);
       notOnDocument.delete(path);
@@ -369,6 +387,13 @@
     };
     advanced.addEventListener("input",syncFromEvidence);
     advanced.addEventListener("change",syncFromEvidence);
+    // Adding/removing rows changes the dependency graph. Restore original
+    // uncertainty rather than using a proof bound to the old row indexes.
+    advanced.addEventListener("click",event=>{
+      if(!event.target?.closest?.(".review-add-line, .line-remove"))return;
+      invalidateMathematicalPromotions(state,originalDecisions);
+      paint();
+    },true);
     const riskCounts=()=>{
       const count={green:0,blue:0,yellow:0,red:0};
       for(const entry of state.values())count[entry.level]++;

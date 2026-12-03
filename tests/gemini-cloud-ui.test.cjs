@@ -368,7 +368,7 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
     label:"AIRCRAFT TYPE",transcription:"NET JETS",legibility:"clear",
     interpreted_as:"operator_name"
   });
-  assert.ok(prediction.validation_warnings.some(w=>w.includes("Meter arithmetic matches (1417)")));
+  assert.ok(!prediction.validation_warnings.some(w=>w.includes("Meter arithmetic matches")));
   assert.ok(prediction.validation_warnings.some(w=>w.includes("Needs verification: meter_start")));
   const source=stored.get(prediction.extraction_id);
   assert.equal(source.extracted_data.meter_finish,"4303226");
@@ -385,7 +385,7 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
   const record=(await records.json()).records[0];
   assert.equal(record.extracted_data.meter_finish,"4303226");
   assert.equal(record.reviewed_data.meter_finish,"4303225");
-  assert.ok(record.original_validation_warnings.some(w=>w.includes("Meter arithmetic matches")));
+  assert.ok(!record.original_validation_warnings.some(w=>w.includes("Meter arithmetic matches")));
 });
 
 test("Meter mismatch, suspicious digits, and unclear regions are flagged",()=>{
