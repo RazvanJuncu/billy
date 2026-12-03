@@ -3,7 +3,7 @@
 (() => {
   "use strict";
   let pending=null,overlay=null,current=null,loader=null,renderer=null,automatic=null;
-  const allowed=new WeakSet();
+  const allowed=new WeakSet(),singlePages=new WeakSet();
   const $=id=>document.getElementById(id);
   const mk=(tag,cls,value)=>{
     const el=document.createElement(tag);
@@ -37,7 +37,7 @@
     }).catch(e=>{renderer=null;throw e;});
     return renderer;
   }
-  async function renderPage(file){
+  async function renderPage(file,scanOnly=false){
     const lib=await pdfRenderer();
     const input=new Uint8Array(await file.arrayBuffer());
     const loading=lib.getDocument({data:input});
@@ -45,6 +45,11 @@
     try{
       if(pdf.numPages!==1)throw Error("Select a single PDF page before separating its contents.");
       const page=await pdf.getPage(1);
+      // Preserve the native classification path for PDFs with selectable text.
+      if(scanOnly){
+        const text=await page.getTextContent();
+        if(text.items.some(item=>typeof item.str==="string"&&item.str.trim()))return null;
+      }
       const original=page.getViewport({scale:1});
       const scale=Math.min(3,2800/Math.max(original.width,original.height));
       const viewport=page.getViewport({scale});
@@ -56,6 +61,13 @@
       if(!blob||blob.size>10*1024*1024)throw Error("Could not render PDF page within 10 MiB.");
       return new File([blob],file.name.replace(/\.pdf$/i,"")+"-page.jpg",{type:"image/jpeg"});
     }finally{await pdf.destroy();}
+  }
+  async function renderForClassification(file){
+    if(!singlePages.has(file))return null;
+    try{
+      const image=await renderPage(file,true);
+      return image&&file.size+image.size<=10*1024*1024?image:null;
+    }catch{return null;} // Existing native PDF route remains the fallback.
   }
   function indicesHint(task,overlays){
     return Array.isArray(overlays)&&overlays.some(page=>
@@ -193,7 +205,7 @@
     const API=await pdfLib();
     const pdf=await API.load(await file.arrayBuffer(),{ignoreEncryption:false});
     const count=pdf.getPageCount();
-    if(count<=1)return false;
+    if(count<=1){singlePages.add(file);return false;}
     if(count>30)throw Error("PDF contains more than 30 pages. Split it into smaller batches.");
     // One AI document map per uploaded PDF: identify independently meaningful
     // documents AND inspect each page for smaller physically attached receipts.
@@ -227,5 +239,5 @@
     current.selected=null;
     updateResume();
   });
-  window.BillyPdfSeparator={preflight,toImage:renderPage,showPages,prepare,fileLoaded};
+  window.BillyPdfSeparator={preflight,toImage:renderPage,renderForClassification,showPages,prepare,fileLoaded};
 })();
