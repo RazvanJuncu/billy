@@ -357,6 +357,7 @@ async function scanInvoice() {
   state.busy = true;
   const processingStarted = performance.now();
   const preflightMs=processingStarted-clickedAt;
+  let renderMs=0,classificationImage=null;
   let headersReady = processingStarted;
   let apiReturned = processingStarted;
   let jsonParsed = processingStarted;
@@ -382,6 +383,16 @@ async function scanInvoice() {
   window.BillyNested?.prepare(form,currentFile);
   window.BillyPdfSeparator?.prepare?.(form,currentFile);
   try {
+    // Classify a scanned single-page PDF using the exact raster that will be
+    // used for attached-paper crops. The original PDF is still the upload.
+    if(currentFile.type==="application/pdf"&&$("documentType").value==="auto"&&
+       !form.has("profile_override")&&window.BillyPdfSeparator?.renderForClassification){
+      const renderStarted=performance.now();
+      classificationImage=await window.BillyPdfSeparator.renderForClassification(currentFile);
+      renderMs=performance.now()-renderStarted;
+      if(state.file!==currentFile)return;
+      if(classificationImage)form.append("classification_image",classificationImage,classificationImage.name);
+    }
     const headers = await window.BillyAccounts.sessionHeaders();
     headersReady = performance.now();
     const response = await fetch(state.api + "/api/vision/extract", { method: "POST", body: form, headers });
@@ -402,8 +413,18 @@ async function scanInvoice() {
           if(currentFile.type==="application/pdf"){
             if(!window.BillyPdfSeparator?.toImage)
               throw Error("PDF page rendering is not available.");
-            const image=await window.BillyPdfSeparator.toImage(currentFile);
+            const image=classificationImage||await window.BillyPdfSeparator.toImage(currentFile);
             if(state.file!==currentFile)return;
+            // Only reuse geometry if the server explicitly confirms that it
+            // classified these exact rendered bytes. Older servers and native
+            // PDF fallback must still classify the rendered image as before.
+            if(classificationImage&&responseBody.classification_input==="rendered_page"){
+              if(!window.BillyNested?.start)throw Error("Nested document processor is not available.");
+              const started=await window.BillyNested.start(image,responseBody.classification);
+              if(started){showNotification("");return;}
+              showNotification("Document structure could not be verified. Billy needs clearer document boundaries before extraction.",true);
+              return;
+            }
             window.BillyApp.openFile(image);
             showNotification("");
             return;
@@ -444,8 +465,8 @@ async function scanInvoice() {
   } finally {
     const finished=performance.now();
     state.lastProcessingTiming = {
-      preflight_ms:Math.round(Math.max(0,preflightMs)),
-      auth_ms:Math.round(Math.max(0,headersReady-processingStarted)),
+      preflight_ms:Math.round(Math.max(0,preflightMs+renderMs)),
+      auth_ms:Math.round(Math.max(0,headersReady-processingStarted-renderMs)),
       request_ms:Math.round(Math.max(0,apiReturned-headersReady)),
       parse_ms:Math.round(Math.max(0,jsonParsed-apiReturned)),
       review_ms:outcome==="extracted"?Math.round(Math.max(0,reviewReady-jsonParsed)):0,
