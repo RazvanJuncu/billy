@@ -270,10 +270,14 @@
       level:entry.level,signal:entry.signal||"unclassified"
     }]));
     const humanReviewed=new Set(),notOnDocument=new Set();
+    const verificationPlan=result.review_verification;
+    const verifiedDuringReview=new Map(),touched=new Set();
+    let reviewActive=true,approvalStarted=false,documentEdited=false,verificationPending=false;
+    const controller=new AbortController();
     let busy=false;
     let selected=null,editMode=false;
     const cropper=window.BillyQuickVerifyCrop?.create(sourceFile)||null;
-    disposeActiveCrop=()=>cropper?.dispose();
+    disposeActiveCrop=()=>{reviewActive=false;controller.abort();cropper?.dispose();};
     // The original detailed UI remains functional, but is hidden by default.
     const advanced=create("section","ramp-advanced");
     advanced.hidden=true;
@@ -360,8 +364,13 @@
         paths.push(path);
         state.set(path,{level:"yellow",reason:"New field requires operator confirmation."});
       }
-      if(String(valueAt(doc,path)??"")!==String(value??""))
+      touched.add(path);
+      if(String(valueAt(doc,path)??"")!==String(value??"")){
+        documentEdited=true;
         invalidateMathematicalPromotions(state,originalDecisions);
+        for(const [p,entry] of verifiedDuringReview)if(!humanReviewed.has(p))state.set(p,{...entry});
+        verifiedDuringReview.clear();
+      }
       setAt(doc,path,value);
       humanReviewed.delete(path);
       notOnDocument.delete(path);
@@ -392,6 +401,9 @@
     advanced.addEventListener("click",event=>{
       if(!event.target?.closest?.(".review-add-line, .line-remove"))return;
       invalidateMathematicalPromotions(state,originalDecisions);
+      documentEdited=true;
+      for(const [p,entry] of verifiedDuringReview)if(!humanReviewed.has(p))state.set(p,{...entry});
+      verifiedDuringReview.clear();
       paint();
     },true);
     const riskCounts=()=>{
@@ -463,7 +475,7 @@
       finish.disabled=busy;
       if(busy)feedback.textContent="Saving approved document…";
       else if(needsReview.length)
-        feedback.textContent="Verify "+needsReview.length+" highlighted field(s), then approve.";
+        feedback.textContent="Verify "+needsReview.length+" highlighted field(s), then approve."+(verificationPending?" Billy is checking additional source details.":"");
       else feedback.textContent="Review complete. Operator-verified fields are blue. Ready to approve.";
     }
     function setEditMode(enabled){
@@ -636,6 +648,7 @@
       if(!readyToApprove())return;
       const oldButton=advanced.querySelector(".review-approve");
       if(!oldButton){feedback.textContent="Approval control is unavailable.";return;}
+      approvalStarted=true;
       finish.disabled=true;
       oldButton.click();
       // Existing approval routine emits billy:document-approved after the server confirms.
@@ -647,9 +660,48 @@
     });
     window.addEventListener("billy:approval-failed",event=>{
       const message=String(event.detail?.message||"Approval failed.");
+      approvalStarted=false;
       paint();feedback.textContent=message;
     });
+    // A separate request starts only after the review has been rendered.
+    // It may fail, be interrupted, or finish after approval; none of those
+    // cases may replace a human decision or block a manually resolved field.
+    async function verifyWhileReviewing(){
+      if(!verificationPlan||!reviewActive)return;
+      verificationPending=true;paint();
+      try{
+        const form=new FormData();
+        form.set("file",sourceFile,sourceFile.name);
+        form.set("extraction_id",result.extraction_id);
+        const headers=await getHeaders();
+        if(!reviewActive||approvalStarted||controller.signal.aborted)return;
+        const response=await fetch(endpoint+"/api/vision/review-verification",{method:"POST",body:form,headers,signal:controller.signal});
+        const data=await response.json();
+        if(!response.ok||data.status!=="complete"||!reviewActive||approvalStarted||!root.contains(compact))return;
+        const plannedDates=new Set(verificationPlan.date_paths||[]),plannedEntities=new Set(verificationPlan.entity_paths||[]);
+        for(const p of data.confirmed_paths||[]){
+          if(!plannedDates.has(p)||!state.has(p)||touched.has(p)||humanReviewed.has(p)||documentEdited||selected===p||
+            String(valueAt(doc,p)??"")!==String(valueAt(source,p)??""))continue;
+          verifiedDuringReview.set(p,{...state.get(p)});
+          state.set(p,{level:"green",signal:"review_time_date_verified",reason:"No outstanding verification issue."});
+        }
+        for(const suggestion of data.date_suggestions||[]){
+          const p=suggestion.field_path;
+          if(!plannedDates.has(p)||!state.has(p)||touched.has(p)||humanReviewed.has(p)||typeof suggestion.verified_date!=="string")continue;
+          const previous=state.get(p);
+          const message="Independent date reading: "+suggestion.verified_date+". Compare both readings with the original.";
+          state.set(p,{level:previous.level==="red"?"red":"yellow",signal:"review_time_date_conflict",reason:message});
+          if(selected===p&&!editMode)reason.textContent=message;
+        }
+        for(const check of data.external_checks?.checks||[]){
+          if(!plannedEntities.has(check.field_path)||touched.has(check.field_path)||humanReviewed.has(check.field_path))continue;
+          externalChecks.push(check);
+        }
+      }catch{/* Original flags remain; human verification is always available. */}
+      finally{verificationPending=false;if(reviewActive&&!approvalStarted&&root.contains(compact))paint();}
+    }
     paint();
+    if(verificationPlan)void verifyWhileReviewing();
   }
   window.BillyReview.render=function(result,endpoint,getHeaders,sourceFile){
     if(disposeActiveCrop){disposeActiveCrop();disposeActiveCrop=null;}

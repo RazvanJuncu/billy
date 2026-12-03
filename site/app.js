@@ -380,6 +380,7 @@ async function scanInvoice() {
   const form = new FormData();
   form.append("file", currentFile, currentFile.name);
   form.append("document_type", $("documentType").value);
+  form.append("review_time_verification","1");
   if(state.inferenceTier==="priority")form.append("inference_tier","priority");
   if(state.extractionModel==="hydrogen")form.append("extraction_model",state.extractionModel);
   if(state.classificationMode==="adaptive"&&state.inferenceTier==="standard")form.append("classification_mode","adaptive");
