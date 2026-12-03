@@ -30,10 +30,10 @@ test("QuickVerify source crops remain local, bounded, and multi-page capable",()
   assert.match(crop,/URL\.createObjectURL\(file\)/);
   assert.match(crop,/URL\.revokeObjectURL\(sourceUrl\)/);
   assert.match(crop,/isEvalSupported:false,enableScripting:false/);
-  assert.match(crop,/pdf\.destroy\(\)/);
+  assert.match(crop,/loadingTask\.destroy\(\)/);
   assert.match(crop,/if\(disposed\|\|current!==ticket\)return/);
   assert.doesNotMatch(crop,/fetch\(|XMLHttpRequest|sendBeacon/);
-  assert.match(html,/quickverify-crop\.js\?v=1\.1\.1/);
+  assert.match(html,/quickverify-crop\.js\?v=1\.1\.2/);
   assert.ok(html.indexOf("quickverify-crop.js")<html.indexOf("ramp-review.js"));
   assert.match(sw,/"\.\/quickverify-crop\.js"/);
   assert.match(sw,/quickverify-crop\\\.js/);

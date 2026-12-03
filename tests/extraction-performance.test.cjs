@@ -63,7 +63,7 @@ test("Frontend captures timings on every response, including manual-classificati
   assert.match(app,/review_ms:/);
   assert.match(app,/total_ms:/);
   assert.match(html,/performance-diagnostics\.js\?v=1\.1\.0/);
-  assert.match(html,/app\.js\?v=0\.9\.10/);
+  assert.match(html,/app\.js\?v=0\.9\.11/);
   assert.ok(html.indexOf("performance-diagnostics.js")<html.indexOf("app.js"));
   assert.match(sw,/performance-diagnostics\.js/);
 });

@@ -55,10 +55,10 @@
   };
 
   function mount({root, file, regions = [], agreement = {}}) {
-    if (teardown) teardown();
+    if (teardown) {const previous=teardown;teardown=null;previous();}
     let stale = false;
     let sourceUrl = null;
-    let pdf = null;
+    let pdf = null, loadingTask = null, loadingPromise = null;
     let pageNumber = 1;
     let totalPages = 1;
     let selectedPath = null;
@@ -209,11 +209,18 @@
       try {
         if (pdfInput) {
           if (!pdf) {
-            const lib = await loadPdfjs();
-            if (stale || ticket !== renderTicket) return;
-            const data = new Uint8Array(await file.arrayBuffer());
-            pdf = await lib.getDocument({data, isEvalSupported:false, enableScripting:false}).promise;
-            totalPages = Math.min(pdf.numPages, 30);
+            if(!loadingPromise)loadingPromise=(async()=>{
+              const lib=await loadPdfjs();
+              if(stale)return null;
+              const data=new Uint8Array(await file.arrayBuffer());
+              if(stale)return null;
+              loadingTask=lib.getDocument({data,isEvalSupported:false,enableScripting:false});
+              return loadingTask.promise;
+            })();
+            const loaded=await loadingPromise;
+            if(stale||ticket!==renderTicket||!loaded)return;
+            pdf=loaded;
+            totalPages=Math.min(pdf.numPages,30);
             updateNav();
           }
           const page = await pdf.getPage(pageNumber);
@@ -271,7 +278,9 @@
       stale = true;
       renderTicket++;
       if (sourceUrl) URL.revokeObjectURL(sourceUrl);
-      if (pdf) pdf.destroy();
+      // PDF.js 6 removed PDFDocumentProxy.destroy(). Release its loading task.
+      // Cleanup must never prevent the next document review from mounting.
+      if(loadingTask)void Promise.resolve().then(()=>loadingTask.destroy()).catch(()=>{});
       panel.remove();
     };
   }

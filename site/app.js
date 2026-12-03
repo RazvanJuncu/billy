@@ -326,8 +326,17 @@ function renderResult() {
   window.BillyReview.render(state.result, state.api, () => window.BillyAccounts.sessionHeaders(), state.file);
 }
 
+let failedReviewFile=null;
 async function scanInvoice() {
   if (!state.file || state.busy) return;
+  if(failedReviewFile===state.file&&state.result?.extraction_id){
+    try{
+      renderResult();failedReviewFile=null;
+      window.dispatchEvent(new CustomEvent("billy:ocr-ready",{detail:{model:state.result.model,classification:state.result.classification||null}}));
+      showNotification("");
+    }catch(error){showNotification("Could not open saved review: "+(error.message||"Unknown error")+". Retry without re-extracting.",true);}
+    return;
+  }
   const clickedAt=performance.now();
   if (!["auto","invoice","fuel_release"].includes($("documentType").value)) {
     showNotification("Choose a document to process.",true);
@@ -464,7 +473,8 @@ async function scanInvoice() {
     $("documentType").value = responseBody.document_type;
     state.page = 0;
     state.tab = "document";
-    renderResult();
+    try{renderResult();failedReviewFile=null;}
+    catch(error){failedReviewFile=currentFile;throw error;}
     if (state.file !== currentFile) return;
     reviewReady = performance.now();
     outcome = "extracted";

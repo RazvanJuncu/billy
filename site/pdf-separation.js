@@ -23,26 +23,18 @@
     return loader;
   }
   async function pdfRenderer(){
-    if(window.pdfjsLib)return window.pdfjsLib;
-    if(!renderer)renderer=new Promise((resolve,reject)=>{
-      const script=document.createElement("script");
-      script.src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
-      script.onload=()=>{
-        if(!window.pdfjsLib)return reject(Error("PDF renderer unavailable."));
-        window.pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
-        resolve(window.pdfjsLib);
-      };
-      script.onerror=()=>reject(Error("PDF renderer could not be loaded."));
-      document.head.append(script);
+    if(!renderer)renderer=import("https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs").then(lib=>{
+      lib.GlobalWorkerOptions.workerSrc="https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.worker.min.mjs";
+      return lib;
     }).catch(e=>{renderer=null;throw e;});
     return renderer;
   }
   async function renderPage(file,scanOnly=false){
     const lib=await pdfRenderer();
     const input=new Uint8Array(await file.arrayBuffer());
-    const loading=lib.getDocument({data:input});
-    const pdf=await loading.promise;
+    const loading=lib.getDocument({data:input,isEvalSupported:false,enableScripting:false});
     try{
+      const pdf=await loading.promise;
       if(pdf.numPages!==1)throw Error("Select a single PDF page before separating its contents.");
       const page=await pdf.getPage(1);
       // Preserve the native classification path for PDFs with selectable text.
@@ -60,7 +52,7 @@
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",.91));
       if(!blob||blob.size>10*1024*1024)throw Error("Could not render PDF page within 10 MiB.");
       return new File([blob],file.name.replace(/\.pdf$/i,"")+"-page.jpg",{type:"image/jpeg"});
-    }finally{await pdf.destroy();}
+    }finally{try{await loading.destroy();}catch{/* cleanup must not replace the scan result */}}
   }
   async function renderForClassification(file){
     if(!singlePages.has(file))return null;
