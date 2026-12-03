@@ -1847,10 +1847,11 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     parent_document_id:parentId||null,relationship_type:parentId?"attached_document":null,
     extracted_data:fields,regions_data:regions,validation_warnings:warnings,
     translation_metadata:translation,
-    review_metadata:{classification,extraction_profile_version:"1.2",inference:timing.snapshot().inference,external_checks:externalChecks,
+    review_metadata:{classification,extraction_profile_version:"1.2",external_checks:externalChecks,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
       date_visual_corrections:dateVisualCorrections,
+      inference:timing.snapshot().inference,
       ...(nestedPrimary?{nested_primary:true}:{})},
     model_name:MODEL,token_usage:usage
   });
