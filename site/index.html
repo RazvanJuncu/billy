@@ -490,7 +490,7 @@
             <label class="billy-tier-toggle" title="Priority costs more; background jobs remain Standard">
               <span>Standard</span><input id="simpleInferenceTier" type="checkbox" role="switch" aria-label="Priority inference"><span class="billy-tier-track" aria-hidden="true"></span><span>Priority</span>
             </label>
-            <select class="billy-model-select" id="simpleExtractionModel" aria-label="Extraction model" title="Experimental extraction engine"><option value="gemini-3.8-flash">3.8 Flash</option><option value="gemini-4-hydrogen">4 Hydrogen</option></select>
+            <select class="billy-model-select" id="simpleExtractionModel" aria-label="Extraction model" title="Experimental extraction engine"><option value="flash">3.8 Flash</option><option value="hydrogen">4 Hydrogen</option></select>
           </div>
         </section>
 
@@ -705,7 +705,7 @@
             <div class="settings-body">
               <label class="billy-tier-toggle" title="Priority costs more; background jobs remain Standard"><span>Standard</span><input id="engineInferenceTier" type="checkbox" role="switch" aria-label="Priority inference"><span class="billy-tier-track" aria-hidden="true"></span><span>Priority</span></label>
               <label for="engineExtractionModel">Extraction model (experimental)</label>
-              <select id="engineExtractionModel" class="billy-model-select"><option value="gemini-3.8-flash">3.8 Flash</option><option value="gemini-4-hydrogen">4 Hydrogen</option></select>
+              <select id="engineExtractionModel" class="billy-model-select"><option value="flash">3.8 Flash</option><option value="hydrogen">4 Hydrogen</option></select>
               <label for="endpoint">BillyDPI Vision server URL</label>
               <div class="settings-control"><input id="endpoint" type="url" spellcheck="false" placeholder="https://your-ocr-server.example" autocomplete="url"><button id="connectButton" type="button">Connect</button></div>
               <p id="engineHelp">The AI engine credentials stay on the backend, never in this app. Billy Vision is local-only for development; company use needs secure HTTPS and corporate authentication. Excel is never written automatically. <a href="https://github.com/RazvanJuncu/billy/blob/main/VISION.md" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></p>
