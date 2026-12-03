@@ -112,7 +112,7 @@ test("Semantic-only dates do not suppress independent reads for other fields",()
   assert.equal(requests[0].field_path,"delivery_date");
 });
 test("Normalization still flags ambiguity and Jar still requires review",()=>{
-  assert.match(edge,/else if\(DATE_FIELDS\.has\(name\)\)add\(name,raw,canonicalDate\)/);
+  assert.match(edge,/else if\(DATE_FIELDS\.has\(name\)\)add\(name,raw,v=>name==="due_date"/);
   assert.match(edge,/issue\(path,result\.status,item\.reason\)/);
   const ramp=fs.readFileSync(path.join(__dirname,"../site/ramp-review.js"),"utf8");
   assert.match(ramp,/normalizationIssue&&entry\.level==="green"/);
