@@ -153,3 +153,130 @@ test("No overlay hint preserves existing normal nested classification behaviour"
   assert.equal((await normal.run(false)).multiple_documents_visible,false);
   assert.equal(normal.calls.length,1);
 });
+
+
+test("Single scanned PDF classification consumes the exact rendered JPEG, with native fallback",async()=>{
+  const start=edge.indexOf("async function classifyUpload(");
+  const end=edge.indexOf("async function extract(req",start);
+  assert.ok(start>=0&&end>start);
+  class MockFile{
+    constructor(name,size,byte){this.name=name;this.size=size;this.byte=byte;}
+    async arrayBuffer(){return Uint8Array.of(this.byte).buffer;}
+  }
+  const original=Uint8Array.of(37),image=new MockFile("page.jpg",200,255);
+  const nested={status:"confident",profile:"handling_invoice",expense_category:"handling",
+    multiple_documents_visible:true,nested_documents:[child]};
+  const ordinary={...nested,multiple_documents_visible:false,nested_documents:[]};
+  async function run(rendered,answers,size=100,mime="application/pdf"){
+    const calls=[],counts={};
+    const ctx={File:MockFile,MAX_BYTES:10*1024*1024,NON_EXPENSE_PROFILES:["payment_slip"],
+      mimeOf:(name,bytes)=>name.endsWith(".jpg")&&bytes[0]===255?"image/jpeg":"invalid",
+      classifyDocument:async(bytes,mime,hint,timing)=>{
+        calls.push({bytes:Array.from(bytes),mime,hint});
+        const answer=answers[calls.length-1];
+        if(answer instanceof Error)throw answer;
+        return answer;
+      }};
+    vm.runInNewContext(edge.slice(start,end)+"\nthis.run=classifyUpload;",ctx);
+    const result=await ctx.run(original,mime,{get:()=>rendered},size,false,
+      {count(name){counts[name]=(counts[name]||0)+1;}});
+    return {result,calls,counts};
+  }
+  const reused=await run(image,[nested]);
+  assert.equal(reused.result.classificationInput,"rendered_page");
+  assert.equal(reused.result.classification,nested);
+  assert.deepEqual(reused.calls,[{bytes:[255],mime:"image/jpeg",hint:false}]);
+  assert.equal(reused.counts.pdf_rendered_classification,1);
+  const regular=await run(image,[ordinary]);
+  assert.equal(regular.result.classificationInput,"rendered_page");
+  assert.equal(regular.calls.length,1);
+  for(const answer of [{...nested,status:"ambiguous"},{...nested,nested_documents:[]},new Error("unavailable")]){
+    const fallback=await run(image,[answer,nested]);
+    assert.equal(fallback.result.classificationInput,"original");
+    assert.equal(fallback.calls.length,2);
+    assert.deepEqual(fallback.calls[1],{bytes:[37],mime:"application/pdf",hint:false});
+    assert.equal(fallback.counts.pdf_rendered_classification_fallback,1);
+  }
+  for(const [rendered,size] of [[null,100],[new MockFile("page.jpg",0,255),100],
+    [new MockFile("page.jpg",200,255),10*1024*1024],[new MockFile("page.jpg",200,37),100]]){
+    const fallback=await run(rendered,[ordinary],size);
+    assert.equal(fallback.result.classificationInput,"original");
+    assert.equal(fallback.calls.length,1);
+    assert.equal(fallback.calls[0].mime,"application/pdf");
+  }
+  assert.match(edge,/const hash=await sha256\(bytes\)/);
+  assert.match(edge,/inline_data:\{mime_type:mime,data:b64\(bytes\)\}/);
+});
+test("PDF render-first is limited to known single-page image scans, never text PDFs",async()=>{
+  class MockFile{
+    constructor(parts,name,options){this.name=name;this.type=options.type;this.size=parts.reduce((s,p)=>s+(p.size||0),0);}
+    async arrayBuffer(){return new ArrayBuffer(4);}
+  }
+  async function run(textItems,originalSize=100,renderFails=false){
+    let rendered=0,destroyed=0;
+    const file=new MockFile([{size:originalSize}],"scan.pdf",{type:"application/pdf"});
+    const page={getTextContent:async()=>({items:textItems}),getViewport:()=>({width:800,height:1000}),
+      render:()=>{rendered++;return {promise:renderFails?Promise.reject(Error("render failed")):Promise.resolve()};}};
+    const win={addEventListener(){},PDFLib:{PDFDocument:{load:async()=>({getPageCount:()=>1})}},
+      pdfjsLib:{getDocument:()=>({promise:Promise.resolve({numPages:1,getPage:async()=>page,destroy:async()=>{destroyed++;}})})}};
+    const ctx={window:win,File:MockFile,document:{createElement:()=>({getContext:()=>({}),toBlob:callback=>callback({size:200})})}};
+    vm.runInNewContext(pdf,ctx);
+    assert.equal(await win.BillyPdfSeparator.renderForClassification(file),null);
+    assert.equal(await win.BillyPdfSeparator.preflight(file),false);
+    const result=await win.BillyPdfSeparator.renderForClassification(file);
+    return {result,rendered,destroyed};
+  }
+  const scan=await run([]);
+  assert.equal(scan.result.type,"image/jpeg");
+  assert.equal(scan.rendered,1);
+  assert.equal(scan.destroyed,1);
+  const digital=await run([{str:"Selectable invoice text"}]);
+  assert.equal(digital.result,null);
+  assert.equal(digital.rendered,0);
+  assert.equal(digital.destroyed,1);
+  assert.equal((await run([],10*1024*1024)).result,null);
+  assert.equal((await run([],100,true)).result,null);
+});
+test("Client passes the original PDF and identical raster, then starts nested extraction without reclassification",async()=>{
+  const start=app.indexOf("async function scanInvoice()");
+  const end=app.indexOf("function downloadFile(",start);
+  assert.ok(start>=0&&end>start);
+  async function run(marker,startWorks=true){
+    const file={name:"source.pdf",type:"application/pdf"},image={name:"page.jpg",type:"image/jpeg"};
+    const state={file,busy:false,online:true,api:"https://test.invalid"};
+    const type={value:"auto",dataset:{}},requests=[],opened=[],nested=[],notices=[];
+    class MockForm{
+      constructor(){this.values=new Map();}
+      append(key,value){this.values.set(key,value);}
+      has(key){return this.values.has(key);}
+    }
+    const classification={status:"confident",profile:"handling_invoice",multiple_documents_visible:true,nested_documents:[child]};
+    const ctx={state,$:id=>id==="documentType"?type:{disabled:false},performance:{now:()=>1},
+      FormData:MockForm,CustomEvent:class{},setStage(){},updateScanButton(){},showNotification:m=>notices.push(m),
+      window:{dispatchEvent(){},BillyPdfSeparator:{preflight:async()=>false,renderForClassification:async()=>image,toImage:async()=>{throw Error("Rendered twice");}},
+        BillyNested:{start:async(f,c)=>{nested.push([f,c]);return startWorks;}},
+        BillyAccounts:{sessionHeaders:async()=>({})},BillyApp:{openFile:f=>opened.push(f)}},
+      fetch:async(_url,options)=>{requests.push(options.body);return {ok:true,json:async()=>({classification_required:true,
+        classification,classification_input:marker})};}};
+    vm.runInNewContext(app.slice(start,end)+"\nthis.scan=scanInvoice;",ctx);
+    await ctx.scan();
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].values.get("file"),file);
+    assert.equal(requests[0].values.get("classification_image"),image);
+    assert.equal(state.busy,false);
+    return {file,image,classification,opened,nested,notices};
+  }
+  const optimized=await run("rendered_page");
+  assert.equal(optimized.nested.length,1);
+  assert.equal(optimized.nested[0][0],optimized.image);
+  assert.equal(optimized.nested[0][1],optimized.classification);
+  assert.equal(optimized.opened.length,0);
+  for(const marker of [undefined,"original"]){
+    const fallback=await run(marker);
+    assert.equal(fallback.opened[0],fallback.image);
+    assert.equal(fallback.nested.length,0);
+  }
+  const invalid=await run("rendered_page",false);
+  assert.equal(invalid.opened.length,0);
+  assert.ok(invalid.notices.some(s=>s.includes("structure could not be verified")));
+});
