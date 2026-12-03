@@ -14,7 +14,8 @@ const state = {
   result: null,
   page: 0,
   tab: "document",
-  lastProcessingTiming: null
+  lastProcessingTiming: null,
+  inferenceTier: "standard"
 };
 
 function showNotification(message, error = false) {
@@ -64,6 +65,7 @@ function updateScanButton() {
   const type = $("documentType").value;
   const validType = ["auto","invoice","fuel_release"].includes(type);
   $("scanButton").disabled = !state.file || !validType || state.busy;
+  for(const id of ["simpleInferenceTier","engineInferenceTier"]){const control=$(id);if(control)control.disabled=state.busy;}
   $("scanLabel").textContent = state.busy ? "Processing document…" :
     !state.file ? "Select a document first" :
     !validType ? "Document type unavailable" :
@@ -376,6 +378,7 @@ async function scanInvoice() {
   const form = new FormData();
   form.append("file", currentFile, currentFile.name);
   form.append("document_type", $("documentType").value);
+  if(state.inferenceTier==="priority")form.append("inference_tier","priority");
   if ($("documentType").dataset.profileOverride) {
     form.append("profile_override", $("documentType").dataset.profileOverride);
     form.append("category_override", $("documentType").dataset.categoryOverride || "unknown");
@@ -532,6 +535,15 @@ $("documentType").addEventListener("change", () => {
   showNotification("");
   window.dispatchEvent(new CustomEvent("billy:document-revised"));
 });
+// The experiment is opt-in for the current tab; reload returns to Standard.
+for(const id of ["simpleInferenceTier","engineInferenceTier"]){
+  const control=$(id);if(!control)continue;
+  control.value=state.inferenceTier;
+  control.addEventListener("change",()=>{
+    if(!state.busy)state.inferenceTier=control.value==="priority"?"priority":"standard";
+    for(const other of ["simpleInferenceTier","engineInferenceTier"]){const peer=$(other);if(peer)peer.value=state.inferenceTier;}
+  });
+}
 $("connectButton").addEventListener("click", connectEngine);
 $("endpoint").addEventListener("keydown", (event) => {
   if (event.key === "Enter") { event.preventDefault(); connectEngine(); }
