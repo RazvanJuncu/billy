@@ -61,6 +61,14 @@ const FUEL_FIELDS = ["release_number","supplier_name","operator_name","airport",
 const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["webp","image/webp"]]);
 const MAX_BYTES = 10*1024*1024;
 const MODEL = "gemini-3.8-flash";
+// Supabase sets DENO_DEPLOYMENT_ID to project_ref_function_id_version.
+// Expose only the numeric version, never deployment identifiers or secrets.
+function visionDeploymentVersion(){
+  const raw=Deno.env.get("DENO_DEPLOYMENT_ID")||"";
+  const match=raw.match(/^[a-z0-9]+_[a-f0-9-]+_(\d+)$/i);
+  const version=match?Number(match[1]):null;
+  return Number.isSafeInteger(version)&&version>0?version:null;
+}
 const ORIGIN = "https://razvanjuncu.github.io";
 const textSchema = {type:["string","null"]};
 const props = fields => Object.fromEntries(fields.map(k => [k,textSchema]));
@@ -4696,6 +4704,7 @@ Deno.serve(async req=>{
     if(suffix==="/api/vision/financial-unlink")return financialUnlink(req,principal);
     if(suffix==="/api/vision/health")return json({
       status:"online",provider:"gemini",model:MODEL,configured:!!providerKey(),
+      deployment_version:visionDeploymentVersion(),
       requires_review:true,excel_write_enabled:false,
       document_types:["auto","invoice","fuel_release"],profiles:PROFILE_NAMES.filter(p=>p!=="unknown"),categories:CATEGORIES,organization_id:principal.organization_id,
       background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
