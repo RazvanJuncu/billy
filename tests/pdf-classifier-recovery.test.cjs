@@ -20,7 +20,8 @@ function harness(answers){
     providerKey:()=>"secret",AbortSignal,
     console:{warn:()=>{}},
     fetch:async(_url,opts)=>{
-      calls.push(JSON.parse(opts.body).generationConfig.maxOutputTokens);
+      const config=JSON.parse(opts.body).generationConfig;
+      calls.push([config.maxOutputTokens,config.thinkingConfig.thinkingLevel]);
       const answer=answers[calls.length-1];
       if(answer===undefined)throw Error("Unexpected extra request");
       if(answer.status)return {ok:false,status:answer.status};
@@ -38,20 +39,20 @@ test("Normal classifier answers only use one Gemini request",async()=>{
   const h=harness([valid]);
   const result=await h.classify(new Uint8Array([1,2]),"application/pdf");
   assert.equal(result.profile,"handling_invoice");
-  assert.deepEqual(h.calls,[2048]);
+  assert.deepEqual(h.calls,[[4096,"LOW"]]);
 });
-test("Incomplete JSON is retried once with larger budget, without reporting bad document",async()=>{
+test("Incomplete JSON is retried once with higher reasoning, without reporting bad document",async()=>{
   const h=harness([{candidates:[{finishReason:"MAX_TOKENS",content:{parts:[{text:'{"status":'}]}}]},valid]);
   assert.equal((await h.classify(new Uint8Array([1]),"application/pdf")).profile,"handling_invoice");
-  assert.deepEqual(h.calls,[2048,4096]);
+  assert.deepEqual(h.calls,[[4096,"LOW"],[4096,"MEDIUM"]]);
 });
 test("Repeated malformed output gets bounded failure; HTTP errors do not retry",async()=>{
   let h=harness([{candidates:[{content:{parts:[{text:"invalid"}]}}]},{candidates:[{content:{parts:[{text:"invalid"}]}}]}]);
   await assert.rejects(h.classify(new Uint8Array([1]),"application/pdf"),/invalid JSON after retry/);
-  assert.deepEqual(h.calls,[2048,4096]);
+  assert.deepEqual(h.calls,[[4096,"LOW"],[4096,"MEDIUM"]]);
   h=harness([{status:429}]);
   await assert.rejects(h.classify(new Uint8Array([1]),"application/pdf"),/HTTP 429/);
-  assert.deepEqual(h.calls,[2048]);
+  assert.deepEqual(h.calls,[[4096,"LOW"]]);
 });
 test("PDF requires operator decision: multipage is not automatically two documents",()=>{
   assert.match(pdf,/if\(count<=1\)return false/);
