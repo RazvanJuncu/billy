@@ -1198,14 +1198,14 @@ function extractionTimer(authMs=0){
   const stages={authentication_ms:Math.round(Math.max(0,authMs))};
   const calls={},providerResponses=[];
   return {
-    serviceTier:"standard",
+    serviceTier:"standard",extractionModel:MODEL,
     recordProvider(stage,response,raw=null){
       const validTier=value=>["standard","priority","flex"].includes(String(value||"").toLowerCase())?String(value).toLowerCase():null;
       const header=validTier(response.headers?.get?.("x-gemini-service-tier"));
       const reported=validTier(raw?.usageMetadata?.serviceTier);
       const served=response.ok?(header&&reported&&header!==reported?null:header||reported):null;
       const count=value=>Number.isSafeInteger(value)&&value>=0?value:null;
-      providerResponses.push({stage,requested:this.serviceTier,served:served||"unconfirmed",
+      providerResponses.push({stage,model:stage==="extraction"?this.extractionModel:MODEL,requested:this.serviceTier,served:served||"unconfirmed",
         http_status:response.status||null,input_tokens:count(raw?.usageMetadata?.promptTokenCount),
         output_tokens:count(raw?.usageMetadata?.candidatesTokenCount),
         thoughts_tokens:count(raw?.usageMetadata?.thoughtsTokenCount),cached_tokens:count(raw?.usageMetadata?.cachedContentTokenCount),
@@ -1216,9 +1216,9 @@ function extractionTimer(authMs=0){
       stages[name]=(stages[name]||0)+Math.round(Math.max(0,(typeof performance==="undefined"?Date.now():performance.now())-began));
     },
     count(name,value=1){calls[name]=(calls[name]||0)+value;},
-    snapshot(){return {version:1,model:MODEL,
+    snapshot(){return {version:1,model:this.extractionModel,
       server_total_ms:Math.round(Math.max(0,authMs)+(typeof performance==="undefined"?Date.now():performance.now())-started),
-      stages_ms:{...stages},calls:{...calls},inference:{requested:this.serviceTier,responses:providerResponses.map(r=>({...r}))}};
+      stages_ms:{...stages},calls:{...calls},inference:{requested:this.serviceTier,extraction_model:this.extractionModel,responses:providerResponses.map(r=>({...r}))}};
     }
   };
 }
@@ -1678,6 +1678,10 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   const tier=form.get("inference_tier");
   if(tier!==null&&!["standard","priority"].includes(tier))return timedError("Invalid inference tier.",400);
   timing.serviceTier=backgroundJobId?"standard":tier==="priority"?"priority":"standard";
+  const selectedModel=form.get("extraction_model");
+  if(selectedModel!==null&&![MODEL,"gemini-4-hydrogen"].includes(selectedModel))return timedError("Invalid extraction model.",400);
+  const extractionModel=backgroundJobId?MODEL:selectedModel==="gemini-4-hydrogen"?"gemini-4-hydrogen":MODEL;
+  timing.extractionModel=extractionModel;
   if(!(file instanceof File))return timedError("Missing document.",400);
   if(!["auto","invoice","fuel_release"].includes(requestedType))return timedError("Unsupported document type.",400);
   if(!file.size||file.size>MAX_BYTES)return timedError("Vision file must be 10 MiB or smaller.",413);
@@ -1776,7 +1780,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   };
   timing.count("extraction_calls");
   const extractionStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  const google=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+MODEL+":generateContent",{
+  const google=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+extractionModel+":generateContent",{
     method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":providerKey()},
     body:JSON.stringify(payload),signal:AbortSignal.timeout(115000)
   });
@@ -1853,7 +1857,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
       date_visual_corrections:dateVisualCorrections,
       inference:timing.snapshot().inference,
       ...(nestedPrimary?{nested_primary:true}:{})},
-    model_name:MODEL,token_usage:usage
+    model_name:extractionModel,token_usage:usage
   });
   timing.mark("db_write_ms",saveStarted);
   if(backgroundChildren.length){
@@ -1864,7 +1868,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   }
   return timedJson({
     schema_version:"0.7",engine:"Billy Vision",provider:"gemini",
-    document_type:type,classification,model:MODEL,filename:safeFileName(file.name),
+    document_type:type,classification,model:extractionModel,filename:safeFileName(file.name),
     parent_document_id:parentId||null,
     background_staged:backgroundChildren.length>0,
     source_sha256:hash,extraction_id:id,
