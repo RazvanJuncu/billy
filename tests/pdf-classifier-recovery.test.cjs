@@ -55,15 +55,15 @@ test("Repeated malformed output gets bounded failure; HTTP errors do not retry",
   assert.deepEqual(h.calls,[[4096,"LOW"]]);
 });
 test("PDF requires operator decision: multipage is not automatically two documents",()=>{
-  assert.match(pdf,/if\(count<=1\)return false/);
+  assert.match(pdf,/if\(count<=1\)\{singlePages\.add\(file\);return false;\}/);
   assert.match(pdf,/A multi-page invoice can stay together/);
   assert.match(pdf,/Process full PDF as one document/);
   assert.match(pdf,/copyPages\(current\.pdf,\[index\]\)/);
   assert.match(pdf,/window\.BillyApp\.openFile\(new File/);
-  assert.match(pdf,/window\.BillyPdfSeparator=\{preflight,toImage:renderPage,showPages,prepare,fileLoaded\}/);
+  assert.match(pdf,/window\.BillyPdfSeparator=\{preflight,toImage:renderPage,renderForClassification,showPages,prepare,fileLoaded\}/);
   assert.match(pdf,/pdfjs-dist@3\.11\.174/);
   assert.match(app,/await window\.BillyPdfSeparator\.preflight\(pendingFile\)/);
   assert.match(app,/await window\.BillyNested\.start\(currentFile,responseBody\.classification\)/);
   assert.match(read("site/simple.js"),/\$\("simpleRunProcess"\)\.disabled=false/);
-  assert.match(read("site/index.html"),/pdf-separation\.js\?v=1\.1\.0/);
+  assert.match(read("site/index.html"),/pdf-separation\.js\?v=1\.2\.0/);
 });
