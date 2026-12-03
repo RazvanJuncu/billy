@@ -107,7 +107,9 @@
   function noteBackgroundStaged(file,staged,parentId){
     if(session?.stage!=="primary"||session.current!==file)return;
     session.backgroundStaged=staged===true&&typeof parentId==="string"&&parentId.length>0;
-    session.draftId=session.backgroundStaged?parentId:null;
+    const nextDraft=session.backgroundStaged?parentId:null;
+    if(session.draftId!==nextDraft){session.preparing=new Map();session.prefetchStarted=false;}
+    session.draftId=nextDraft;
   }
   function startPrefetch(){
     const snapshot=session;

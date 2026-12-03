@@ -185,6 +185,7 @@ test("Authenticated Financial P0 links one approved nested POS and allows audite
   const parent={
     id:parentId,organization_id:ORG,created_by:UID,
     state:"approved",document_type:"invoice",parent_document_id:null,
+    original_storage_key:"private/test-parent/original.jpg",
     reviewed_data:parentDoc,
     review_metadata:{classification:{profile:"handling_invoice",expense_category:"handling"},
       normalization:{approved:{values:{grand_total:367.2,currency:"EUR",issue_date:"2026-11-09"},fields:{}}}},
