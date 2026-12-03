@@ -29,6 +29,7 @@ function harness(options={}){
       if(method==="DELETE")return [{id}];
       throw Error("Unsupported DB method");
     },
+    completeBackgroundAttachment:async (_principal,recordId)=>{calls.push({service:"background-completion",recordId});},
     fetch:async (url,args)=>{
       calls.push({service:"storage",url,method:args.method});
       if(options.failStorage)return new Response("",{status:503});
@@ -65,6 +66,7 @@ test("Only exact SHA-256 matched uploads are archived",async()=>{
   assert.equal(t.record.original_storage_key,t.org+"/"+t.id+"/original.pdf");
   assert.equal(t.record.original_mime,"application/pdf");
   assert.equal(t.record.original_bytes,5);
+  assert.ok(t.calls.some(c=>c.service==="background-completion"&&c.recordId===t.id));
   assert.equal(t.calls.filter(c=>c.service==="storage"&&c.method==="POST").length,1);
   assert.ok(t.calls.some(c=>c.service==="database"&&c.method==="PATCH"&&c.filter.original_storage_key==="is.null"));
 });
