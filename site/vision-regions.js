@@ -214,7 +214,7 @@
               if(stale)return null;
               const data=new Uint8Array(await file.arrayBuffer());
               if(stale)return null;
-              loadingTask=lib.getDocument({data,isEvalSupported:false,enableScripting:false});
+              loadingTask=lib.getDocument({data,isEvalSupported:false, enableScripting:false});
               return loadingTask.promise;
             })();
             const loaded=await loadingPromise;

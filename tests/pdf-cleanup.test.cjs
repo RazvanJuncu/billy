@@ -27,8 +27,8 @@ test("Failed review retry reuses extraction before making another inference requ
   const src=read("site/app.js");
   const start=src.indexOf("async function scanInvoice()");
   const retry=src.slice(start,src.indexOf("const clickedAt=",start));
-  assert.match(retry,/failedReviewFile===state\.file&&state\.result\?\.extraction_id/);
+  assert.match(retry,/state\.failedReviewFile===state\.file&&state\.result\?\.extraction_id/);
   assert.match(retry,/renderResult\(\)/);
   assert.doesNotMatch(retry,/fetch\(/);
-  assert.match(src,/catch\(error\)\{failedReviewFile=currentFile;throw error;\}/);
+  assert.match(src,/catch\(error\)\{state\.failedReviewFile=currentFile;throw error;\}/);
 });
