@@ -5,7 +5,7 @@
   let jobsSnapshot=[],bubbleHost=null,selectedBubble=null,scopeKey=null;
   const uploads=new Map();
   const profileCategory={fuel_release:"Fuel",fuel_invoice:"Fuel",handling_invoice:"Handling",taxi_receipt:"Taxi",city_tax_receipt:"City Tax",catering_bill:"Catering",hotel_bill:"Hotel",pax_gifts_receipt:"Pax Gifts",parking_receipt:"Parking",crew_expense_receipt:"Crew Expenses",aircraft_supplies_invoice:"Aircraft Supplies",payment_slip:"Receipt",generic_receipt:"Receipt"};
-  const activeJobs=()=>[...uploads.values(),...jobsSnapshot.filter(j=>["queued","running"].includes(j.status)).map(j=>({...j,key:"job:"+j.id,kind:"attachment"}))];
+  const activeJobs=()=>[...uploads.values(),...jobsSnapshot.filter(j=>["queued","running","ready","needs_type","failed"].includes(j.status)).map(j=>({...j,key:"job:"+j.id,kind:"attachment"}))];
   const $=id=>document.getElementById(id);
   const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;};
   const profiles=["generic_invoice","fuel_release","fuel_invoice","handling_invoice","taxi_receipt",
@@ -38,19 +38,20 @@
   }
   function stageText(item){
     if(item.kind==="upload")return item.status==="failed"?"Original not archived":"Uploading original";
-    return item.status==="queued"?"Waiting for background extraction":"Extracting attachment";
+    return {queued:"Waiting for background extraction",running:"Extracting attachment",ready:"Ready for review",needs_type:"Document type needs confirmation",failed:"Processing needs attention"}[item.status]||"Attachment";
   }
   function itemLabel(item){return item.kind==="upload"?profileLabel(item.profile):item.profile?profileLabel(item.profile):"Attachment "+item.slot;}
   function renderBubbles(host=bubbleHost){
     if(!host||!host.isConnected)return;
     bubbleHost=host;
+    if(inspecting&&host.contains?.(document.querySelector(".billy-background-detail")))return;
     const items=window.BillyAccounts?.active?.()?activeJobs():[];
     if(!items.some(i=>i.key===selectedBubble)&&selectedBubble!=="overflow")selectedBubble=null;
     if(items.length<=3&&selectedBubble==="overflow")selectedBubble=null;
     host.replaceChildren();host.hidden=!items.length||!visible()||document.getElementById("simpleUploaded")?.dataset.billyDocView!=="Home";
     if(host.hidden)return;
     const strip=el("div",null,"billy-processing-strip");
-    const toggle=key=>{selectedBubble=selectedBubble===key?null:key;renderBubbles(host);};
+    const toggle=key=>{releasePreview();selectedBubble=selectedBubble===key?null:key;renderBubbles(host);};
     for(const item of items.slice(0,3)){
       const b=el("button",null,"billy-processing-bubble");b.type="button";b.dataset.status=item.status;
       b.setAttribute("aria-label",itemLabel(item)+": "+stageText(item));b.setAttribute("aria-expanded",String(selectedBubble===item.key));
@@ -66,7 +67,7 @@
     host.append(strip);
     if(!selectedBubble)return;
     const panel=el("div",null,"billy-processing-popover");panel.setAttribute("role","region");panel.setAttribute("aria-label","Background processing details");
-    const top=el("div",null,"billy-processing-popover-head");top.append(el("strong","Background processing"),button("Close",()=>{selectedBubble=null;renderBubbles(host);}));panel.append(top);
+    const top=el("div",null,"billy-processing-popover-head");top.append(el("strong","Background processing"),button("Close",()=>{releasePreview();selectedBubble=null;renderBubbles(host);void refresh();}));panel.append(top);
     for(const item of selectedBubble==="overflow"?items:items.filter(i=>i.key===selectedBubble)){
       const row=el("div",null,"billy-processing-preview");
       const badge=el("span",null,"billy-processing-preview-icon");badge.append(bubbleIcon(item));
@@ -75,6 +76,18 @@
       if(item.parent_label)copy.append(el("span","Parent: "+item.parent_label));
       if(item.created_at){const stamp=new Date(item.created_at);if(!Number.isNaN(stamp.valueOf()))copy.append(el("span",(item.kind==="upload"?"Started ":"Queued ")+stamp.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})));}
       if(item.status==="failed"&&item.kind==="upload")copy.append(button("Retry upload",()=>void window.BillyOriginals?.retry?.(item.id)));
+      if(item.kind==="attachment"&&["ready","needs_type","failed"].includes(item.status)){
+        const control=button(item.status==="ready"?"Open review":"Inspect attachment",()=>void openJob(item,control,copy));
+        copy.append(control);
+        if(item.status==="failed"){
+          const retry=button("Retry automatically",async()=>{
+            retry.disabled=true;
+            try{await api("",{job_id:item.id});void refresh(true);}
+            catch(error){copy.append(el("p",error.message));retry.disabled=false;}
+          });
+          copy.append(retry);
+        }
+      }
       row.append(badge,copy);panel.append(row);
     }
     host.append(panel);
@@ -90,7 +103,7 @@
     try{
       const data=await api("?job_id="+encodeURIComponent(job.id));
       if(data.done){void refresh(true);return;}
-      if(!visible())return;
+      if(!visible()||!area.isConnected)return;
       const file=fileOf(data);
       if(data.status==="ready"){
         if(data.approved){
@@ -128,39 +141,16 @@
       const {jobs=[]}=await api();
       if(generation!==requestVersion||!visible()||inspecting)return;
       jobsSnapshot=jobs;updateBubbles();
-      const actionable=jobs.filter(j=>["ready","needs_type","failed"].includes(j.status));
-      root.replaceChildren();root.hidden=actionable.length===0;
-      // Active jobs live in the header; the existing actionable list stays
-      // reachable as soon as a crop is ready or requires intervention.
+      // The entire task lifecycle stays in the compact header.
+      root.replaceChildren();root.hidden=true;
       if(jobs.some(j=>["queued","running"].includes(j.status)))refreshTimer=setTimeout(()=>void refresh(),10000);
-      if(!actionable.length)return;
-      const heading=el("h3","Background attachments","simple-heading");heading.style.fontSize="1.1rem";
-      root.append(heading,el("p","These files are linked to approved parent documents. Review is required before they affect approved data.","simple-subline"));
-      root.append(button("Refresh",()=>void refresh(true)));
-      for(const job of actionable){
-        const row=el("div",null,"billy-background-row");row.style.cssText="padding:12px 0;border-bottom:1px solid #444;";
-        const stamp=job.created_at?new Date(job.created_at).toLocaleString():"";
-        row.append(el("strong","Attachment "+job.slot+" · "+(labels[job.status]||job.status)),el("p",stamp,"simple-subline"));
-        if(["ready","needs_type","failed"].includes(job.status)){
-          const control=button(job.status==="ready"?"Open review":"Inspect attachment",()=>void openJob(job,control,row));
-          row.append(control);
-          if(job.status==="failed"){
-            const retry=button("Retry automatically",async()=>{
-              retry.disabled=true;
-              try{await api("",{job_id:job.id});void refresh(true);}
-              catch(error){row.append(el("p",error.message,"simple-subline"));retry.disabled=false;}
-            });
-            row.append(retry);
-          }
-        }
-        root.append(row);
-      }
 
     }catch(error){
       if(generation!==requestVersion||!visible())return;
       jobsSnapshot=[];updateBubbles();
-      root.hidden=false;root.replaceChildren(el("p",error.message||"Background queue temporarily unavailable.","simple-subline"),
-        button("Retry",()=>void refresh(true)));
+      root.hidden=true;root.replaceChildren();
+      // Retry transient queue failures quietly while the hub is open.
+      refreshTimer=setTimeout(()=>void refresh(),10000);
     }
   }
   window.addEventListener("billy:background-staged",event=>{
@@ -179,5 +169,5 @@
   window.addEventListener("billy:original-archived",()=>{if(visible())void refresh(true);});
   document.addEventListener("visibilitychange",()=>{if(visible())void refresh();});
   window.BillyBackground={refresh,renderBubbles};
-  document.addEventListener("keydown",event=>{if(event.key==="Escape"&&selectedBubble){selectedBubble=null;updateBubbles();}});
+  document.addEventListener("keydown",event=>{if(event.key==="Escape"&&selectedBubble){releasePreview();selectedBubble=null;updateBubbles();void refresh();}});
 })();

@@ -218,9 +218,10 @@ test("PDF render-first is limited to known single-page image scans, never text P
     const page={getTextContent:async()=>({items:textItems}),getViewport:()=>({width:800,height:1000}),
       render:()=>{rendered++;return {promise:renderFails?Promise.reject(Error("render failed")):Promise.resolve()};}};
     const win={addEventListener(){},PDFLib:{PDFDocument:{load:async()=>({getPageCount:()=>1})}},
-      pdfjsLib:{getDocument:()=>({promise:Promise.resolve({numPages:1,getPage:async()=>page,destroy:async()=>{destroyed++;}})})}};
+      pdfjsLib:{GlobalWorkerOptions:{},getDocument:()=>({promise:Promise.resolve({numPages:1,getPage:async()=>page}),destroy:async()=>{destroyed++;}})}};
     const ctx={window:win,File:MockFile,document:{createElement:()=>({getContext:()=>({}),toBlob:callback=>callback({size:200})})}};
-    vm.runInNewContext(pdf,ctx);
+    const source=pdf.replace('import("https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs")', "Promise.resolve(window.pdfjsLib)");
+    vm.runInNewContext(source,ctx);
     assert.equal(await win.BillyPdfSeparator.renderForClassification(file),null);
     assert.equal(await win.BillyPdfSeparator.preflight(file),false);
     const result=await win.BillyPdfSeparator.renderForClassification(file);
