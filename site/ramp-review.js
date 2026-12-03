@@ -271,6 +271,15 @@
     }]));
     const humanReviewed=new Set(),notOnDocument=new Set();
     const verificationPlan=result.review_verification;
+    const pendingPaths=new Set([...(verificationPlan?.date_paths||[]),...(verificationPlan?.entity_paths||[])]);
+    const pendingFallback=new Map();
+    for(const p of pendingPaths){
+      if(!state.has(p))continue;
+      const entry=state.get(p);
+      if(entry.level==="blue")continue;
+      pendingFallback.set(p,{...entry});
+      state.set(p,{level:"pending",signal:"review_time_pending",reason:"Billy is checking this field. You can verify it manually now."});
+    }
     const verifiedDuringReview=new Map(),touched=new Set();
     let reviewActive=true,approvalStarted=false,documentEdited=false,verificationPending=false;
     const controller=verificationPlan?new AbortController():null;
@@ -291,7 +300,7 @@
     const intro=create("div","ramp-header");
     intro.append(
       create("h3","ramp-heading","Document check"),
-      create("p","ramp-intro","Yellow/red = needs attention. Blue ✓ = operator-checked. Green = no flagged issue, not proof of accuracy.")
+      create("p","ramp-intro","Grey = checking. Yellow/red = needs attention. Blue ✓ = operator-checked. Green = no flagged issue, not proof of accuracy.")
     );
     compact.append(intro);
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
@@ -313,6 +322,10 @@
     jar.setAttribute("role","group");
     jar.setAttribute("aria-label","Document fields. Select a yellow or red segment to verify it.");
     compact.append(jar);
+    const progress=create("div","ramp-verification-progress");progress.hidden=true;
+    const progressCopy=create("div","ramp-verification-copy");progressCopy.setAttribute("role","status");
+    const progressTrack=create("div","ramp-verification-track");progressTrack.setAttribute("role","progressbar");progressTrack.setAttribute("aria-label","Independent verification in progress");
+    progressTrack.append(create("span","ramp-verification-line"));progress.append(progressCopy,progressTrack);compact.append(progress);
     const detail=create("section","ramp-field-detail");
     detail.hidden=true;
     const fieldTitle=create("h4","ramp-field-title");
@@ -408,7 +421,7 @@
       paint();
     },true);
     const riskCounts=()=>{
-      const count={green:0,blue:0,yellow:0,red:0};
+      const count={green:0,blue:0,yellow:0,red:0,pending:0};
       for(const entry of state.values())count[entry.level]++;
       return count;
     };
@@ -463,12 +476,15 @@
           const icon=create("span","ramp-segment-check","✓");
           icon.setAttribute("aria-hidden","true");
           button.append(icon);
-        }else button.append(create("span","ramp-segment-number",String(index).padStart(2,"0")));
+        }else if(item.level==="pending"){const ring=create("span","ramp-pending-ring");ring.setAttribute("aria-hidden","true");button.append(ring);}
+        else button.append(create("span","ramp-segment-number",String(index).padStart(2,"0")));
         button.addEventListener("click",()=>openEditor(path));
         jar.append(button);
       }
       const totals=riskCounts();
-      const pending=totals.red+totals.yellow;
+      const pending=totals.pending;
+      progress.hidden=!verificationPending||pending===0;
+      progressCopy.textContent="Checking "+pending+" field"+(pending===1?"":"s")+" · Review can continue";
       const needsReview=[...state].filter(([path,value])=>
         (value.level==="red"||value.level==="yellow")&&!humanReviewed.has(path));
       // Each flagged field is explicitly resolved by the operator; no second model call.
@@ -476,7 +492,8 @@
       finish.disabled=busy;
       if(busy)feedback.textContent="Saving approved document…";
       else if(needsReview.length)
-        feedback.textContent="Verify "+needsReview.length+" highlighted field(s), then approve."+(verificationPending?" Billy is checking additional source details.":"");
+        feedback.textContent="Verify "+needsReview.length+" highlighted field(s), then approve.";
+      else if(pending)feedback.textContent="You can check the grey fields yourself or continue when Billy finishes.";
       else feedback.textContent="Review complete. Operator-verified fields are blue. Ready to approve.";
     }
     function setEditMode(enabled){
@@ -683,13 +700,13 @@
         for(const p of data.confirmed_paths||[]){
           if(!plannedDates.has(p)||!state.has(p)||touched.has(p)||humanReviewed.has(p)||documentEdited||selected===p||
             String(valueAt(doc,p)??"")!==String(valueAt(source,p)??""))continue;
-          verifiedDuringReview.set(p,{...state.get(p)});
+          verifiedDuringReview.set(p,{...(pendingFallback.get(p)||state.get(p))});
           state.set(p,{level:"green",signal:"review_time_date_verified",reason:"No outstanding verification issue."});
         }
         for(const suggestion of data.date_suggestions||[]){
           const p=suggestion.field_path;
           if(!plannedDates.has(p)||!state.has(p)||touched.has(p)||humanReviewed.has(p)||typeof suggestion.verified_date!=="string")continue;
-          const previous=state.get(p);
+          const previous=pendingFallback.get(p)||state.get(p);
           const message="Independent date reading: "+suggestion.verified_date+". Compare both readings with the original.";
           state.set(p,{level:previous.level==="red"?"red":"yellow",signal:"review_time_date_conflict",reason:message});
           if(selected===p&&!editMode)reason.textContent=message;
@@ -699,7 +716,16 @@
           externalChecks.push(check);
         }
       }catch{/* Original flags remain; human verification is always available. */}
-      finally{verificationPending=false;if(reviewActive&&!approvalStarted&&root.contains(compact))paint();}
+      finally{
+        verificationPending=false;
+        if(reviewActive&&!approvalStarted&&root.contains(compact)){
+          for(const [p,entry] of pendingFallback)if(state.get(p)?.level==="pending"){
+            state.set(p,{...entry});
+            if(selected===p&&!editMode)reason.textContent=entry.reason;
+          }
+          paint();
+        }
+      }
     }
     paint();
     if(verificationPlan)void verifyWhileReviewing();

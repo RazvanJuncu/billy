@@ -1991,14 +1991,19 @@ async function backgroundJobs(req,principal){
     return updated.length===1?json({queued:true}):error("Attachment changed. Refresh.",409);
   }
   if(!id){
-    const rows=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,created_at",
+    const rows=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,created_at,profile_override",
       ...scope,status:"neq.done",order:"created_at.desc",limit:"100"});
     // Do not display abandoned, unapproved parent scans as processing tasks.
     const ids=[...new Set(rows.map(j=>j.parent_id))];
-    const parents=ids.length?await database(principal,"GET","document_records",{select:"id,original_storage_key",
+    const parents=ids.length?await database(principal,"GET","document_records",{select:"id,original_storage_key,reviewed_data",
       ...scope,id:"in.("+ids.join(",")+")",state:"eq.approved"}):[];
     const approved=new Set(parents.filter(p=>p.original_storage_key).map(p=>p.id));
-    return json({jobs:rows.filter(j=>approved.has(j.parent_id))});
+    const byId=new Map(parents.map(p=>[p.id,p]));
+    return json({jobs:rows.filter(j=>approved.has(j.parent_id)).map(j=>{
+      const parent=byId.get(j.parent_id)?.reviewed_data||{};
+      const label=String(parent.supplier_name||parent.property_name||parent.operator_name||"").slice(0,100);
+      return {...j,profile:j.profile_override||null,parent_label:label||null};
+    })});
   }
   if(!UUID_FORMAT.test(id))return error("Invalid attachment ID.",400);
   const jobs=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,source_b64,source_sha256",

@@ -2,6 +2,10 @@
 (() => {
   "use strict";
   let requestVersion=0,refreshTimer=null,sourceUrl=null,inspecting=false;
+  let jobsSnapshot=[],bubbleHost=null,selectedBubble=null,scopeKey=null;
+  const uploads=new Map();
+  const profileCategory={fuel_release:"Fuel",fuel_invoice:"Fuel",handling_invoice:"Handling",taxi_receipt:"Taxi",city_tax_receipt:"City Tax",catering_bill:"Catering",hotel_bill:"Hotel",pax_gifts_receipt:"Pax Gifts",parking_receipt:"Parking",crew_expense_receipt:"Crew Expenses",aircraft_supplies_invoice:"Aircraft Supplies",payment_slip:"Receipt",generic_receipt:"Receipt"};
+  const activeJobs=()=>[...uploads.values(),...jobsSnapshot.filter(j=>["queued","running"].includes(j.status)).map(j=>({...j,key:"job:"+j.id,kind:"attachment"}))];
   const $=id=>document.getElementById(id);
   const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;};
   const profiles=["generic_invoice","fuel_release","fuel_invoice","handling_invoice","taxi_receipt",
@@ -25,6 +29,57 @@
     if(!response.ok)throw Error(result.detail||"Background tasks unavailable.");
     return result;
   }
+  function profileLabel(p){return typeof p==="string"&&profiles.includes(p)?p.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase()):"Document";}
+  function bubbleIcon(item){
+    const category=profileCategory[item.profile]||"Receipt";
+    const icon=window.BillyDocumentsIndex?.serviceIcon?.(category);
+    if(icon)return icon;
+    return el("span","▤","billy-processing-fallback");
+  }
+  function stageText(item){
+    if(item.kind==="upload")return item.status==="failed"?"Original not archived":"Uploading original";
+    return item.status==="queued"?"Waiting for background extraction":"Extracting attachment";
+  }
+  function itemLabel(item){return item.kind==="upload"?profileLabel(item.profile):item.profile?profileLabel(item.profile):"Attachment "+item.slot;}
+  function renderBubbles(host=bubbleHost){
+    if(!host||!host.isConnected)return;
+    bubbleHost=host;
+    const items=activeJobs();
+    if(!items.some(i=>i.key===selectedBubble)&&selectedBubble!=="overflow")selectedBubble=null;
+    if(items.length<=3&&selectedBubble==="overflow")selectedBubble=null;
+    host.replaceChildren();host.hidden=!items.length||!visible()||document.getElementById("simpleUploaded")?.dataset.billyDocView!=="Home";
+    if(host.hidden)return;
+    const strip=el("div",null,"billy-processing-strip");
+    const toggle=key=>{selectedBubble=selectedBubble===key?null:key;renderBubbles(host);};
+    for(const item of items.slice(0,3)){
+      const b=el("button",null,"billy-processing-bubble");b.type="button";b.dataset.status=item.status;
+      b.setAttribute("aria-label",itemLabel(item)+": "+stageText(item));b.setAttribute("aria-expanded",String(selectedBubble===item.key));
+      b.title=itemLabel(item)+" · "+stageText(item);
+      b.append(bubbleIcon(item),el("span",null,"billy-processing-ring"));
+      b.addEventListener("click",()=>toggle(item.key));strip.append(b);
+    }
+    if(items.length>3){
+      const b=el("button","+"+(items.length-3),"billy-processing-bubble billy-processing-overflow");b.type="button";
+      b.setAttribute("aria-label","Show "+(items.length-3)+" more documents");b.setAttribute("aria-expanded",String(selectedBubble==="overflow"));
+      b.addEventListener("click",()=>toggle("overflow"));strip.append(b);
+    }
+    host.append(strip);
+    if(!selectedBubble)return;
+    const panel=el("div",null,"billy-processing-popover");panel.setAttribute("role","region");panel.setAttribute("aria-label","Background processing details");
+    const top=el("div",null,"billy-processing-popover-head");top.append(el("strong","Background processing"),button("Close",()=>{selectedBubble=null;renderBubbles(host);}));panel.append(top);
+    for(const item of selectedBubble==="overflow"?items:items.filter(i=>i.key===selectedBubble)){
+      const row=el("div",null,"billy-processing-preview");
+      const badge=el("span",null,"billy-processing-preview-icon");badge.append(bubbleIcon(item));
+      const copy=el("div",null,"billy-processing-copy");copy.append(el("strong",itemLabel(item)),el("span",stageText(item)));
+      if(item.kind==="upload"&&item.name)copy.append(el("span",item.name));
+      if(item.parent_label)copy.append(el("span","Parent: "+item.parent_label));
+      if(item.created_at){const stamp=new Date(item.created_at);if(!Number.isNaN(stamp.valueOf()))copy.append(el("span",(item.kind==="upload"?"Started ":"Queued ")+stamp.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})));}
+      if(item.status==="failed"&&item.kind==="upload")copy.append(button("Retry upload",()=>void window.BillyOriginals?.retry?.(item.id)));
+      row.append(badge,copy);panel.append(row);
+    }
+    host.append(panel);
+  }
+  function updateBubbles(){renderBubbles();}
   function fileOf(data){
     const bytes=Uint8Array.from(atob(data.source_b64||""),char=>char.charCodeAt(0));
     if(!bytes.length)throw Error("The staged attachment is unavailable.");
@@ -72,12 +127,17 @@
     try{
       const {jobs=[]}=await api();
       if(generation!==requestVersion||!visible()||inspecting)return;
-      root.replaceChildren();root.hidden=jobs.length===0;
-      if(!jobs.length)return;
+      jobsSnapshot=jobs;updateBubbles();
+      const actionable=jobs.filter(j=>["ready","needs_type","failed"].includes(j.status));
+      root.replaceChildren();root.hidden=actionable.length===0;
+      // Active jobs live in the header; the existing actionable list stays
+      // reachable as soon as a crop is ready or requires intervention.
+      if(jobs.some(j=>["queued","running"].includes(j.status)))refreshTimer=setTimeout(()=>void refresh(),10000);
+      if(!actionable.length)return;
       const heading=el("h3","Background attachments","simple-heading");heading.style.fontSize="1.1rem";
       root.append(heading,el("p","These files are linked to approved parent documents. Review is required before they affect approved data.","simple-subline"));
       root.append(button("Refresh",()=>void refresh(true)));
-      for(const job of jobs){
+      for(const job of actionable){
         const row=el("div",null,"billy-background-row");row.style.cssText="padding:12px 0;border-bottom:1px solid #444;";
         const stamp=job.created_at?new Date(job.created_at).toLocaleString():"";
         row.append(el("strong","Attachment "+job.slot+" · "+(labels[job.status]||job.status)),el("p",stamp,"simple-subline"));
@@ -95,7 +155,7 @@
         }
         root.append(row);
       }
-      if(jobs.some(j=>["queued","running"].includes(j.status)))refreshTimer=setTimeout(()=>void refresh(),15000);
+
     }catch(error){
       if(generation!==requestVersion||!visible())return;
       root.hidden=false;root.replaceChildren(el("p",error.message||"Background queue temporarily unavailable.","simple-subline"),
@@ -113,8 +173,9 @@
     releasePreview();requestVersion++;
     const note=$("simpleBackgroundUploadNote");if(note){note.hidden=true;note.replaceChildren();}
   });
-  window.addEventListener("billy:account-ready",()=>{releasePreview();requestVersion++;void refresh(true);});
+  window.addEventListener("billy:account-ready",event=>{const key=String(event.detail?.organizationId||"")+":"+String(window.BillyAccounts?.userId?.()||"");if(key!==scopeKey){uploads.clear();jobsSnapshot=[];selectedBubble=null;scopeKey=key;updateBubbles();}releasePreview();requestVersion++;void refresh(true);});
+  window.addEventListener("billy:archive-progress",event=>{const d=event.detail;if(!d?.id||!window.BillyAccounts?.active?.())return;if(d.status==="done")uploads.delete(d.id);else uploads.set(d.id,{...d,key:"upload:"+d.id,kind:"upload"});updateBubbles();});
   window.addEventListener("billy:original-archived",()=>{if(visible())void refresh(true);});
   document.addEventListener("visibilitychange",()=>{if(visible())void refresh();});
-  window.BillyBackground={refresh};
+  window.BillyBackground={refresh,renderBubbles};
 })();

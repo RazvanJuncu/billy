@@ -398,7 +398,8 @@ test("Deferred matching date clears an untouched flag while human review can pro
   let respond;
   const pending=new Promise(resolve=>{respond=resolve;});
   const h=simulate({reviewPlan:true,fetch:()=>pending});
-  assert.match(h.segment("issue_date").className,/ramp-yellow/);
+  assert.match(h.segment("issue_date").className,/ramp-pending/);
+  assert.equal(h.find("ramp-verification-progress").hidden,false);
   assert.match(h.segment("invoice_number").className,/ramp-red/);
   // A separate unresolved field remains fully operable during the request.
   h.segment("invoice_number").click();h.find("ramp-confirm").click();
@@ -427,4 +428,13 @@ test("Matching reread automatically clears an unopened date without a second UI 
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(h.segment("issue_date").className,/ramp-green/);
   assert.equal(h.sourceDraft.issue_date,"09.11.2026");
+});
+
+test("Deferred failure restores the original risk and hides the indeterminate progress line",async()=>{
+  const h=simulate({reviewPlan:true,fetch:async()=>({ok:false,json:async()=>({status:"unavailable"})})});
+  assert.match(h.segment("issue_date").className,/ramp-pending/);
+  assert.equal(h.find("ramp-verification-progress").hidden,false);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(h.segment("issue_date").className,/ramp-yellow/);
+  assert.equal(h.find("ramp-verification-progress").hidden,true);
 });
