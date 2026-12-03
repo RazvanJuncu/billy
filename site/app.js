@@ -16,7 +16,7 @@ const state = {
   tab: "document",
   lastProcessingTiming: null,
   inferenceTier: "standard",
-  extractionModel: "gemini-3.8-flash"
+  extractionModel: "flash"
 };
 
 function showNotification(message, error = false) {
@@ -380,7 +380,7 @@ async function scanInvoice() {
   form.append("file", currentFile, currentFile.name);
   form.append("document_type", $("documentType").value);
   if(state.inferenceTier==="priority")form.append("inference_tier","priority");
-  if(state.extractionModel==="gemini-4-hydrogen")form.append("extraction_model",state.extractionModel);
+  if(state.extractionModel==="hydrogen")form.append("extraction_model",state.extractionModel);
   if ($("documentType").dataset.profileOverride) {
     form.append("profile_override", $("documentType").dataset.profileOverride);
     form.append("category_override", $("documentType").dataset.categoryOverride || "unknown");
@@ -550,7 +550,7 @@ for(const id of ["simpleExtractionModel","engineExtractionModel"]){
   const control=$(id);if(!control)continue;
   control.value=state.extractionModel;
   control.addEventListener("change",()=>{
-    if(!state.busy)state.extractionModel=control.value==="gemini-4-hydrogen"?"gemini-4-hydrogen":"gemini-3.8-flash";
+    if(!state.busy)state.extractionModel=control.value==="hydrogen"?"hydrogen":"flash";
     for(const other of ["simpleExtractionModel","engineExtractionModel"]){const peer=$(other);if(peer)peer.value=state.extractionModel;}
   });
 }
