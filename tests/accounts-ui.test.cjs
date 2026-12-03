@@ -35,3 +35,81 @@ test("camera, perspective, invoice, fuel release and review preserve source link
   assert.match(get("site/vision-review.js"),/Submit corrections/);
   assert.match(get("site/sw.js"),/accounts.js/);
 });
+
+
+test("Pages build stamps matching HTML, release manifest and cache revision",()=>{
+  const os=require("node:os"),{stampRelease}=require("../scripts/stamp-release.cjs");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"billy-release-"));
+  try{
+    fs.writeFileSync(path.join(dir,"index.html"),html);
+    fs.writeFileSync(path.join(dir,"sw.js"),get("site/sw.js"));
+    const sha="a".repeat(40);
+    const build=stampRelease(dir,sha);
+    assert.equal(build,"138:"+sha);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"release.json"))).build,build);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"release.json"))).minimum_vision,67);
+    assert.ok(fs.readFileSync(path.join(dir,"index.html"),"utf8").includes('content="'+build+'"'));
+    assert.ok(fs.readFileSync(path.join(dir,"sw.js"),"utf8").includes("v138-release-indicator-"+sha));
+    assert.throws(()=>stampRelease(dir,"invalid"));
+    assert.throws(()=>stampRelease(dir,sha));
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+  const sw=get("site/sw.js");
+  assert.match(sw,/pathname\.endsWith\("\/release\.json"\)\)return/);
+  assert.doesNotMatch(sw,/"\.\/release\.json"/);
+  assert.match(sw,/release-status\.js/);
+  assert.match(get(".github/workflows/pages.yml"),/node scripts\/stamp-release\.cjs "\$GITHUB_SHA"/);
+});
+test("Release menu verifies current, outdated, offline, engine compatibility and safe reload",async()=>{
+  const vm=require("node:vm"),source=get("site/release-status.js");
+  const current="138:"+"a".repeat(40),next="139:"+"b".repeat(40);
+  function harness({loaded=current,published=current,engine=67,offline=false,busy=false,confirm=true,workerError=false}={}){
+    const nodes=new Map();
+    function node(id){
+      if(!nodes.has(id))nodes.set(id,{textContent:"",hidden:false,disabled:false,dataset:{},listeners:{},
+        addEventListener(name,fn){this.listeners[name]=fn;}});
+      return nodes.get(id);
+    }
+    let reloads=0,updates=0,requests=0;
+    const context={document:{querySelector:()=>({content:loaded}),getElementById:node},
+      window:{BillyApp:{checkVisionRelease:async()=>{if(engine===null)throw Error("offline");return engine;},isBusy:()=>busy},
+        confirm:()=>confirm},
+      navigator:{onLine:!offline,serviceWorker:{getRegistration:async()=>({update:async()=>{updates++;if(workerError)throw Error("offline");}})}},
+      location:{reload(){reloads++;}},AbortSignal,Date,
+      fetch:async(url,opts)=>{requests++;assert.match(url,/^\.\/release\.json\?check=/);assert.equal(opts.cache,"no-store");
+        return {ok:true,json:async()=>({build:published,minimum_vision:67})};}};
+    vm.runInNewContext(source,context);
+    return {node,check:()=>node("billyCheckRelease").listeners.click(),apply:()=>node("billyApplyRelease").listeners.click(),
+      counters:()=>({reloads,updates,requests})};
+  }
+  const ok=harness();await ok.check();
+  assert.equal(ok.node("billyReleaseStatus").textContent,"Up to date");
+  assert.equal(ok.node("billyVisionBuild").textContent,"v67");
+  assert.equal(ok.node("billyApplyRelease").hidden,true);
+  const ahead=harness({engine:68});await ahead.check();assert.equal(ahead.node("billyReleaseStatus").textContent,"Up to date");
+  for(const [options,expected] of [[{offline:true},"Unable to verify published build"],[{engine:null},"Web current · Vision unverified"],
+    [{engine:66},"Web current · Vision update required"],[{published:"garbage"},"Unable to verify published build"],
+    [{loaded:"development"},"Unable to verify published build"]]){
+    const h=harness(options);await h.check();assert.equal(h.node("billyReleaseStatus").textContent,expected);
+    assert.equal(h.node("billyApplyRelease").hidden,true);
+  }
+  const update=harness({published:next});await update.check();
+  assert.equal(update.node("billyApplyRelease").hidden,false);
+  assert.equal(update.counters().reloads,0);
+  await update.apply();assert.equal(update.counters().reloads,1);assert.equal(update.counters().updates,1);
+  for(const options of [{busy:true},{confirm:false},{workerError:true}]){
+    const h=harness({...options,published:next});await h.check();await h.apply();
+    assert.equal(h.counters().reloads,0);
+  }
+});
+test("Vision reports numeric deployment version only and uses the existing safe session endpoint",()=>{
+  const vm=require("node:vm"),edge=get("supabase/functions/billy-vision/index.ts");
+  const start=edge.indexOf("function visionDeploymentVersion("),end=edge.indexOf("const ORIGIN",start);
+  assert.ok(start>0&&end>start);
+  const ctx={Deno:{env:{get:()=> "abcdefghijklmnopqrst_5e69bcb8-6db7-4446-8672-092a87b8452e_67"}}};
+  vm.runInNewContext(edge.slice(start,end)+"\nthis.version=visionDeploymentVersion;",ctx);
+  assert.equal(ctx.version(),67);
+  ctx.Deno.env.get=()=>"invalid";assert.equal(ctx.version(),null);
+  assert.match(edge,/deployment_version:visionDeploymentVersion\(\)/);
+  assert.match(app,/checkVisionRelease: async/);
+  assert.match(app,/const address=apiAddress\(state\.api\|\|/);
+});
