@@ -63,7 +63,7 @@ test("Frontend captures timings on every response, including manual-classificati
   assert.match(app,/review_ms:/);
   assert.match(app,/total_ms:/);
   assert.match(html,/performance-diagnostics\.js\?v=1\.1\.0/);
-  assert.match(html,/app\.js\?v=0\.9\.6/);
+  assert.match(html,/app\.js\?v=0\.9\.7/);
   assert.ok(html.indexOf("performance-diagnostics.js")<html.indexOf("app.js"));
   assert.match(sw,/performance-diagnostics\.js/);
 });
@@ -161,8 +161,8 @@ test("Interactive priority is opt-in and logs the actual provider tier without a
   assert.equal(priority.snapshot().inference.responses[4].http_status,403);
 });
 test("Selector is opt-in, keeps workers on Standard, and preserves quality settings",()=>{
-  assert.match(html,/id="simpleInferenceTier"[^>]*><option value="standard" selected>Standard/);
-  assert.match(html,/id="engineInferenceTier"[^>]*><option value="standard" selected>Standard/);
+  assert.match(html,/id="simpleInferenceTier" type="checkbox" role="switch"/);
+  assert.match(html,/id="engineInferenceTier" type="checkbox" role="switch"/);
   assert.match(app,/inferenceTier: "standard"/);
   assert.match(app,/if\(state\.inferenceTier==="priority"\)form\.append\("inference_tier","priority"\)/);
   assert.match(server,/timing\.serviceTier=backgroundJobId\?"standard":tier==="priority"\?"priority":"standard"/);
