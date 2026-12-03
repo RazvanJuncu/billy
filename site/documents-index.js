@@ -376,6 +376,6 @@
     }
     refresh();
   }
-  window.BillyDocumentsIndex={tag,session,label,end,info,registration,navigate,back,start,
+  window.BillyDocumentsIndex={tag,session,label,end,info,registration,navigate,back,start,serviceIcon,
     groupFamilies,refresh,refreshOrganization,rememberVendorAlias};
 })();

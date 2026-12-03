@@ -87,7 +87,7 @@ test("Original browser code stores only approved file and supports authentic pre
   const preview=read("site/document-preview.js");
   const html=read("site/index.html");
   const sql=read("supabase/migrations/202611121500_private_originals.sql");
-  assert.match(simple,/window\.BillyOriginals\?\.save\(approvalId,approvedFile\)/);
+  assert.match(simple,/window\.BillyOriginals\?\.save\(approvalId,approvedFile,reviewedProfile\)/);
   assert.match(simple,/window\.BillyOriginals\?\.reset\?\.\(\)/);
   assert.match(frontend,/window\.BillyAccounts\.sessionHeaders\(\)/);
   assert.match(frontend,/\/api\/vision\/original\?record_id=/);
@@ -100,5 +100,5 @@ test("Original browser code stores only approved file and supports authentic pre
   assert.match(edge,/has_original:Boolean\(original_storage_key\)/);
   assert.match(sql,/false,10485760/);
   assert.doesNotMatch(sql,/create policy/i);
-  assert.match(html,/original-archive\.js\?v=1\.1\.0/);
+  assert.match(html,/original-archive\.js\?v=1\.1\.1/);
 });

@@ -590,7 +590,7 @@
     const rec = sessionFiles.find(item => item.file === activeFile);
     if (rec) rec.status = "Approved in pilot";
     showScreen("upload");
-    if(approvedFile&&approvalId)void window.BillyOriginals?.save(approvalId,approvedFile);
+    if(approvedFile&&approvalId)void window.BillyOriginals?.save(approvalId,approvedFile,reviewedProfile);
   });
 
   showScreen("home");

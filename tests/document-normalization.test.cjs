@@ -194,7 +194,7 @@ test("Inline units, conflicting units, VAT rates, and currency disagreement rema
 });
 
 test("Normalization is recalculated after approval and stored as metadata, not OCR overwrite",()=>{
-  assert.match(edge,/const normalized=normalizeDocument\(fields,type,profile\)/);
+  assert.match(edge,/const normalized=normalizeDocument\(fields,type,profile,regions\)/);
   assert.match(edge,/normalization:\{version:NORMALIZATION_VERSION,extracted:normalized\}/);
   assert.match(edge,/const approvedNormalized=normalizeDocument\(checked,data.document_type/);
   assert.match(edge,/approved:approvedNormalized/);
@@ -240,4 +240,25 @@ test("VAT codes stay ambiguous; an explicitly labelled percentage remains valid"
   for(const i of [0,1,2])assert.ok(norm.issues.some(x=>x.field_path==="lines["+i+"].vat_rate"&&x.code==="rate_unit_missing"));
   assert.equal(norm.line_items[3].values.vat_rate,21);
   assert.match(edge,/Tax codes, category IDs and VAT group numbers are NOT rates/);
+});
+
+test("Clear same-page invoice dates resolve date order with chronology, never wall-clock recency",()=>{
+  const c=normalizer();
+  const doc={issue_date:"24/11/2026",due_date:"09/12/2026",currency:"RON"};
+  const regions=["issue_date","due_date"].map((p,i)=>({field_path:p,page:1,box_2d:[i*100,10,i*100+50,70],script_type:"printed",visual_clarity:"clear",transcription:doc[p],alternate_readings:[]}));
+  const n=c.convert(doc,"invoice","handling_invoice",regions);
+  assert.equal(n.values.due_date,"2026-12-09");
+  assert.equal(n.fields.due_date.raw,"09/12/2026");
+  assert.equal(n.fields.due_date.resolution,"same_page_invoice_date_order_and_chronology");
+  assert.equal(n.issues.some(i=>i.field_path==="due_date"),false);
+  assert.equal(c.convert(doc,"invoice","handling_invoice").fields.due_date.status,"ambiguous");
+  assert.equal(c.convert(doc,"invoice","handling_invoice",regions.map(r=>({...r,visual_clarity:"slight_uncertainty"}))).fields.due_date.status,"ambiguous");
+  assert.equal(c.convert(doc,"invoice","handling_invoice",regions.map((r,i)=>({...r,page:i+1}))).fields.due_date.status,"ambiguous");
+  assert.equal(c.convert({...doc,issue_date:"24/08/2026"},"invoice","handling_invoice",regions).fields.due_date.status,"ambiguous");
+  const us={issue_date:"11/24/2026",due_date:"12/09/2026"};
+  assert.equal(c.convert(us,"invoice","generic_invoice",regions.map(r=>({...r,transcription:us[r.field_path]}))).values.due_date,"2026-12-09");
+  const past={issue_date:"24/11/2024",due_date:"09/12/2024"};
+  assert.equal(c.convert(past,"invoice","handling_invoice",regions.map(r=>({...r,transcription:past[r.field_path]}))).values.due_date,"2024-12-09");
+  const impossible={issue_date:"24/11/2026",due_date:"09/10/2026"};
+  assert.equal(c.convert(impossible,"invoice","handling_invoice",regions.map(r=>({...r,transcription:impossible[r.field_path]}))).fields.due_date.status,"ambiguous");
 });

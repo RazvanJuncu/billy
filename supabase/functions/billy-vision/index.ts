@@ -640,7 +640,36 @@ function resolveLineUnitPrice(row,currency){
   return matches.length===1?{value:matches[0],status:"ok",
     resolution:"quantity_times_unit_price_equals_net_amount"}:null;
 }
-function normalizeDocument(document,type,profile="generic_invoice"){
+// Resolve a semantic date ambiguity only with clear, separately located
+// printed issue/due dates on the same invoice page. Raw values never change.
+function contextualInvoiceDueDate(document,regions,profile){
+  if(!["generic_invoice","handling_invoice","fuel_invoice"].includes(profile)||!Array.isArray(regions))return null;
+  const raw=String(document.due_date??"").trim(),anchor=String(document.issue_date??"").trim();
+  const due=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  const issue=anchor.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if(!due||!issue||+due[1]<1||+due[2]<1||+due[1]>12||+due[2]>12||+due[1]===+due[2])return null;
+  const dmy=+issue[1]>12&&+issue[2]>=1&&+issue[2]<=12;
+  const mdy=+issue[2]>12&&+issue[1]>=1&&+issue[1]<=12;
+  if(!dmy&&!mdy)return null;
+  const iso=(m,dayFirst)=>canonicalDate(m[3]+"-"+String(+(m[dayFirst?2:1])).padStart(2,"0")+"-"+String(+(m[dayFirst?1:2])).padStart(2,"0"));
+  const start=iso(issue,dmy),expected=iso(due,dmy),alternative=iso(due,!dmy);
+  if([start,expected,alternative].some(v=>v.status!=="ok"))return null;
+  // The format must agree with chronology, and the alternative must be
+  // before issue. Do not guess based on upload date, currency or geography.
+  if(expected.value<start.value||alternative.value>=start.value)return null;
+  const source=(path,value)=>{const matches=regions.filter(r=>r.field_path===path);
+    return matches.length&&matches.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
+      String(r.transcription??"").trim()===value&&Array.isArray(r.alternate_readings)&&
+      r.alternate_readings.every(a=>String(a).trim()===value)&&Number.isInteger(r.page)&&r.page>0&&
+      Array.isArray(r.box_2d)&&r.box_2d.length===4&&r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&
+      r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1])?matches:[];};
+  const anchors=source("issue_date",anchor),targets=source("due_date",raw);
+  const separate=(a,b)=>a.page===b.page&&(a.box_2d[2]<=b.box_2d[0]||b.box_2d[2]<=a.box_2d[0]||a.box_2d[3]<=b.box_2d[1]||b.box_2d[3]<=a.box_2d[1]);
+  if(!anchors.length||!targets.length||!targets.every(t=>anchors.some(a=>separate(a,t))))return null;
+  return {value:expected.value,status:"ok",resolution:"same_page_invoice_date_order_and_chronology"};
+}
+
+function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
     if(issues.length<100)issues.push({field_path:path,code,message});
@@ -651,6 +680,7 @@ function normalizeDocument(document,type,profile="generic_invoice"){
     const item={raw:String(raw),value:result.value??null,
       status:result.status==="ok"?(String(raw).trim()===String(result.value)?"unchanged":"normalized"):result.status};
     if(result.unit)item.unit=result.unit;
+    if(result.resolution)item.resolution=result.resolution;
     if(result.status!=="ok"){
       item.reason=result.reason||"Cannot normalize confidently.";
       issue(path,result.status,item.reason);
@@ -668,7 +698,7 @@ function normalizeDocument(document,type,profile="generic_invoice"){
     else if(name==="airport_icao")add(name,raw,v=>/^[A-Z]{4}$/.test(String(v).trim().toUpperCase())?
       {value:String(v).trim().toUpperCase(),status:"ok"}:
       {value:null,status:"ambiguous",reason:"ICAO identifier must have four letters."});
-    else if(DATE_FIELDS.has(name))add(name,raw,canonicalDate);
+    else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
     else if(name==="fuel_density")add(name,raw,canonicalDensity);
     else if(name==="fuel_unit"||name==="quantity_unit")add(name,raw,canonicalUnit);
     else if(name==="tax_rate"||name==="vat_rate"){
@@ -1991,14 +2021,19 @@ async function backgroundJobs(req,principal){
     return updated.length===1?json({queued:true}):error("Attachment changed. Refresh.",409);
   }
   if(!id){
-    const rows=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,created_at",
+    const rows=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,created_at,profile_override",
       ...scope,status:"neq.done",order:"created_at.desc",limit:"100"});
     // Do not display abandoned, unapproved parent scans as processing tasks.
     const ids=[...new Set(rows.map(j=>j.parent_id))];
-    const parents=ids.length?await database(principal,"GET","document_records",{select:"id,original_storage_key",
+    const parents=ids.length?await database(principal,"GET","document_records",{select:"id,original_storage_key,reviewed_data",
       ...scope,id:"in.("+ids.join(",")+")",state:"eq.approved"}):[];
     const approved=new Set(parents.filter(p=>p.original_storage_key).map(p=>p.id));
-    return json({jobs:rows.filter(j=>approved.has(j.parent_id))});
+    const byId=new Map(parents.map(p=>[p.id,p]));
+    return json({jobs:rows.filter(j=>approved.has(j.parent_id)).map(j=>{
+      const parent=byId.get(j.parent_id)?.reviewed_data||{};
+      const label=String(parent.supplier_name||parent.property_name||parent.operator_name||"").slice(0,100);
+      return {...j,profile:j.profile_override||null,parent_label:label||null};
+    })});
   }
   if(!UUID_FORMAT.test(id))return error("Invalid attachment ID.",400);
   const jobs=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,source_b64,source_sha256",
@@ -2038,6 +2073,116 @@ async function completeBackgroundAttachment(principal,id){
     ...backgroundScope(principal),select:"id"},{status:"done",source_b64:null,updated_at:new Date().toISOString()});}
   catch{console.warn("Billy background archive completion pending.");}
 }
+// Review-time verification v1. Older clients and attached-document workflows
+// retain blocking verification. Only fields exposed by Ramp can be deferred.
+function makeReviewVerificationPlan(fields,regions,identityHints,type,profile){
+  const visible=new Set(type==="fuel_release"?["delivery_date","supplier_name","operator_name","airport"]:["issue_date","due_date","supplier_name"]);
+  const extras={
+    handling_invoice:["service_date","airport_icao"],fuel_invoice:["service_date","airport_icao"],
+    taxi_receipt:["service_date"],city_tax_receipt:["stay_start","stay_end","property_name"],
+    catering_bill:["service_date","delivery_location"],hotel_bill:["check_in_date","check_out_date"],
+    pax_gifts_receipt:["service_date"],parking_receipt:["parking_start","parking_end","service_date","parking_location"],
+    crew_expense_receipt:["service_date"],aircraft_supplies_invoice:["service_date"],other_expense:["service_date"]
+  };
+  if(type==="invoice")for(const p of extras[profile]||[])visible.add(p);
+  const dates=suspiciousDateFields(fields,regions).map(x=>x.field_path);
+  const entities=entityLookupPlan(fields,regions,identityHints).map(x=>x.field_path);
+  // Never defer an issue that the compact review cannot show/resolve.
+  if([...dates,...entities].some(p=>!visible.has(p)||!fields[p]))return null;
+  return dates.length||entities.length?{version:"1.0",date_paths:dates,entity_paths:entities,identity_hints:identityHints}:null;
+}
+function reviewVerificationWarnings(plan){
+  return [...(plan?.date_paths||[]),...(plan?.entity_paths||[])].map(p=>
+    "Needs verification: "+p+" is awaiting independent review-time verification; confirm the source if needed.");
+}
+function reviewWarningRelated(w,path){
+  const s=String(w).toLowerCase();
+  return s.includes(path.toLowerCase())||s.includes(path.replaceAll("_"," ").toLowerCase())||
+    (["check_in_date","check_out_date"].includes(path)&&/check-out is before check-in/.test(s));
+}
+function reviewVerifiedPaths(source,updates,warnings,normalized,externalChecks,plan){
+  const issues=normalized?.issues||[],allowed=new Set(plan?.date_paths||[]);
+  // Do not silently substitute a different value. A reread that disagrees
+  // is a suggestion, not a new source value; human confirmation is required.
+  return updates.filter(u=>allowed.has(u.field_path)&&u.verified_date===source[u.field_path]&&
+    !warnings.some(w=>reviewWarningRelated(w,u.field_path))&&
+    !issues.some(i=>i.field_path===u.field_path)&&
+    !(externalChecks?.checks||[]).some(c=>c.field_path===u.field_path))
+    .map(u=>u.field_path);
+}
+async function loadReviewVerification(principal,id){
+  try{
+    const rows=await database(principal,"GET","document_cross_check_audit",{select:"report",document_id:"eq."+id,
+      organization_id:"eq."+principal.organization_id,phase:"eq.review_verification",limit:"1"});
+    return rows?.[0]?.report||null;
+  }catch{return null;}
+}
+async function runReviewVerification(req,principal){
+  if(!providerKey())return error("The AI engine is not configured.",503);
+  if(!(req.headers.get("content-type")||"").startsWith("multipart/form-data"))return error("Original file required.",400);
+  if(Number(req.headers.get("content-length")||0)>MAX_BYTES+1024*1024)return error("File too large.",413);
+  const form=await req.formData(),file=form.get("file"),id=form.get("extraction_id");
+  if(typeof id!=="string"||!UUID_FORMAT.test(id)||!(file instanceof File)||!file.size||file.size>MAX_BYTES)
+    return error("Invalid review verification request.",400);
+  const rows=await database(principal,"GET","document_records",{select:"id,document_type,source_sha256,state,extracted_data,regions_data,review_metadata",
+    id:"eq."+id,organization_id:"eq."+principal.organization_id,created_by:"eq."+principal.user_id,limit:"1"});
+  const source=rows[0],plan=source?.review_metadata?.review_verification_plan;
+  if(!source||source.state!=="extracted"||plan?.version!=="1.0")return error("Review verification unavailable.",409);
+  const bytes=new Uint8Array(await file.arrayBuffer());let mime;
+  try{mime=mimeOf(file.name,bytes);}catch(e){return error(e.message,400);}
+  if(await sha256(bytes)!==source.source_sha256)return error("Original file does not match the extraction.",409);
+  // One durable claim per extraction; repeated tabs/requests cannot create
+  // another billed provider request. Failure leaves manual review available.
+  const claim=await database(principal,"POST","document_cross_check_audit",{on_conflict:"document_id,phase",select:"document_id"},
+    {document_id:id,organization_id:principal.organization_id,phase:"review_verification",evidence:[],report:{status:"running",version:"1.0"}},
+    "resolution=ignore-duplicates,return=representation");
+  if(!Array.isArray(claim)||claim.length!==1){
+    const existing=await loadReviewVerification(principal,id);
+    return json(existing?.status==="complete"?{status:"complete",confirmed_paths:existing.confirmed_paths,date_suggestions:existing.date_suggestions,external_checks:existing.external_checks}: {status:"unavailable"});
+  }
+  const timer=extractionTimer(0);
+  timer.serviceTier=source.review_metadata?.inference?.requested==="priority"?"priority":"standard";
+  const fields=structuredClone(source.extracted_data),regions=structuredClone(source.regions_data||[]);
+  const profile=source.review_metadata?.classification?.profile||"generic_invoice";
+  try{
+    const began=performance.now();
+    const [updates,external]=await Promise.all([
+      (async()=>{const t=performance.now();try{return plan.date_paths.length?await visuallyRecheckDates(bytes,mime,fields,regions,timer):[];}
+        catch{return [];}finally{timer.mark("date_recheck_ms",t);}})(),
+      (async()=>{const t=performance.now();try{
+        const result=plan.entity_paths.length?await autoVerifyEntities(fields,regions,plan.identity_hints||[]):{checks:[],attempts:0,search_queries_count:0};
+        timer.count("entity_lookup_calls",result.attempts);return result;
+      }catch{return {checks:[],attempts:0,search_queries_count:0};}finally{timer.mark("entity_verification_ms",t);}})()
+    ]);
+    timer.mark("verification_wall_ms",began);
+    // Do not evaluate a different reread as though it had been accepted:
+    // recompute consistency only on unchanged source values.
+    const accepted=updates.filter(u=>plan.date_paths.includes(u.field_path)&&u.verified_date===source.extracted_data[u.field_path]);
+    const matched=new Set(accepted.map(u=>u.field_path));
+    const verifiedRegions=(source.regions_data||[]).map(r=>matched.has(r.field_path)?
+      (regions.find(v=>v.field_path===r.field_path&&v.page===r.page)||r):r);
+    const audit=await loadCrossCheckAudit(principal,id);
+    const checkContext={evidence:audit.evidence};
+    const warnings=validate(source.extracted_data,source.document_type,verifiedRegions,profile,checkContext);
+    const normalized=normalizeDocument(source.extracted_data,source.document_type,profile,verifiedRegions);
+    const confirmed=reviewVerifiedPaths(source.extracted_data,accepted,warnings,normalized,external,plan);
+    const dateSuggestions=updates.filter(u=>plan.date_paths.includes(u.field_path)&&u.verified_date!==source.extracted_data[u.field_path])
+      .map(u=>({field_path:u.field_path,verified_date:u.verified_date}));
+    const report={status:"complete",version:"1.0",confirmed_paths:confirmed,date_suggestions:dateSuggestions,
+      external_checks:external,date_visual_corrections:updates,verified_regions:verifiedRegions.filter(r=>confirmed.includes(r.field_path)),
+      timing:timer.snapshot()};
+    const saved=await database(principal,"PATCH","document_cross_check_audit",{document_id:"eq."+id,
+      organization_id:"eq."+principal.organization_id,phase:"eq.review_verification",select:"document_id"},{report});
+    if(saved.length!==1)return json({status:"unavailable"});
+    // Audit-only result, not a mutation to either extracted or approved data.
+    return json({status:"complete",confirmed_paths:confirmed,date_suggestions:dateSuggestions,external_checks:external});
+  }catch{
+    try{await database(principal,"PATCH","document_cross_check_audit",{document_id:"eq."+id,organization_id:"eq."+principal.organization_id,
+      phase:"eq.review_verification",select:"document_id"},{report:{status:"failed",version:"1.0",timing:timer.snapshot()}});}catch{}
+    return json({status:"unavailable"});
+  }
+}
+
 async function extract(req,principal,authMs=0,backgroundJobId=null){
   const timing=extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
@@ -2202,11 +2347,13 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   // Visual date rereading and public entity checks examine independent
   // fields. Running them concurrently preserves every safety check while
   // reducing their combined wall time to approximately the slower call.
+  const reviewPlan=form.get("review_time_verification")==="1"&&!backgroundJobId&&!parentId&&!nestedPrimary?
+    makeReviewVerificationPlan(fields,regions,identityHints,type,profile):null;
   const verificationStarted=(typeof performance==="undefined"?Date.now():performance.now());
   const [dateVisualCorrections,externalChecks]=await Promise.all([
     (async()=>{
       const started=(typeof performance==="undefined"?Date.now():performance.now());
-      try{return await visuallyRecheckDates(bytes,mime,fields,regions,timing);}
+      try{if(reviewPlan)return [];return await visuallyRecheckDates(bytes,mime,fields,regions,timing);}
       catch(e){
         console.warn("Billy date visual check unavailable",String(e.message).slice(0,100));
         return [];
@@ -2215,6 +2362,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     (async()=>{
       const started=(typeof performance==="undefined"?Date.now():performance.now());
       try{
+        if(reviewPlan)return {checks:[],attempts:0,search_queries_count:0};
         const result=await autoVerifyEntities(fields,regions,identityHints);
         timing.count("entity_lookup_calls",result.attempts);
         return result;
@@ -2225,7 +2373,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   const validationStarted=(typeof performance==="undefined"?Date.now():performance.now());
   const crossContext={evidence:crossEvidence};
   const warnings=validate(fields,type,regions,profile,crossContext);
-  const normalized=normalizeDocument(fields,type,profile);
+  warnings.push(...reviewVerificationWarnings(reviewPlan));
+  const normalized=normalizeDocument(fields,type,profile,regions);
   crossContext.report.promotions=mathematicalConfidence(fields,type,profile,regions,warnings,normalized,crossContext.report);
   timing.mark("validation_ms",validationStarted);
   const usage={
@@ -2245,6 +2394,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
       date_visual_corrections:dateVisualCorrections,
+      ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
       inference:timing.snapshot().inference,
       ...(nestedPrimary?{nested_primary:true}:{})},
     model_name:extractionModel,token_usage:usage
@@ -2267,6 +2417,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     fuel_release:type==="fuel_release"?fields:null,
     validation_warnings:warnings,usage,regions,confidence:null,external_checks:externalChecks,
     confidence_promotions:auditSaved?promotionPaths(crossContext.report,type):[],
+    review_verification:reviewPlan?{date_paths:reviewPlan.date_paths,entity_paths:reviewPlan.entity_paths}:null,
     normalized_data:normalized,
     translation,
     handwriting_training_capture_enabled:false
@@ -2491,7 +2642,14 @@ async function approve(req,principal){
   // Keep original source evidence in regions_data, but do not carry forward
   // stale AI legibility warnings after an operator has explicitly resolved them.
   // Arithmetic and other deterministic checks still evaluate the approved values.
-  const approvalRegions=(source.regions_data||[]).filter(row=>!operatorVerified.has(row.field_path));
+  const pendingPlan=source.review_metadata?.review_verification_plan;
+  const reviewAudit=pendingPlan?await loadReviewVerification(principal,source.id):null;
+  const confirmedDates=new Set((reviewAudit?.status==="complete"?reviewAudit.confirmed_paths||[]:[])
+    .filter(p=>pendingPlan?.date_paths?.includes(p)&&checked[p]===source.extracted_data?.[p]));
+  const unresolved=[...(pendingPlan?.date_paths||[]),...(pendingPlan?.entity_paths||[])].find(p=>!operatorVerified.has(p)&&!confirmedDates.has(p));
+  if(unresolved)return error("Review the pending field before approval: "+unresolved+".",409);
+  const approvalRegions=(source.regions_data||[]).filter(row=>!operatorVerified.has(row.field_path)).map(row=>
+    confirmedDates.has(row.field_path)?(reviewAudit.verified_regions||[]).find(r=>r.field_path===row.field_path&&r.page===row.page)||row:row);
   const sourceCrossAudit=await loadCrossCheckAudit(principal,source.id);
   let approvalEvidence=sourceCrossAudit.evidence;
   // Index-based foreign-line links remain valid only when row identity/order
@@ -2502,7 +2660,11 @@ async function approve(req,principal){
   const warnings=validate(checked,data.document_type,approvalRegions,
     source.review_metadata?.classification?.profile,crossContext);
   const approvedNormalized=normalizeDocument(checked,data.document_type,
-    source.review_metadata?.classification?.profile);
+    source.review_metadata?.classification?.profile,source.regions_data||[]);
+  if(source.review_metadata?.normalization?.extracted?.fields?.due_date?.resolution==="same_page_invoice_date_order_and_chronology"&&
+    approvedNormalized.fields.due_date?.resolution!=="same_page_invoice_date_order_and_chronology"&&
+    approvedNormalized.issues.some(i=>i.field_path==="due_date")&&!operatorVerified.has("due_date"))
+    return error("The invoice date changed; verify the due date before approval.",409);
   // Re-evaluate the exact proof against final values, using original crops.
   // Never confuse operator approval with independent source corroboration.
   crossContext.report.promotions=mathematicalConfidence(checked,data.document_type,
@@ -5005,14 +5167,14 @@ Deno.serve(async req=>{
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
   // Match only known routes regardless of which valid prefix the edge runtime preserves.
-  const routes=["/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
+  const routes=["/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
   const suffix=routes.find(route=>path===route||path.endsWith("/billy-vision"+route));
   if(!suffix)return error("Not found.",404);
   if(suffix==="/api/vision/background-run"){
     if(req.method!=="POST")return error("Method not allowed.",405);
     try{return await backgroundWorker(req);}catch{return error("Background worker unavailable.",503);}
   }
-  if(req.method!==(suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
+  if(req.method!==(suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
   try{
     const authStarted=(typeof performance==="undefined"?Date.now():performance.now());
     const principal=await trusted(req);
@@ -5040,6 +5202,7 @@ Deno.serve(async req=>{
     if(suffix==="/api/vision/assistant-source")return await assistantSource(req,principal);
     if(suffix==="/api/vision/document-map")return await mapPdfDocuments(req);
     if(suffix==="/api/vision/extract")return await extract(req,principal,authenticationMs);
+    if(suffix==="/api/vision/review-verification")return await runReviewVerification(req,principal);
     if(suffix==="/api/vision/recheck")return await recheck(req,principal);
     if(suffix==="/api/vision/approve")return await approve(req,principal);
     if(suffix==="/api/vision/delete")return await deleteRecord(req,principal);

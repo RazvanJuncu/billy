@@ -270,10 +270,23 @@
       level:entry.level,signal:entry.signal||"unclassified"
     }]));
     const humanReviewed=new Set(),notOnDocument=new Set();
+    const verificationPlan=result.review_verification;
+    const pendingPaths=new Set([...(verificationPlan?.date_paths||[]),...(verificationPlan?.entity_paths||[])]);
+    const pendingFallback=new Map();
+    for(const p of pendingPaths){
+      if(!state.has(p))continue;
+      const entry=state.get(p);
+      if(entry.level==="blue")continue;
+      pendingFallback.set(p,{...entry});
+      state.set(p,{level:"pending",signal:"review_time_pending",reason:"Billy is checking this field. You can verify it manually now."});
+    }
+    const verifiedDuringReview=new Map(),touched=new Set();
+    let reviewActive=true,approvalStarted=false,documentEdited=false,verificationPending=false;
+    const controller=verificationPlan?new AbortController():null;
     let busy=false;
     let selected=null,editMode=false;
     const cropper=window.BillyQuickVerifyCrop?.create(sourceFile)||null;
-    disposeActiveCrop=()=>cropper?.dispose();
+    disposeActiveCrop=()=>{reviewActive=false;controller?.abort();cropper?.dispose();};
     // The original detailed UI remains functional, but is hidden by default.
     const advanced=create("section","ramp-advanced");
     advanced.hidden=true;
@@ -287,7 +300,7 @@
     const intro=create("div","ramp-header");
     intro.append(
       create("h3","ramp-heading","Document check"),
-      create("p","ramp-intro","Yellow/red = needs attention. Blue ✓ = operator-checked. Green = no flagged issue, not proof of accuracy.")
+      create("p","ramp-intro","Grey = checking. Yellow/red = needs attention. Blue ✓ = operator-checked. Green = no flagged issue, not proof of accuracy.")
     );
     compact.append(intro);
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
@@ -309,6 +322,10 @@
     jar.setAttribute("role","group");
     jar.setAttribute("aria-label","Document fields. Select a yellow or red segment to verify it.");
     compact.append(jar);
+    const progress=create("div","ramp-verification-progress");progress.hidden=true;
+    const progressCopy=create("div","ramp-verification-copy");progressCopy.setAttribute("role","status");
+    const progressTrack=create("div","ramp-verification-track");progressTrack.setAttribute("role","progressbar");progressTrack.setAttribute("aria-label","Independent verification in progress");
+    progressTrack.append(create("span","ramp-verification-line"));progress.append(progressCopy,progressTrack);compact.append(progress);
     const detail=create("section","ramp-field-detail");
     detail.hidden=true;
     const fieldTitle=create("h4","ramp-field-title");
@@ -360,8 +377,15 @@
         paths.push(path);
         state.set(path,{level:"yellow",reason:"New field requires operator confirmation."});
       }
-      if(String(valueAt(doc,path)??"")!==String(value??""))
+      touched.add(path);
+      if(String(valueAt(doc,path)??"")!==String(value??"")){
+        documentEdited=true;
         invalidateMathematicalPromotions(state,originalDecisions);
+        if(path==="issue_date"&&normalizedData?.fields?.due_date?.resolution==="same_page_invoice_date_order_and_chronology"&&state.has("due_date")&&!humanReviewed.has("due_date"))
+          state.set("due_date",{level:"yellow",signal:"normalization_needs_review",reason:"Invoice issue date changed. Confirm the due date and its date format."});
+        for(const [p,entry] of verifiedDuringReview)if(!humanReviewed.has(p))state.set(p,{...entry});
+        verifiedDuringReview.clear();
+      }
       setAt(doc,path,value);
       humanReviewed.delete(path);
       notOnDocument.delete(path);
@@ -390,12 +414,16 @@
     // Adding/removing rows changes the dependency graph. Restore original
     // uncertainty rather than using a proof bound to the old row indexes.
     advanced.addEventListener("click",event=>{
+      if(event.target?.closest?.(".review-approve")&&readyToApprove())approvalStarted=true;
       if(!event.target?.closest?.(".review-add-line, .line-remove"))return;
       invalidateMathematicalPromotions(state,originalDecisions);
+      documentEdited=true;
+      for(const [p,entry] of verifiedDuringReview)if(!humanReviewed.has(p))state.set(p,{...entry});
+      verifiedDuringReview.clear();
       paint();
     },true);
     const riskCounts=()=>{
-      const count={green:0,blue:0,yellow:0,red:0};
+      const count={green:0,blue:0,yellow:0,red:0,pending:0};
       for(const entry of state.values())count[entry.level]++;
       return count;
     };
@@ -406,7 +434,7 @@
     const readyToApprove=()=>!busy&&allResolved();
     window.BillyReview.canApprove=readyToApprove;
     window.BillyReview.rampAudit=()=>({
-      ai_recheck_count:0,
+      ai_recheck_count:0, // No post-confirmation AI review; deferred checks have their own backend audit.
       confidence_engine:{
         version:"1.0",
         field_reviews:paths.slice(0,180).map(field_path=>{
@@ -450,12 +478,15 @@
           const icon=create("span","ramp-segment-check","✓");
           icon.setAttribute("aria-hidden","true");
           button.append(icon);
-        }else button.append(create("span","ramp-segment-number",String(index).padStart(2,"0")));
+        }else if(item.level==="pending"){const ring=create("span","ramp-pending-ring");ring.setAttribute("aria-hidden","true");button.append(ring);}
+        else button.append(create("span","ramp-segment-number",String(index).padStart(2,"0")));
         button.addEventListener("click",()=>openEditor(path));
         jar.append(button);
       }
       const totals=riskCounts();
-      const pending=totals.red+totals.yellow;
+      const pending=totals.pending;
+      progress.hidden=!verificationPending||pending===0;
+      progressCopy.textContent="Checking "+pending+" field"+(pending===1?"":"s")+" · Review can continue";
       const needsReview=[...state].filter(([path,value])=>
         (value.level==="red"||value.level==="yellow")&&!humanReviewed.has(path));
       // Each flagged field is explicitly resolved by the operator; no second model call.
@@ -464,6 +495,7 @@
       if(busy)feedback.textContent="Saving approved document…";
       else if(needsReview.length)
         feedback.textContent="Verify "+needsReview.length+" highlighted field(s), then approve.";
+      else if(pending)feedback.textContent="You can check the grey fields yourself or continue when Billy finishes.";
       else feedback.textContent="Review complete. Operator-verified fields are blue. Ready to approve.";
     }
     function setEditMode(enabled){
@@ -636,6 +668,7 @@
       if(!readyToApprove())return;
       const oldButton=advanced.querySelector(".review-approve");
       if(!oldButton){feedback.textContent="Approval control is unavailable.";return;}
+      approvalStarted=true;
       finish.disabled=true;
       oldButton.click();
       // Existing approval routine emits billy:document-approved after the server confirms.
@@ -647,9 +680,57 @@
     });
     window.addEventListener("billy:approval-failed",event=>{
       const message=String(event.detail?.message||"Approval failed.");
+      approvalStarted=false;
       paint();feedback.textContent=message;
     });
+    // A separate request starts only after the review has been rendered.
+    // It may fail, be interrupted, or finish after approval; none of those
+    // cases may replace a human decision or block a manually resolved field.
+    async function verifyWhileReviewing(){
+      if(!verificationPlan||!reviewActive)return;
+      verificationPending=true;paint();
+      try{
+        const form=new FormData();
+        form.set("file",sourceFile,sourceFile.name);
+        form.set("extraction_id",result.extraction_id);
+        const headers=await getHeaders();
+        if(!reviewActive||approvalStarted||controller.signal.aborted)return;
+        const response=await fetch(endpoint+"/api/vision/review-verification",{method:"POST",body:form,headers,signal:controller.signal});
+        const data=await response.json();
+        if(!response.ok||data.status!=="complete"||!reviewActive||approvalStarted||!root.contains(compact))return;
+        const plannedDates=new Set(verificationPlan.date_paths||[]),plannedEntities=new Set(verificationPlan.entity_paths||[]);
+        for(const p of data.confirmed_paths||[]){
+          if(!plannedDates.has(p)||!state.has(p)||touched.has(p)||humanReviewed.has(p)||documentEdited||selected===p||
+            String(valueAt(doc,p)??"")!==String(valueAt(source,p)??""))continue;
+          verifiedDuringReview.set(p,{...(pendingFallback.get(p)||state.get(p))});
+          state.set(p,{level:"green",signal:"review_time_date_verified",reason:"No outstanding verification issue."});
+        }
+        for(const suggestion of data.date_suggestions||[]){
+          const p=suggestion.field_path;
+          if(!plannedDates.has(p)||!state.has(p)||touched.has(p)||humanReviewed.has(p)||typeof suggestion.verified_date!=="string")continue;
+          const previous=pendingFallback.get(p)||state.get(p);
+          const message="Independent date reading: "+suggestion.verified_date+". Compare both readings with the original.";
+          state.set(p,{level:previous.level==="red"?"red":"yellow",signal:"review_time_date_conflict",reason:message});
+          if(selected===p&&!editMode)reason.textContent=message;
+        }
+        for(const check of data.external_checks?.checks||[]){
+          if(!plannedEntities.has(check.field_path)||touched.has(check.field_path)||humanReviewed.has(check.field_path))continue;
+          externalChecks.push(check);
+        }
+      }catch{/* Original flags remain; human verification is always available. */}
+      finally{
+        verificationPending=false;
+        if(reviewActive&&!approvalStarted&&root.contains(compact)){
+          for(const [p,entry] of pendingFallback)if(state.get(p)?.level==="pending"){
+            state.set(p,{...entry});
+            if(selected===p&&!editMode)reason.textContent=entry.reason;
+          }
+          paint();
+        }
+      }
+    }
     paint();
+    if(verificationPlan)void verifyWhileReviewing();
   }
   window.BillyReview.render=function(result,endpoint,getHeaders,sourceFile){
     if(disposeActiveCrop){disposeActiveCrop();disposeActiveCrop=null;}

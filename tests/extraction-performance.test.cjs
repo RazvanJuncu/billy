@@ -46,7 +46,7 @@ test("Independent date rereading and public entity checks run concurrently witho
   assert.match(block,/return \[\];/);
   const afterward=server.slice(end,end+550);
   assert.match(afterward,/const warnings=validate\(fields,type,regions,profile,crossContext\)/);
-  assert.match(afterward,/const normalized=normalizeDocument\(fields,type,profile\)/);
+  assert.match(afterward,/const normalized=normalizeDocument\(fields,type,profile,regions\)/);
   assert.match(server,/date_visual_corrections:dateVisualCorrections/);
   assert.match(server,/external_checks:externalChecks/);
 });
@@ -63,7 +63,7 @@ test("Frontend captures timings on every response, including manual-classificati
   assert.match(app,/review_ms:/);
   assert.match(app,/total_ms:/);
   assert.match(html,/performance-diagnostics\.js\?v=1\.1\.0/);
-  assert.match(html,/app\.js\?v=0\.9\.9/);
+  assert.match(html,/app\.js\?v=0\.9\.10/);
   assert.ok(html.indexOf("performance-diagnostics.js")<html.indexOf("app.js"));
   assert.match(sw,/performance-diagnostics\.js/);
 });

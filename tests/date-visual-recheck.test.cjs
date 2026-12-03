@@ -112,9 +112,30 @@ test("Semantic-only dates do not suppress independent reads for other fields",()
   assert.equal(requests[0].field_path,"delivery_date");
 });
 test("Normalization still flags ambiguity and Jar still requires review",()=>{
-  assert.match(edge,/else if\(DATE_FIELDS\.has\(name\)\)add\(name,raw,canonicalDate\)/);
+  assert.match(edge,/else if\(DATE_FIELDS\.has\(name\)\)add\(name,raw,v=>name==="due_date"/);
   assert.match(edge,/issue\(path,result\.status,item\.reason\)/);
   const ramp=fs.readFileSync(path.join(__dirname,"../site/ramp-review.js"),"utf8");
   assert.match(ramp,/normalizationIssue&&entry\.level==="green"/);
   assert.match(ramp,/entry\.level="yellow"/);
+});
+
+test("review-time date verification is opt-in, source-bound, at-most-once and never overwrites approved data",()=>{
+  assert.match(edge,/form\.get\("review_time_verification"\)==="1"&&!backgroundJobId&&!parentId&&!nestedPrimary/);
+  const endpoint=edge.slice(edge.indexOf("async function runReviewVerification("),edge.indexOf("async function extract("));
+  assert.match(endpoint,/await sha256\(bytes\)!==source.source_sha256/);
+  assert.match(endpoint,/created_by:"eq\."\+principal.user_id/);
+  assert.match(endpoint,/resolution=ignore-duplicates,return=representation/);
+  assert.match(endpoint,/u\.verified_date===source.extracted_data\[u.field_path\]/);
+  assert.doesNotMatch(endpoint,/database\(principal,"PATCH","document_records"/);
+  assert.match(edge,/if\(unresolved\)return error\("Review the pending field before approval/);
+});
+test("same printed date can resolve; different, ambiguous and conflicting results remain manual",()=>{
+  const a=edge.indexOf("function reviewWarningRelated("),b=edge.indexOf("async function loadReviewVerification",a);
+  const ctx={};vm.runInNewContext(edge.slice(a,b)+"\nthis.verify=reviewVerifiedPaths;",ctx);
+  const source={issue_date:"09.11.2026"},plan={date_paths:["issue_date"]};
+  const match=[{field_path:"issue_date",verified_date:"09.11.2026"}];
+  assert.equal(ctx.verify(source,match,[],{issues:[]},{checks:[]},plan)[0],"issue_date");
+  assert.equal(ctx.verify(source,[{...match[0],verified_date:"09.11.2020"}],[],{issues:[]},{checks:[]},plan).length,0);
+  assert.equal(ctx.verify(source,match,["Cross-check discrepancy: issue_date"],{issues:[]},{checks:[]},plan).length,0);
+  assert.equal(ctx.verify(source,match,[],{issues:[{field_path:"issue_date"}]},{checks:[]},plan).length,0);
 });

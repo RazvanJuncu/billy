@@ -39,7 +39,7 @@
     }
     return svg;
   }
-  let root=null,heading=null,help=null,attentionSlot=null;
+  let root=null,heading=null,help=null,attentionSlot=null,processingSlot=null;
   function mount(list,toolbar){
     if(root?.isConnected)return;
     heading=list.parentElement?.querySelector(".simple-heading")||null;
@@ -50,7 +50,8 @@
       const headingRow=make("div","billy-hub-heading-row");
       attentionSlot=make("div","billy-hub-attention-slot");
       heading.before(headingRow);
-      headingRow.append(heading,attentionSlot);
+      processingSlot=make("div","billy-hub-processing-slot");processingSlot.hidden=true;
+      headingRow.append(heading,processingSlot,attentionSlot);
     }
     root=make("div","billy-hub-content");
     toolbar.before(root);
@@ -83,6 +84,7 @@
       attentionSlot.append(attention);
     }
     if(attentionSlot)attentionSlot.hidden=!attentionSlot.childElementCount;
+    if(processingSlot){processingSlot.hidden=state.mode!=="Home";if(state.mode==="Home")window.BillyBackground?.renderBubbles?.(processingSlot);else processingSlot.replaceChildren();}
   }
   function photoBlock(aircraft,hero=false){
     const photo=make("div",hero?"billy-fleet-hero-image":"billy-fleet-photo");
