@@ -254,7 +254,7 @@ test("Client passes the original PDF and identical raster, then starts nested ex
     const ctx={state,$:id=>id==="documentType"?type:{disabled:false},performance:{now:()=>1},
       FormData:MockForm,CustomEvent:class{},setStage(){},updateScanButton(){},showNotification:m=>notices.push(m),
       window:{dispatchEvent(){},BillyPdfSeparator:{preflight:async()=>false,renderForClassification:async()=>image,toImage:async()=>{throw Error("Rendered twice");}},
-        BillyNested:{start:async(f,c)=>{nested.push([f,c]);return startWorks;}},
+        BillyNested:{prepare(){},start:async(f,c)=>{nested.push([f,c]);return startWorks;}},
         BillyAccounts:{sessionHeaders:async()=>({})},BillyApp:{openFile:f=>opened.push(f)}},
       fetch:async(_url,options)=>{requests.push(options.body);return {ok:true,json:async()=>({classification_required:true,
         classification,classification_input:marker})};}};
