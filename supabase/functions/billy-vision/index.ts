@@ -1496,6 +1496,10 @@ async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
 // the parent and its original are durably archived. No worker auto-approves.
 const BACKGROUND_JOBS="billy_background_jobs";
 const backgroundScope=principal=>({organization_id:"eq."+principal.organization_id,created_by:"eq."+principal.user_id});
+async function backgroundReady(principal){
+  try{return (await database(principal,"GET","billy_background_worker_auth",{select:"token_hash",limit:"1"})).length===1;}
+  catch{return false;}
+}
 async function stageBackgroundAttachments(principal,parentId,files){
   const rows=[];
   for(let i=0;i<files.length;i++){
@@ -4582,7 +4586,7 @@ Deno.serve(async req=>{
       status:"online",provider:"gemini",model:MODEL,configured:!!providerKey(),
       requires_review:true,excel_write_enabled:false,
       document_types:["auto","invoice","fuel_release"],profiles:PROFILE_NAMES.filter(p=>p!=="unknown"),categories:CATEGORIES,organization_id:principal.organization_id,
-      background_attachments:true,handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
+      background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
     });
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
     if(suffix==="/api/vision/analytics")return await piggyAnalyticsAsk(req,principal);
