@@ -640,7 +640,36 @@ function resolveLineUnitPrice(row,currency){
   return matches.length===1?{value:matches[0],status:"ok",
     resolution:"quantity_times_unit_price_equals_net_amount"}:null;
 }
-function normalizeDocument(document,type,profile="generic_invoice"){
+// Resolve a semantic date ambiguity only with clear, separately located
+// printed issue/due dates on the same invoice page. Raw values never change.
+function contextualInvoiceDueDate(document,regions,profile){
+  if(!["generic_invoice","handling_invoice","fuel_invoice"].includes(profile)||!Array.isArray(regions))return null;
+  const raw=String(document.due_date??"").trim(),anchor=String(document.issue_date??"").trim();
+  const due=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  const issue=anchor.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if(!due||!issue||+due[1]<1||+due[2]<1||+due[1]>12||+due[2]>12||+due[1]===+due[2])return null;
+  const dmy=+issue[1]>12&&+issue[2]>=1&&+issue[2]<=12;
+  const mdy=+issue[2]>12&&+issue[1]>=1&&+issue[1]<=12;
+  if(!dmy&&!mdy)return null;
+  const iso=(m,dayFirst)=>canonicalDate(m[3]+"-"+String(+(m[dayFirst?2:1])).padStart(2,"0")+"-"+String(+(m[dayFirst?1:2])).padStart(2,"0"));
+  const start=iso(issue,dmy),expected=iso(due,dmy),alternative=iso(due,!dmy);
+  if([start,expected,alternative].some(v=>v.status!=="ok"))return null;
+  // The format must agree with chronology, and the alternative must be
+  // before issue. Do not guess based on upload date, currency or geography.
+  if(expected.value<start.value||alternative.value>=start.value)return null;
+  const source=(path,value)=>{const matches=regions.filter(r=>r.field_path===path);
+    return matches.length&&matches.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
+      String(r.transcription??"").trim()===value&&Array.isArray(r.alternate_readings)&&
+      r.alternate_readings.every(a=>String(a).trim()===value)&&Number.isInteger(r.page)&&r.page>0&&
+      Array.isArray(r.box_2d)&&r.box_2d.length===4&&r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&
+      r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1])?matches:[];};
+  const anchors=source("issue_date",anchor),targets=source("due_date",raw);
+  const separate=(a,b)=>a.page===b.page&&(a.box_2d[2]<=b.box_2d[0]||b.box_2d[2]<=a.box_2d[0]||a.box_2d[3]<=b.box_2d[1]||b.box_2d[3]<=a.box_2d[1]);
+  if(!anchors.length||!targets.length||!targets.every(t=>anchors.some(a=>separate(a,t))))return null;
+  return {value:expected.value,status:"ok",resolution:"same_page_invoice_date_order_and_chronology"};
+}
+
+function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
     if(issues.length<100)issues.push({field_path:path,code,message});
@@ -651,6 +680,7 @@ function normalizeDocument(document,type,profile="generic_invoice"){
     const item={raw:String(raw),value:result.value??null,
       status:result.status==="ok"?(String(raw).trim()===String(result.value)?"unchanged":"normalized"):result.status};
     if(result.unit)item.unit=result.unit;
+    if(result.resolution)item.resolution=result.resolution;
     if(result.status!=="ok"){
       item.reason=result.reason||"Cannot normalize confidently.";
       issue(path,result.status,item.reason);
@@ -668,7 +698,7 @@ function normalizeDocument(document,type,profile="generic_invoice"){
     else if(name==="airport_icao")add(name,raw,v=>/^[A-Z]{4}$/.test(String(v).trim().toUpperCase())?
       {value:String(v).trim().toUpperCase(),status:"ok"}:
       {value:null,status:"ambiguous",reason:"ICAO identifier must have four letters."});
-    else if(DATE_FIELDS.has(name))add(name,raw,canonicalDate);
+    else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
     else if(name==="fuel_density")add(name,raw,canonicalDensity);
     else if(name==="fuel_unit"||name==="quantity_unit")add(name,raw,canonicalUnit);
     else if(name==="tax_rate"||name==="vat_rate"){
@@ -2134,7 +2164,7 @@ async function runReviewVerification(req,principal){
     const audit=await loadCrossCheckAudit(principal,id);
     const checkContext={evidence:audit.evidence};
     const warnings=validate(source.extracted_data,source.document_type,verifiedRegions,profile,checkContext);
-    const normalized=normalizeDocument(source.extracted_data,source.document_type,profile);
+    const normalized=normalizeDocument(source.extracted_data,source.document_type,profile,verifiedRegions);
     const confirmed=reviewVerifiedPaths(source.extracted_data,accepted,warnings,normalized,external,plan);
     const dateSuggestions=updates.filter(u=>plan.date_paths.includes(u.field_path)&&u.verified_date!==source.extracted_data[u.field_path])
       .map(u=>({field_path:u.field_path,verified_date:u.verified_date}));
@@ -2344,7 +2374,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   const crossContext={evidence:crossEvidence};
   const warnings=validate(fields,type,regions,profile,crossContext);
   warnings.push(...reviewVerificationWarnings(reviewPlan));
-  const normalized=normalizeDocument(fields,type,profile);
+  const normalized=normalizeDocument(fields,type,profile,regions);
   crossContext.report.promotions=mathematicalConfidence(fields,type,profile,regions,warnings,normalized,crossContext.report);
   timing.mark("validation_ms",validationStarted);
   const usage={
@@ -2630,7 +2660,11 @@ async function approve(req,principal){
   const warnings=validate(checked,data.document_type,approvalRegions,
     source.review_metadata?.classification?.profile,crossContext);
   const approvedNormalized=normalizeDocument(checked,data.document_type,
-    source.review_metadata?.classification?.profile);
+    source.review_metadata?.classification?.profile,source.regions_data||[]);
+  if(source.review_metadata?.normalization?.extracted?.fields?.due_date?.resolution==="same_page_invoice_date_order_and_chronology"&&
+    approvedNormalized.fields.due_date?.resolution!=="same_page_invoice_date_order_and_chronology"&&
+    approvedNormalized.issues.some(i=>i.field_path==="due_date")&&!operatorVerified.has("due_date"))
+    return error("The invoice date changed; verify the due date before approval.",409);
   // Re-evaluate the exact proof against final values, using original crops.
   // Never confuse operator approval with independent source corroboration.
   crossContext.report.promotions=mathematicalConfidence(checked,data.document_type,

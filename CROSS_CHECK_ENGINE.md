@@ -17,3 +17,7 @@ New web clients opt in to deferring eligible visual date rereads and public enti
 ### Review UX and background bubbles
 
 The Jar shows only planned secondary checks as neutral pending, preserving the original risk to restore on failure or unresolved completion. Operator verification remains available immediately. The indeterminate review line disappears when no pending fields remain. Uploaded Documents shows up to three real upload/attachment tasks and overflow, with category icons and a compact status/details popover. Existing ready/failed attachment actions remain available. No estimated completion percentage is invented. Upload tracking is session-local; queued/running attachments come from the owner-scoped persisted queue.
+
+### Contextual dates
+
+A clearly printed, non-overlapping same-page invoice issue date with an unmistakable slash order can resolve an otherwise ambiguous due date when only the matching interpretation is on or after issuance. Both dates must have clear matching source evidence. Preserve the printed string and record the ISO value and resolution in normalization. Never infer date order solely from currency, uploader location or current time. No additional inference request.

@@ -381,6 +381,8 @@
       if(String(valueAt(doc,path)??"")!==String(value??"")){
         documentEdited=true;
         invalidateMathematicalPromotions(state,originalDecisions);
+        if(path==="issue_date"&&normalizedData?.fields?.due_date?.resolution==="same_page_invoice_date_order_and_chronology"&&state.has("due_date")&&!humanReviewed.has("due_date"))
+          state.set("due_date",{level:"yellow",signal:"normalization_needs_review",reason:"Invoice issue date changed. Confirm the due date and its date format."});
         for(const [p,entry] of verifiedDuringReview)if(!humanReviewed.has(p))state.set(p,{...entry});
         verifiedDuringReview.clear();
       }
