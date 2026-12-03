@@ -60,7 +60,7 @@
       for(const [i,box] of boxes.entries())children.push(await crop(file,box,i));
     }catch{return false;}
     if(token!==job)return false;
-    session={source:file,primaryProfile:classification.profile,
+    session={source:file,preparing:new Map(),primaryProfile:classification.profile,
       primaryCategory:classification.expense_category||"unknown",
       boxes,children,index:0,parentId:null,current:file,stage:"primary"};
     // No manual boxes or extra scan. Same file triggers existing extraction,
@@ -79,15 +79,81 @@
       form.set("nested_primary","true");
       form.set("nested_exclude",JSON.stringify(session.boxes));
       // Older backends or oversized combined uploads retain sequential review.
-      if(window.BillyApp?.supportsBackgroundAttachments?.()&&
+      if(window.BillyApp?.supportsNestedPrefetch?.()&&
          file.size+session.children.reduce((sum,child)=>sum+child.size,0)<=10*1024*1024)
         for(const child of session.children)form.append("background_child",child,child.name);
     }else if(session.stage==="child"&&session.parentId){
       form.set("parent_document_id",session.parentId);
     }
   }
-  function noteBackgroundStaged(file,staged){
-    if(session?.stage==="primary"&&session.current===file)session.backgroundStaged=staged===true;
+  async function queueApi(query="",body){
+    const base=window.BILLY_AUTH_CONFIG?.apiUrl;
+    if(!base||!window.BillyAccounts?.active?.())throw Error("Sign in to your Billy team.");
+    const headers=await window.BillyAccounts.sessionHeaders();
+    const response=await fetch(base+"/api/vision/background"+query,{method:body?"POST":"GET",
+      headers:body?{...headers,"Content-Type":"application/json"}:headers,
+      body:body?JSON.stringify(body):undefined,cache:"no-store"});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.detail||"Attachment preparation unavailable.");
+    return result;
+  }
+  function launchPreparation(snapshot,slot){
+    if(snapshot.preparing.has(slot))return snapshot.preparing.get(slot);
+    const promise=queueApi("",{action:"prepare_review",parent_id:snapshot.draftId,slot})
+      .catch(()=>null).finally(()=>{if(snapshot.preparing.get(slot)===promise)snapshot.preparing.delete(slot);});
+    snapshot.preparing.set(slot,promise);
+    return promise;
+  }
+  function noteBackgroundStaged(file,staged,parentId){
+    if(session?.stage!=="primary"||session.current!==file)return;
+    session.backgroundStaged=staged===true&&typeof parentId==="string"&&parentId.length>0;
+    session.draftId=session.backgroundStaged?parentId:null;
+  }
+  function startPrefetch(){
+    const snapshot=session;
+    if(!snapshot?.backgroundStaged||snapshot.stage!=="primary"||snapshot.prefetchStarted)return;
+    snapshot.prefetchStarted=true;
+    for(let i=1;i<=snapshot.children.length;i++)void launchPreparation(snapshot,i);
+  }
+  function preparedChild(file){return Boolean(session?.backgroundStaged&&session.stage==="child"&&session.current===file&&session.parentId===session.draftId);}
+  async function consumePrepared(file,profile=null){
+    if(!preparedChild(file))return false;
+    const snapshot=session,token=job,slot=snapshot.index;
+    const validSession=()=>session===snapshot&&job===token&&snapshot.current===file;
+    let requestedRetry=false,launched=false;
+    const deadline=Date.now()+150000;
+    while(validSession()&&Date.now()<deadline){
+      const {jobs=[]}=await queueApi("?parent_id="+encodeURIComponent(snapshot.parentId));
+      if(!validSession())return true;
+      const item=jobs.find(j=>j.slot===slot);
+      if(!item)throw Error("The staged attachment could not be found. Open background tasks to recover it; do not rescan.");
+      if(item.status==="ready"){
+        const data=await queueApi("?job_id="+encodeURIComponent(item.id));
+        if(!validSession())return true;
+        if(data.approved||data.done)throw Error("This attachment is already approved. Refresh Uploaded Documents.");
+        if(!window.BillyApp?.resumeExtraction?.(file,data.result))throw Error("Could not open the saved attachment review. Retry.");
+        return true;
+      }
+      if(item.status==="needs_type"||item.status==="failed"){
+        if(item.status==="needs_type"&&!profile){
+          window.dispatchEvent(new CustomEvent("billy:classification-needs-review",{detail:{reason:"Choose the attached document type to continue this scan."}}));
+          return true;
+        }
+        if(requestedRetry||(!profile&&item.status==="failed"&&!snapshot.retryRequested)){
+          snapshot.retryRequested=true;
+          throw Error("Attachment preparation failed. Press Process document to retry in this session.");
+        }
+        await queueApi("",{job_id:item.id,...(profile?{profile}:{})});
+        requestedRetry=true;profile=null;snapshot.retryRequested=false;
+        if(!validSession())return true;
+        void launchPreparation(snapshot,slot);launched=true;
+      }else if(item.status==="queued"&&!launched&&!snapshot.preparing.has(slot)){
+        void launchPreparation(snapshot,slot);launched=true;
+      }
+      await new Promise(resolve=>setTimeout(resolve,1500));
+    }
+    if(validSession())throw Error("Attachment is still processing. Press Process document to continue the same task.");
+    return true;
   }
   function advance(event){
     if(!session||!event.detail?.approvalId||session.currentApprovedId)return;
@@ -100,13 +166,6 @@
        event.detail?.recordId!==session.currentApprovedId)return;
     const snapshot=session,token=job;
     snapshot.currentApprovedId=null;
-    if(snapshot.stage==="primary"&&snapshot.backgroundStaged){
-      const count=snapshot.children.length;
-      reset();
-      window.dispatchEvent(new CustomEvent("billy:background-staged",{detail:{count}}));
-      window.dispatchEvent(new CustomEvent("billy:nested-complete"));
-      return;
-    }
     if(snapshot.index>=snapshot.children.length){
       reset();
       window.dispatchEvent(new CustomEvent("billy:nested-complete"));
@@ -132,8 +191,9 @@
       catch(error){finishHandoff();throw error;}
     },150); // No 1.45s idle wait: the mitosis keeps looping during real AI work.
   }
+  window.addEventListener("billy:ocr-ready",startPrefetch);
   window.addEventListener("billy:document-approved",advance);
   window.addEventListener("billy:original-archived",archived);
   window.BillyNested={start,prepare,noteBackgroundStaged,fileLoaded,active,reset,decorateTitle,
-    isHandoff,finishHandoff};
+    isHandoff,finishHandoff,preparedChild,consumePrepared};
 })();

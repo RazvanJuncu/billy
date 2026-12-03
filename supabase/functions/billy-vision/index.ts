@@ -1927,8 +1927,9 @@ async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
   return {classification:await classifyDocument(bytes,mime,forceNestedCheck,timing),
     classificationInput:"original"};
 }
-// Background attachments: stage exact crops before approval; claim only after
-// the parent and its original are durably archived. No worker auto-approves.
+// Background attachments: stage exact crops before approval. An authenticated
+// operator can prefetch a draft; the scheduled worker still requires an archived
+// parent. Neither path auto-approves or creates a financial entry.
 const BACKGROUND_JOBS="billy_background_jobs";
 const backgroundScope=principal=>({organization_id:"eq."+principal.organization_id,created_by:"eq."+principal.user_id});
 async function backgroundReady(principal){
@@ -1961,6 +1962,9 @@ async function backgroundWorker(req){
   const rows=await database(principal,"POST","rpc/billy_claim_attachment",{},{}),job=rows[0];
   if(!job)return json({processed:false});
   const owner={...principal,organization_id:job.organization_id,user_id:job.created_by};
+  return await processBackgroundJob(owner,job);
+}
+async function processBackgroundJob(owner,job,interactive=false){
   try{
     const members=await database(owner,"GET","organization_memberships",{select:"role",
       organization_id:"eq."+job.organization_id,user_id:"eq."+job.created_by,limit:"1"});
@@ -1996,10 +2000,34 @@ async function backgroundWorker(req){
     }else throw Error("Attachment extraction not persisted.");
     return json({processed:true});
   }catch{
-    await finishBackgroundJob(owner,job,{status:job.attempts>=3?"failed":"queued",
+    await finishBackgroundJob(owner,job,{status:interactive||job.attempts>=3?"failed":"queued",
       run_after:new Date(Date.now()+60000).toISOString()});
-    return json({processed:true,retry:job.attempts<3});
+    return json({processed:true,retry:!interactive&&job.attempts<3});
   }
+}
+// Claim one exact staged crop for same-session prefetch. The CAS update
+// competes safely with the scheduled worker and other tabs. No draft data
+// is returned here; the existing detail route still requires parent archive.
+async function prepareReviewAttachment(principal,data){
+  if(!UUID_FORMAT.test(data?.parent_id||"")||!Number.isInteger(data.slot)||data.slot<1||data.slot>3)
+    return error("Invalid attachment reference.",400);
+  const scope=backgroundScope(principal);
+  const parent=(await database(principal,"GET","document_records",{select:"id,state,parent_document_id",
+    id:"eq."+data.parent_id,...scope,limit:"1"}))[0];
+  if(!parent||parent.parent_document_id||!["extracted","approved"].includes(parent.state))
+    return error("Parent unavailable.",404);
+  const job=(await database(principal,"GET",BACKGROUND_JOBS,{select:"id,status,attempts,run_after",
+    parent_id:"eq."+parent.id,slot:"eq."+data.slot,...scope,limit:"1"}))[0];
+  if(!job)return error("Attachment unavailable.",404);
+  if(job.status!=="queued"||job.attempts>=3||Date.parse(job.run_after)>Date.now())
+    return json({processed:false,status:job.status});
+  const now=new Date();
+  const claimed=await database(principal,"PATCH",BACKGROUND_JOBS,{id:"eq."+job.id,
+    parent_id:"eq."+parent.id,status:"eq.queued",attempts:"eq."+job.attempts,run_after:"lte."+now.toISOString(),
+    ...scope,select:"*"},{status:"running",attempts:job.attempts+1,
+    lease_token:crypto.randomUUID(),lease_until:new Date(now.getTime()+300000).toISOString(),updated_at:now.toISOString()});
+  if(claimed.length!==1)return json({processed:false});
+  return await processBackgroundJob(principal,claimed[0],true);
 }
 async function backgroundJobs(req,principal){
   const url=new URL(req.url),id=url.searchParams.get("job_id");
@@ -2007,6 +2035,7 @@ async function backgroundJobs(req,principal){
   if(req.method==="POST"){
     let data;
     try{data=await req.json();}catch{return error("Invalid retry request.",400);}
+    if(data?.action==="prepare_review")return await prepareReviewAttachment(principal,data);
     if(!UUID_FORMAT.test(data?.job_id||""))return error("Invalid attachment ID.",400);
     const profile=data.profile||null;
     if(profile&&(!PROFILE_NAMES.includes(profile)||profile==="unknown"))return error("Invalid document profile.",400);
@@ -2021,8 +2050,10 @@ async function backgroundJobs(req,principal){
     return updated.length===1?json({queued:true}):error("Attachment changed. Refresh.",409);
   }
   if(!id){
-    const rows=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,created_at,profile_override",
-      ...scope,status:"neq.done",order:"created_at.desc",limit:"100"});
+    const parentFilter=url.searchParams.get("parent_id");
+    if(parentFilter&&!UUID_FORMAT.test(parentFilter))return error("Invalid parent ID.",400);
+    const rows=await database(principal,"GET",BACKGROUND_JOBS,{select:"id,parent_id,slot,status,created_at,profile_override,attempts,run_after",
+      ...scope,...(parentFilter?{parent_id:"eq."+parentFilter}:{}),status:"neq.done",order:"created_at.desc",limit:"100"});
     // Do not display abandoned, unapproved parent scans as processing tasks.
     const ids=[...new Set(rows.map(j=>j.parent_id))];
     const parents=ids.length?await database(principal,"GET","document_records",{select:"id,original_storage_key,reviewed_data",
@@ -2249,7 +2280,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
       created_by:"eq."+principal.user_id,limit:"1"
     });
     timing.mark("parent_check_ms",started);
-    if(parents.length!==1||parents[0].state!=="approved"||parents[0].parent_document_id)
+    if(parents.length!==1||(!["approved",...(backgroundJobId?["extracted"]:[])].includes(parents[0].state))||parents[0].parent_document_id)
       return timedError("Parent document must be approved and owned by your team account.",409);
   }
   // Explicit overrides skip an extra classifier invocation.
@@ -2625,6 +2656,11 @@ async function approve(req,principal){
   if(!source)return error("This extraction does not belong to your team and account.",404);
   if(source.document_type!==data.document_type)return error("Document type mismatch.",400);
   if(source.state!=="extracted")return error("This document was already approved.",409);
+  if(source.parent_document_id){
+    const parents=await database(principal,"GET","document_records",{select:"id,original_storage_key",
+      id:"eq."+source.parent_document_id,...backgroundScope(principal),state:"eq.approved",limit:"1"});
+    if(!parents[0]?.original_storage_key)return error("Approve and archive the parent before reviewing its attachment.",409);
+  }
   let confirmationClaims;
   try{
     confirmationClaims=data.manual_confirmations??[];
@@ -5194,7 +5230,7 @@ Deno.serve(async req=>{
       deployment_version:visionDeploymentVersion(),
       requires_review:true,excel_write_enabled:false,
       document_types:["auto","invoice","fuel_release"],profiles:PROFILE_NAMES.filter(p=>p!=="unknown"),categories:CATEGORIES,organization_id:principal.organization_id,
-      background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
+      nested_review_prefetch:true,background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
     });
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
     if(suffix==="/api/vision/analytics")return await piggyAnalyticsAsk(req,principal);
