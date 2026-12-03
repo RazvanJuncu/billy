@@ -220,7 +220,7 @@
             const loaded=await loadingPromise;
             if(stale||ticket!==renderTicket||!loaded)return;
             pdf=loaded;
-            totalPages=Math.min(pdf.numPages,30);
+            totalPages=Math.min(pdf.numPages, 30);
             updateNav();
           }
           const page = await pdf.getPage(pageNumber);

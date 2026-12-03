@@ -49,7 +49,7 @@ test("Pages build stamps matching HTML, release manifest and cache revision",()=
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"release.json"))).build,build);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"release.json"))).minimum_vision,67);
     assert.ok(fs.readFileSync(path.join(dir,"index.html"),"utf8").includes('content="'+build+'"'));
-    assert.ok(fs.readFileSync(path.join(dir,"sw.js"),"utf8").includes("v141-review-time-verification-"+sha));
+    assert.ok(fs.readFileSync(path.join(dir,"sw.js"),"utf8").includes("v141-pdf-cleanup-"+sha));
     assert.throws(()=>stampRelease(dir,"invalid"));
     assert.throws(()=>stampRelease(dir,sha));
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
