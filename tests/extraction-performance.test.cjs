@@ -189,3 +189,83 @@ test("Hydrogen is explicit, allowlisted, isolated from background jobs and audit
   const css=read("site/simple.css");
   assert.match(css,/\.billy-tier-toggle input:checked\+\.billy-tier-track::after\{transform:translateX\(20px\)\}/);
 });
+
+
+test("Adaptive classification accepts only explicit simple supported image profiles and preserves full fallback",async()=>{
+  const geometryStart=server.indexOf("function validDocumentBox(");
+  const end=server.indexOf("function manualClassification(",geometryStart);
+  const begin=server.indexOf("function parseClassificationResponse(");
+  assert.ok(geometryStart>0&&begin>geometryStart&&end>begin);
+  const geometry=server.slice(geometryStart,server.indexOf("// Classifier sees only",geometryStart));
+  const valid={status:"confident",profile:"handling_invoice",expense_category:"handling",
+    multiple_documents_visible:false,documents:[],nested_documents:[],reason:"Visible airport services"};
+  const box={label:"Receipt",x1:80,y1:100,x2:320,y2:450};
+  const answer=(data,finishReason="STOP")=>({candidates:[{finishReason,content:{parts:[{text:JSON.stringify(data)}]}}],
+    usageMetadata:{serviceTier:"standard",promptTokenCount:200,candidatesTokenCount:40}});
+  async function run(first,{mode="adaptive",mime="image/jpeg",force=false,tier="standard",strong=valid}={}){
+    const requests=[];
+    const context={MODEL:"gemini-3.8-flash",PROFILE_NAMES:["handling_invoice","payment_slip","unknown"],
+      CATEGORIES:["handling","unknown"],NON_EXPENSE_PROFILES:["payment_slip"],
+      FORCED_CATEGORY:{handling_invoice:"handling"},CLASSIFIER_PROMPT:"classify",CLASSIFIER_SCHEMA:{type:"object"},
+      b64:()=>"base64",providerKey:()=>"test-key",AbortSignal:{timeout:ms=>ms},
+      console:{warn(){}},clarifyNestedLayout:async()=>({boxes:[],primary_profile:null}),
+      fetch:async(url,options)=>{
+        const lite=url.includes("gemini-3.5-flash-lite");
+        requests.push({url,body:JSON.parse(options.body),timeout:options.signal});
+        const data=lite?first:answer(strong);
+        if(data instanceof Error)throw data;
+        return {ok:!data.http,status:data.http||200,headers:{get:()=>null},json:async()=>data};
+      }};
+    vm.runInNewContext(geometry+"\n"+server.slice(begin,end)+"\nthis.timer=extractionTimer;this.classify=classifyDocument;",context);
+    const t=context.timer();t.classificationMode=mode;t.serviceTier=tier;
+    const c=await context.classify(new Uint8Array([1]),mime,force,t);
+    return {c,requests,t:t.snapshot(),sawMultiple:t.liteSawMultiple};
+  }
+  const fast=await run(answer(valid));
+  assert.equal(fast.requests.length,1);
+  assert.match(fast.requests[0].url,/gemini-3\.5-flash-lite:generateContent/);
+  assert.equal(fast.requests[0].timeout,6000);
+  assert.equal(fast.requests[0].body.generationConfig.thinkingConfig.thinkingLevel,"MINIMAL");
+  assert.equal(fast.c.classifier_model,"gemini-3.5-flash-lite");
+  assert.equal(fast.t.calls.classifier_lite_accepted,1);
+  assert.equal(fast.t.inference.responses[0].model,"gemini-3.5-flash-lite");
+  for(const first of [
+    answer({...valid,status:"ambiguous"}),answer({...valid,expense_category:"unknown"}),
+    answer({...valid,profile:"payment_slip",expense_category:"unknown"}),
+    answer({...valid,nested_documents:null}),answer({...valid,reason:""}),
+    answer(valid,"MAX_TOKENS"),{candidates:[]},{http:429},new Error("timeout")
+  ]){
+    const fallback=await run(first);
+    assert.equal(fallback.requests.length,2);
+    assert.match(fallback.requests[1].url,/gemini-3\.8-flash:generateContent/);
+    assert.equal(fallback.c.classifier_model,"gemini-3.8-flash");
+    assert.equal(fallback.t.calls.classifier_lite_fallback,1);
+    assert.equal(fallback.requests[1].body.generationConfig.thinkingConfig.thinkingLevel,"LOW");
+  }
+  for(const first of [answer({...valid,multiple_documents_visible:true,nested_documents:[box]}),
+    answer({...valid,multiple_documents_visible:false,nested_documents:[box]})]){
+    const fallback=await run(first);
+    assert.equal(fallback.sawMultiple,true);
+    assert.equal(fallback.c.multiple_documents_visible,true,"Never discard positive extra-paper evidence");
+    assert.equal(fallback.c.nested_documents.length,0,"Never use Lite coordinates");
+    assert.equal(fallback.requests.length,2);
+  }
+  const nested=await run(answer({...valid,multiple_documents_visible:true,nested_documents:[box]}),
+    {strong:{...valid,multiple_documents_visible:true,nested_documents:[box]}});
+  assert.equal(nested.c.nested_documents.length,1);
+  assert.equal(nested.c.classifier_model,"gemini-3.8-flash");
+  for(const options of [{mode:"flash"},{mime:"application/pdf"},{force:true},{tier:"priority"}]){
+    const bypass=await run(answer(valid),options);
+    assert.equal(bypass.requests.length,1);
+    assert.match(bypass.requests[0].url,/gemini-3\.8-flash:generateContent/);
+    assert.equal(bypass.t.calls.classifier_lite_calls,undefined);
+  }
+});
+test("Adaptive stays experimental, Standard-only, and never handles attached-child classification",()=>{
+  assert.match(app,/classificationMode: "flash"/);
+  assert.match(app,/state\.classificationMode==="adaptive"&&state\.inferenceTier==="standard"/);
+  assert.match(html,/id="simpleClassificationMode"/);
+  assert.match(server,/timing\.classificationMode=!backgroundJobId&&!form\.has\("parent_document_id"\)&&timing\.serviceTier==="standard"/);
+  assert.match(server,/if\(timing\.liteSawMultiple&&c\.multiple_documents_visible\)/);
+  assert.match(server,/if\(e\?\.priorityRejected\|\|timing\.liteSawMultiple\)throw e/);
+});
