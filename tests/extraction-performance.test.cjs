@@ -110,3 +110,65 @@ test("Nested processing starts without an artificial 1.45-second pause",()=>{
   assert.match(nested,/\},150\);/);
   assert.match(html,/nested-documents\.js\?v=1\.5\.0/);
 });
+
+test("Interactive priority is opt-in and logs the actual provider tier without assuming success",async()=>{
+  const begin=server.indexOf("function parseClassificationResponse(");
+  const end=server.indexOf("function manualClassification(",begin);
+  assert.ok(begin>=0&&end>begin);
+  const requests=[];
+  let reported="priority",header="priority",http=200;
+  const raw={candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify({
+    status:"confident",profile:"handling_invoice",expense_category:"handling",
+    multiple_documents_visible:false,documents:[],nested_documents:[],reason:"one paper"
+  })}]}}],usageMetadata:{promptTokenCount:200,thoughtsTokenCount:30,candidatesTokenCount:40,totalTokenCount:270,cachedContentTokenCount:10}};
+  const ctx={MODEL:"gemini-test",CLASSIFIER_PROMPT:"classify",CLASSIFIER_SCHEMA:{type:"object"},
+    PROFILE_NAMES:["handling_invoice","unknown"],CATEGORIES:["handling","unknown"],NON_EXPENSE_PROFILES:[],
+    FORCED_CATEGORY:{},documentBoxes:()=>[],nestedBoxes:()=>[],b64:()=>"base64",providerKey:()=>"test-key",
+    AbortSignal,console:{warn(){}},fetch:async(_url,options)=>{
+      requests.push(JSON.parse(options.body));
+      return {ok:http===200,status:http,headers:{get:()=>header},json:async()=>({...raw,usageMetadata:{...raw.usageMetadata,serviceTier:reported}})};
+    }};
+  vm.runInNewContext(server.slice(begin,end)+"\nthis.timer=extractionTimer;this.classify=classifyDocument;",ctx);
+  const standard=ctx.timer();
+  reported="standard";header="standard";
+  await ctx.classify(new Uint8Array([1]),"application/pdf",false,standard);
+  assert.equal(requests[0].serviceTier,undefined);
+  assert.equal(standard.snapshot().inference.responses[0].served,"standard");
+  const priority=ctx.timer();priority.serviceTier="priority";
+  reported="priority";header="priority";
+  await ctx.classify(new Uint8Array([1]),"application/pdf",false,priority);
+  assert.equal(requests[1].serviceTier,"priority");
+  assert.equal(JSON.stringify(requests[1].generationConfig),JSON.stringify(requests[0].generationConfig));
+  assert.equal(priority.snapshot().inference.responses[0].requested,"priority");
+  assert.equal(priority.snapshot().inference.responses[0].served,"priority");
+  assert.equal(priority.snapshot().inference.responses[0].thoughts_tokens,30);
+  assert.equal(priority.snapshot().inference.responses[0].cached_tokens,10);
+  header="standard";reported="standard";
+  await ctx.classify(new Uint8Array([1]),"application/pdf",false,priority);
+  assert.equal(priority.snapshot().inference.responses[1].served,"standard");
+  header=null;reported=null;
+  await ctx.classify(new Uint8Array([1]),"application/pdf",false,priority);
+  assert.equal(priority.snapshot().inference.responses[2].served,"unconfirmed");
+  header="priority";reported="standard";
+  await ctx.classify(new Uint8Array([1]),"application/pdf",false,priority);
+  assert.equal(priority.snapshot().inference.responses[3].served,"unconfirmed");
+  http=403;
+  const before=requests.length;
+  await assert.rejects(ctx.classify(new Uint8Array([1]),"application/pdf",false,priority),
+    e=>e.priorityRejected===true&&e.message.includes("403"));
+  assert.equal(requests.length,before+1);
+  assert.equal(priority.snapshot().inference.responses[4].served,"unconfirmed");
+  assert.equal(priority.snapshot().inference.responses[4].http_status,403);
+});
+test("Selector is opt-in, keeps workers on Standard, and preserves quality settings",()=>{
+  assert.match(html,/id="simpleInferenceTier"[^>]*><option value="standard" selected>Standard/);
+  assert.match(html,/id="engineInferenceTier"[^>]*><option value="standard" selected>Standard/);
+  assert.match(app,/inferenceTier: "standard"/);
+  assert.match(app,/if\(state\.inferenceTier==="priority"\)form\.append\("inference_tier","priority"\)/);
+  assert.match(server,/timing\.serviceTier=backgroundJobId\?"standard":tier==="priority"\?"priority":"standard"/);
+  assert.match(server,/maxOutputTokens:16384,thinkingConfig:\{thinkingLevel:"LOW"\}\},\s*store:false,\.\.\.\(timing\.serviceTier==="priority"\?\{serviceTier:"priority"\}:\{\}\)/);
+  assert.match(server,/timing\.recordProvider\("extraction",google,response\)/);
+  assert.match(server,/inference:timing\.snapshot\(\)\.inference/);
+  assert.match(panel,/Requested: /);
+  assert.match(panel,/UNCONFIRMED/);
+});
