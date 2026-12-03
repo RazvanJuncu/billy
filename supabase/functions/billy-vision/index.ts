@@ -1107,7 +1107,7 @@ const NESTED_LAYOUT_SCHEMA={
     }}
   },required:["primary_profile","primary_category","primary_confident","attached_papers"],additionalProperties:false
 };
-async function clarifyNestedLayout(bytes,mime){
+async function clarifyNestedLayout(bytes,mime,timing=null){
   const prompt="Look only at the visible physical paper edges in this image. "+
     "Identify small independent sheets (such as POS/card receipts) physically OVERLAID on a larger primary sheet. "+
     "Return up to 3 small attached papers, not the big background sheet. "+
@@ -1125,11 +1125,13 @@ async function clarifyNestedLayout(bytes,mime){
     body:JSON.stringify({contents:[{role:"user",parts:[
       {text:prompt},{inline_data:{mime_type:mime,data:b64(bytes)}}
     ]}],generationConfig:{responseMimeType:"application/json",
-      responseJsonSchema:NESTED_LAYOUT_SCHEMA,maxOutputTokens:1024},store:false}),
+      responseJsonSchema:NESTED_LAYOUT_SCHEMA,maxOutputTokens:1024},store:false,
+       ...(timing?.serviceTier==="priority"?{serviceTier:"priority"}:{})}),
     signal:AbortSignal.timeout(65000)
   });
-  if(!response.ok)throw Error("Nested layout API HTTP "+response.status);
+  if(!response.ok){timing?.recordProvider?.("nested_geometry",response);throw Error("Nested layout API HTTP "+response.status);}
   const raw=await response.json();
+  timing?.recordProvider?.("nested_geometry",response,raw);
   const message=(raw.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
   const result=JSON.parse(message);
   return {
@@ -1194,8 +1196,21 @@ function reusableNestedGeometry(data){
 function extractionTimer(authMs=0){
   const started=(typeof performance==="undefined"?Date.now():performance.now());
   const stages={authentication_ms:Math.round(Math.max(0,authMs))};
-  const calls={};
+  const calls={},providerResponses=[];
   return {
+    serviceTier:"standard",
+    recordProvider(stage,response,raw=null){
+      const validTier=value=>["standard","priority","flex"].includes(String(value||"").toLowerCase())?String(value).toLowerCase():null;
+      const header=validTier(response.headers?.get?.("x-gemini-service-tier"));
+      const reported=validTier(raw?.usageMetadata?.serviceTier);
+      const served=response.ok?(header&&reported&&header!==reported?null:header||reported):null;
+      const count=value=>Number.isSafeInteger(value)&&value>=0?value:null;
+      providerResponses.push({stage,requested:this.serviceTier,served:served||"unconfirmed",
+        http_status:response.status||null,input_tokens:count(raw?.usageMetadata?.promptTokenCount),
+        output_tokens:count(raw?.usageMetadata?.candidatesTokenCount),
+        thoughts_tokens:count(raw?.usageMetadata?.thoughtsTokenCount),cached_tokens:count(raw?.usageMetadata?.cachedContentTokenCount),
+        total_tokens:count(raw?.usageMetadata?.totalTokenCount)});
+    },
     mark(name,began){
       if(!Number.isFinite(began))return;
       stages[name]=(stages[name]||0)+Math.round(Math.max(0,(typeof performance==="undefined"?Date.now():performance.now())-began));
@@ -1203,7 +1218,7 @@ function extractionTimer(authMs=0){
     count(name,value=1){calls[name]=(calls[name]||0)+value;},
     snapshot(){return {version:1,model:MODEL,
       server_total_ms:Math.round(Math.max(0,authMs)+(typeof performance==="undefined"?Date.now():performance.now())-started),
-      stages_ms:{...stages},calls:{...calls}};
+      stages_ms:{...stages},calls:{...calls},inference:{requested:this.serviceTier,responses:providerResponses.map(r=>({...r}))}};
     }
   };
 }
@@ -1212,7 +1227,7 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
     contents:[{role:"user",parts:[{text:CLASSIFIER_PROMPT},
       {inline_data:{mime_type:mime,data:b64(bytes)}}]}],
     generationConfig:{responseMimeType:"application/json",responseJsonSchema:CLASSIFIER_SCHEMA,maxOutputTokens:4096,thinkingConfig:{thinkingLevel:"LOW"}},
-    store:false
+    store:false,...(timing?.serviceTier==="priority"?{serviceTier:"priority"}:{})
   };
   for(let attempt=0;attempt<2;attempt++){
     // Retry only malformed/unsupported responses, not HTTP errors.
@@ -1226,8 +1241,14 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
       method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":providerKey()},
       body:JSON.stringify(payload),signal:AbortSignal.timeout(65000)
     });
-    if(!response.ok)throw Error("Classifier returned HTTP "+response.status);
+    if(!response.ok){
+      timing?.recordProvider?.("classification",response);
+      const failure=Error("Classifier returned HTTP "+response.status);
+      if(timing?.serviceTier==="priority")failure.priorityRejected=true;
+      throw failure;
+    }
     const raw=await response.json();
+    timing?.recordProvider?.("classification",response,raw);
     timing?.mark("classifier_ai_ms",classifierStarted);
     try{
       const classification=parseClassificationResponse(raw);
@@ -1242,7 +1263,7 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
           try{
             timing?.count("nested_geometry_calls");
              const nestedStarted=(typeof performance==="undefined"?Date.now():performance.now());
-             const focused=await clarifyNestedLayout(bytes,mime);
+             const focused=await clarifyNestedLayout(bytes,mime,timing);
              timing?.mark("nested_geometry_ai_ms",nestedStarted);
             if(!classification.nested_documents.length)
               classification.nested_documents=focused.boxes;
@@ -1455,11 +1476,13 @@ async function visuallyRecheckDates(bytes,mime,fields,regions,timing=null){
     body:JSON.stringify({contents:[{role:"user",parts:[
       {text:prompt},{inline_data:{mime_type:mime,data:b64(bytes)}}]}],
       generationConfig:{responseMimeType:"application/json",
-        responseJsonSchema:DATE_VISUAL_SCHEMA,maxOutputTokens:768},store:false}),
+        responseJsonSchema:DATE_VISUAL_SCHEMA,maxOutputTokens:768},store:false,
+       ...(timing?.serviceTier==="priority"?{serviceTier:"priority"}:{})}),
     signal:AbortSignal.timeout(65000)
   });
-  if(!response.ok)throw Error("Date visual recheck HTTP "+response.status);
+  if(!response.ok){timing?.recordProvider?.("date_recheck",response);throw Error("Date visual recheck HTTP "+response.status);}
   const answer=await response.json();
+  timing?.recordProvider?.("date_recheck",response,answer);
   const message=(answer.candidates?.[0]?.content?.parts||[])
     .filter(part=>!part.thought).map(part=>part.text||"").join("");
   const parsed=JSON.parse(message);
@@ -1483,7 +1506,8 @@ async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
            (c.nested_documents.length&&!NON_EXPENSE_PROFILES.includes(c.profile)))){
         return {classification:c,classificationInput:"rendered_page"};
       }
-    }catch{
+    }catch(e){
+      if(e?.priorityRejected)throw e; // Do not retry a rejected paid-tier request.
       // The original native PDF route is still available if rendering or
       // image classification is unsuccessful. No user contents are logged.
     }
@@ -1638,7 +1662,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     // Safe for Supabase logs: timings and call counts only, no file/user data.
     console.info("Billy extraction performance",JSON.stringify({
       status,server_total_ms:trace.server_total_ms,stages_ms:trace.stages_ms,
-      calls:trace.calls
+      calls:trace.calls,inference:trace.inference
     }));
     return json({...data,processing_timing:trace},status);
   };
@@ -1651,6 +1675,9 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   if(declared>MAX_BYTES+1024*1024)return timedError("Vision file must be 10 MiB or smaller.",413);
   const readStarted=(typeof performance==="undefined"?Date.now():performance.now());
   const form=await req.formData(),file=form.get("file"),requestedType=form.get("document_type")||"auto";
+  const tier=form.get("inference_tier");
+  if(tier!==null&&!["standard","priority"].includes(tier))return timedError("Invalid inference tier.",400);
+  timing.serviceTier=backgroundJobId?"standard":tier==="priority"?"priority":"standard";
   if(!(file instanceof File))return timedError("Missing document.",400);
   if(!["auto","invoice","fuel_release"].includes(requestedType))return timedError("Unsupported document type.",400);
   if(!file.size||file.size>MAX_BYTES)return timedError("Vision file must be 10 MiB or smaller.",413);
@@ -1709,7 +1736,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     }
     catch(e){
       console.error("Billy auto-detect",String(e).slice(0,140));
-      return timedError("Automatic classification failed. Retry or select a document profile manually.",502);
+      return timedError(e?.priorityRejected?"Priority classification was rejected by the AI provider. Check billing or switch to Standard and retry.":"Automatic classification failed. Retry or select a document profile manually.",502);
     }
     timing.mark("classification_ms",classificationStarted);
     if(classification.status!=="confident"||classification.profile==="unknown"||
@@ -1745,7 +1772,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     generationConfig:{responseMimeType:"application/json",
       responseJsonSchema:type==="invoice"?invoiceSchemaFor(profile):FUEL_SCHEMA,
       maxOutputTokens:16384,thinkingConfig:{thinkingLevel:"LOW"}},
-    store:false
+    store:false,...(timing.serviceTier==="priority"?{serviceTier:"priority"}:{})
   };
   timing.count("extraction_calls");
   const extractionStarted=(typeof performance==="undefined"?Date.now():performance.now());
@@ -1754,10 +1781,12 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     body:JSON.stringify(payload),signal:AbortSignal.timeout(115000)
   });
   if(!google.ok){
+    timing.recordProvider("extraction",google);
     console.error("Gemini error status",google.status);
-    return timedError("The AI engine returned HTTP "+google.status+". Check provider billing, quota and model access.",502);
+    return timedError("The AI engine returned HTTP "+google.status+(timing.serviceTier==="priority"?". Priority may be unavailable for this project; switch to Standard and retry.":". Check provider billing, quota and model access."),502);
   }
   const response=await google.json();
+  timing.recordProvider("extraction",google,response);
   timing.mark("extraction_ai_ms",extractionStarted);
   const parsingStarted=(typeof performance==="undefined"?Date.now():performance.now());
   let fields,sourceDoc,regions,translation,identityHints=[];
@@ -1818,7 +1847,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     parent_document_id:parentId||null,relationship_type:parentId?"attached_document":null,
     extracted_data:fields,regions_data:regions,validation_warnings:warnings,
     translation_metadata:translation,
-    review_metadata:{classification,extraction_profile_version:"1.2",external_checks:externalChecks,
+    review_metadata:{classification,extraction_profile_version:"1.2",inference:timing.snapshot().inference,external_checks:externalChecks,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
       date_visual_corrections:dateVisualCorrections,
