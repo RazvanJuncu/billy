@@ -47,7 +47,7 @@ test("Cross-document overlap is not created from adjacent rectangles",()=>{
   assert.equal(ctx.infer([parent]).length,0);
   assert.equal(ctx.infer([parent,box(50,70,1000,980)]).length,0);
 });
-test("A visual overlay hint triggers a focused Gemini check and never silently ignores the child",()=>{
+test("A visual overlay hint retains focused Gemini fallback and never silently ignores the child",()=>{
   assert.match(edge,/async function classifyDocument\(bytes,mime,forceNestedCheck=false,timing=null\)/);
   assert.match(edge,/forceNestedCheck\|\|!classification\.nested_documents\.length/);
   assert.match(edge,/classification\.nested_documents=focused\.boxes/);
@@ -67,4 +67,89 @@ test("PDF automatically advances after approval and archived nested children, no
   assert.match(pdf,/void advanceAutomatic\(\)/);
   assert.match(read("site/nested-documents.js"),/window\.dispatchEvent\(new CustomEvent\("billy:nested-complete"\)\)/);
   assert.match(read("site/simple.js"),/window\.BillyPdfSeparator\?\.fileLoaded\?\.\(file\)/);
+});
+
+
+function nestedClassifierHarness(classification,focused){
+  const start=edge.indexOf("function validDocumentBox(");
+  const end=edge.indexOf("function manualClassification(",start);
+  assert.ok(start>=0&&end>start);
+  const calls=[],counts={};
+  const wrap=value=>({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(value)}]}}]});
+  const ctx={
+    MODEL:"gemini-test",CLASSIFIER_PROMPT:"classify",CLASSIFIER_SCHEMA:{type:"object"},
+    PROFILE_NAMES:["handling_invoice","payment_slip","unknown"],
+    CATEGORIES:["handling","unknown"],
+    NON_EXPENSE_PROFILES:["payment_slip"],FORCED_CATEGORY:{},b64:()=>"base64",
+    providerKey:()=>"test-key",AbortSignal,console:{warn:()=>{}},
+    fetch:async(_url,options)=>{
+      calls.push(JSON.parse(options.body));
+      if(calls.length===1)return {ok:true,json:async()=>wrap(classification)};
+      if(calls.length!==2)throw Error("Unexpected extra call");
+      if(focused===null)return {ok:false,status:503};
+      return {ok:true,json:async()=>wrap(focused)};
+    }
+  };
+  vm.runInNewContext(edge.slice(start,end)+"\nthis.classify=classifyDocument;",ctx);
+  const timing={mark(){},count(name){counts[name]=(counts[name]||0)+1;}};
+  return {calls,counts,run:(hint=true)=>ctx.classify(new Uint8Array([1]),"image/jpeg",hint,timing)};
+}
+const parent={label:"Invoice",x1:0,y1:0,x2:1000,y2:1000};
+const child={label:"POS",x1:20,y1:40,x2:250,y2:420};
+const baseNested={status:"confident",profile:"handling_invoice",expense_category:"handling",
+  multiple_documents_visible:true,nested_documents:[child],documents:[parent,child],reason:"Attached paper"};
+const focusedNested={primary_profile:"handling_invoice",primary_category:"handling",
+  primary_confident:true,attached_papers:[child]};
+test("Corroborated PDF overlay reuses explicit geometry in one call and retains separate child box",async()=>{
+  for(const first of [baseNested,{...baseNested,documents:[]}]){
+    const h=nestedClassifierHarness(first,focusedNested);
+    const result=await h.run();
+    assert.equal(h.calls.length,1);
+    assert.equal(h.counts.nested_geometry_reused,1);
+    assert.equal(h.counts.nested_geometry_calls,undefined);
+    assert.equal(result.multiple_documents_visible,true);
+    assert.equal(result.profile,"handling_invoice");
+    assert.equal(JSON.stringify(result.nested_documents),JSON.stringify([child]));
+    assert.equal(result.nested_geometry_reusable,undefined);
+  }
+});
+test("Missing, inferred, rejected or contradictory boxes and uncertain primary classification retain focused fallback",async()=>{
+  const adjacent={label:"Other paper",x1:700,y1:50,x2:950,y2:300};
+  const bad={...child,x2:30};
+  const cases=[
+    {...baseNested,nested_documents:[]},
+    {...baseNested,nested_documents:[child,bad]},
+    {...baseNested,nested_documents:[child,child]},
+    {...baseNested,nested_documents:[{...parent}]},
+    {...baseNested,documents:[parent,child,adjacent]},
+    {...baseNested,documents:[adjacent,child]},
+    {...baseNested,status:"ambiguous"},
+    {...baseNested,expense_category:"unknown"},
+    {...baseNested,profile:"payment_slip"},
+    {...baseNested,multiple_documents_visible:false,nested_documents:[],documents:[]}
+  ];
+  for(const first of cases){
+    const h=nestedClassifierHarness(first,focusedNested);
+    const result=await h.run();
+    assert.equal(h.calls.length,2,JSON.stringify(first));
+    assert.equal(h.counts.nested_geometry_calls,1);
+    assert.equal(h.counts.nested_geometry_reused,undefined);
+    assert.equal(result.multiple_documents_visible,true);
+  }
+});
+test("Failed focused check after positive overlay hint never falls through as single paper",async()=>{
+  const h=nestedClassifierHarness({...baseNested,multiple_documents_visible:false,nested_documents:[],documents:[]},null);
+  const result=await h.run();
+  assert.equal(h.calls.length,2);
+  assert.equal(result.multiple_documents_visible,true);
+  assert.equal(result.nested_documents.length,0);
+});
+test("No overlay hint preserves existing normal nested classification behaviour",async()=>{
+  const h=nestedClassifierHarness(baseNested,focusedNested);
+  const result=await h.run(false);
+  assert.equal(h.calls.length,1);
+  assert.equal(result.nested_documents.length,1);
+  const normal=nestedClassifierHarness({...baseNested,multiple_documents_visible:false,nested_documents:[],documents:[]},focusedNested);
+  assert.equal((await normal.run(false)).multiple_documents_visible,false);
+  assert.equal(normal.calls.length,1);
 });
