@@ -175,13 +175,13 @@ test("Selector is opt-in, keeps workers on Standard, and preserves quality setti
 
 
 test("Hydrogen is explicit, allowlisted, isolated from background jobs and audited",()=>{
-  assert.match(app,/extractionModel: "gemini-3\.8-flash"/);
-  assert.match(app,/if\(state\.extractionModel==="gemini-4-hydrogen"\)form\.append\("extraction_model",state\.extractionModel\)/);
+  assert.match(app,/extractionModel: "flash"/);
+  assert.match(app,/if\(state\.extractionModel==="hydrogen"\)form\.append\("extraction_model",state\.extractionModel\)/);
   assert.match(app,/control\.checked\?"priority":"standard"/);
   assert.match(html,/class="billy-tier-toggle"[^>]*>\s*<span>Standard<\/span><input id="simpleInferenceTier" type="checkbox" role="switch"/);
-  assert.match(html,/id="simpleExtractionModel"[^>]*>.*<option value="gemini-4-hydrogen">4 Hydrogen/);
-  assert.match(server,/if\(selectedModel!==null&&!\[MODEL,"gemini-4-hydrogen"\]\.includes\(selectedModel\)\)/);
-  assert.match(server,/const extractionModel=backgroundJobId\?MODEL:selectedModel==="gemini-4-hydrogen"\?"gemini-4-hydrogen":MODEL/);
+  assert.match(html,/id="simpleExtractionModel"[^>]*>.*<option value="hydrogen">4 Hydrogen/);
+  assert.match(server,/if\(selectedModel!==null&&!\["flash","hydrogen"\]\.includes\(selectedModel\)\)/);
+  assert.match(server,/const extractionModel=backgroundJobId\?MODEL:selectedModel==="hydrogen"\?"gemini-4-hydrogen":MODEL/);
   assert.match(server,/models\/"\+extractionModel\+":generateContent"/);
   assert.match(server,/model_name:extractionModel,token_usage:usage/);
   assert.match(server,/model:stage==="extraction"\?this\.extractionModel:MODEL/);
