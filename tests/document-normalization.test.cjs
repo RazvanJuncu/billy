@@ -202,3 +202,42 @@ test("Normalization is recalculated after approval and stored as metadata, not O
   assert.match(edge,/reviewed_data:checked/);
   assert.match(edge,/extracted_data:fields/);
 });
+
+
+test("Only a uniquely reconciled ambiguous unit price is resolved; originals remain intact",()=>{
+  const c=normalizer();
+  const source={currency:"EUR",lines:[
+    {quantity:"1",unit_price:"108.200",net_amount:"108.20"},
+    {quantity:"2",unit_price:"1,500",net_amount:"3000.00"},
+    {quantity:"1",unit_price:"7.000",net_amount:"63.00"},
+    {quantity:"1",unit_price:"25.000",net_amount:"0.00"},
+    {quantity:"1",unit_price:"55.000",net_amount:"55.00 USD"},
+    {quantity:"1h",unit_price:"50.000",net_amount:"50.00"},
+    {quantity:null,unit_price:"25.000",net_amount:"25.00"}
+  ]};
+  const saved=JSON.stringify(source);
+  const norm=c.convert(source,"invoice","handling_invoice");
+  assert.equal(JSON.stringify(source),saved);
+  assert.equal(norm.fields["lines[0].unit_price"].value,108.2);
+  assert.equal(norm.fields["lines[0].unit_price"].raw,"108.200");
+  assert.equal(norm.fields["lines[0].unit_price"].resolution,"quantity_times_unit_price_equals_net_amount");
+  assert.equal(norm.line_items[0].values.unit_price.value,108.2);
+  assert.equal(norm.fields["lines[1].unit_price"].value,1500);
+  assert.equal(norm.line_items[1].values.unit_price.value,1500);
+  for(const i of [2,3,4,5,6]){
+    assert.equal(norm.fields["lines["+i+"].unit_price"].status,"ambiguous");
+    assert.ok(norm.issues.some(x=>x.field_path==="lines["+i+"].unit_price"));
+  }
+  assert.ok(!norm.issues.some(x=>x.field_path==="lines[0].unit_price"||x.field_path==="lines[1].unit_price"));
+  const unknown=c.convert({lines:[source.lines[0]]},"invoice","handling_invoice");
+  assert.equal(unknown.fields["lines[0].unit_price"].status,"ambiguous");
+});
+test("VAT codes stay ambiguous; an explicitly labelled percentage remains valid",()=>{
+  const c=normalizer();
+  const norm=c.convert({currency:"EUR",lines:[
+    {vat_rate:"03"},{vat_rate:"54"},{vat_rate:"21"},{vat_rate:"21%"}
+  ]},"invoice","handling_invoice");
+  for(const i of [0,1,2])assert.ok(norm.issues.some(x=>x.field_path==="lines["+i+"].vat_rate"&&x.code==="rate_unit_missing"));
+  assert.equal(norm.line_items[3].values.vat_rate,21);
+  assert.match(edge,/Tax codes, category IDs and VAT group numbers are NOT rates/);
+});
