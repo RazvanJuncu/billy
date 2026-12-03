@@ -1198,14 +1198,14 @@ function extractionTimer(authMs=0){
   const stages={authentication_ms:Math.round(Math.max(0,authMs))};
   const calls={},providerResponses=[];
   return {
-    serviceTier:"standard",extractionModel:MODEL,
-    recordProvider(stage,response,raw=null){
+    serviceTier:"standard",extractionModel:MODEL,classificationMode:"flash",liteSawMultiple:false,
+    recordProvider(stage,response,raw=null,providerModel=null){
       const validTier=value=>["standard","priority","flex"].includes(String(value||"").toLowerCase())?String(value).toLowerCase():null;
       const header=validTier(response.headers?.get?.("x-gemini-service-tier"));
       const reported=validTier(raw?.usageMetadata?.serviceTier);
       const served=response.ok?(header&&reported&&header!==reported?null:header||reported):null;
       const count=value=>Number.isSafeInteger(value)&&value>=0?value:null;
-      providerResponses.push({stage,model:stage==="extraction"?this.extractionModel:MODEL,requested:this.serviceTier,served:served||"unconfirmed",
+      providerResponses.push({stage,model:stage==="extraction"?this.extractionModel:(providerModel||MODEL),requested:this.serviceTier,served:served||"unconfirmed",
         http_status:response.status||null,input_tokens:count(raw?.usageMetadata?.promptTokenCount),
         output_tokens:count(raw?.usageMetadata?.candidatesTokenCount),
         thoughts_tokens:count(raw?.usageMetadata?.thoughtsTokenCount),cached_tokens:count(raw?.usageMetadata?.cachedContentTokenCount),
@@ -1218,11 +1218,64 @@ function extractionTimer(authMs=0){
     count(name,value=1){calls[name]=(calls[name]||0)+value;},
     snapshot(){return {version:1,model:this.extractionModel,
       server_total_ms:Math.round(Math.max(0,authMs)+(typeof performance==="undefined"?Date.now():performance.now())-started),
-      stages_ms:{...stages},calls:{...calls},inference:{requested:this.serviceTier,extraction_model:this.extractionModel,responses:providerResponses.map(r=>({...r}))}};
+      stages_ms:{...stages},calls:{...calls},inference:{requested:this.serviceTier,extraction_model:this.extractionModel,classification_mode:this.classificationMode,responses:providerResponses.map(r=>({...r}))}};
     }
   };
 }
+// Experimental fast path: only explicit, unambiguous single-paper image classifications.
+async function tryLiteClassification(bytes,mime,timing){
+  const model="gemini-3.5-flash-lite";
+  const started=(typeof performance==="undefined"?Date.now():performance.now());
+  timing.count("classifier_calls");
+  timing.count("classifier_lite_calls");
+  try{
+    const response=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{
+      method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":providerKey()},
+      body:JSON.stringify({contents:[{role:"user",parts:[{text:CLASSIFIER_PROMPT+
+        " Be conservative: if there is ANY uncertainty about the financial purpose, paper count or legibility, return ambiguous. Never omit a possible attached paper."},
+        {inline_data:{mime_type:mime,data:b64(bytes)}}]}],
+        generationConfig:{responseMimeType:"application/json",responseJsonSchema:CLASSIFIER_SCHEMA,
+          maxOutputTokens:4096,thinkingConfig:{thinkingLevel:"MINIMAL"}},store:false}),
+      signal:AbortSignal.timeout(6000)
+    });
+    if(!response.ok){timing.recordProvider?.("classification_lite",response,null,model);return null;}
+    const raw=await response.json();
+    timing.recordProvider?.("classification_lite",response,raw,model);
+    const candidate=raw?.candidates?.[0];
+    const message=(candidate?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
+    const data=JSON.parse(message);
+    // Positive layout evidence must not disappear during fallback, even if the
+    // stronger classifier disagrees. Do not accept Lite coordinates for crops.
+    if(data?.multiple_documents_visible===true||
+       (Array.isArray(data?.documents)&&data.documents.length>0)||
+       (Array.isArray(data?.nested_documents)&&data.nested_documents.length>0)){
+      timing.liteSawMultiple=true;
+      return null;
+    }
+    const supported=["fuel_invoice","handling_invoice","taxi_receipt","catering_bill",
+      "hotel_bill","parking_receipt","aircraft_supplies_invoice"];
+    if(candidate?.finishReason!=="STOP"||data?.status!=="confident"||
+       !supported.includes(data.profile)||data.expense_category!==FORCED_CATEGORY[data.profile]||
+       data.multiple_documents_visible!==false||
+       !Array.isArray(data.documents)||data.documents.length!==0||
+       !Array.isArray(data.nested_documents)||data.nested_documents.length!==0||
+       typeof data.reason!=="string"||!data.reason.trim())return null;
+    const c=parseClassificationResponse(raw);
+    delete c.nested_geometry_reusable;
+    c.classifier_model=model;
+    return c;
+  }catch{return null;}
+  finally{timing.mark("classifier_lite_ai_ms",started);}
+}
 async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
+  if(timing?.classificationMode==="adaptive"&&timing.serviceTier==="standard"&&
+     mime.startsWith("image/")&&!forceNestedCheck&&!timing.liteSawMultiple){
+    const lite=await tryLiteClassification(bytes,mime,timing);
+    if(lite){timing.count("classifier_lite_accepted");return lite;}
+    timing.count("classifier_lite_fallback");
+    // A detected extra paper is not silently discarded on fallback.
+    if(timing.liteSawMultiple)forceNestedCheck=true;
+  }
   const payload={
     contents:[{role:"user",parts:[{text:CLASSIFIER_PROMPT},
       {inline_data:{mime_type:mime,data:b64(bytes)}}]}],
@@ -1500,6 +1553,8 @@ async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
       if(rasterMime!=="image/jpeg")throw Error("Unsupported classification image.");
       timing.count("pdf_rendered_classification");
       const c=await classifyDocument(raster,rasterMime,forceNestedCheck,timing);
+      if(timing.liteSawMultiple&&c.multiple_documents_visible)
+        return {classification:c,classificationInput:"rendered_page"};
       if(c.status==="confident"&&c.profile!=="unknown"&&
          (c.expense_category!=="unknown"||NON_EXPENSE_PROFILES.includes(c.profile))&&
          (!c.multiple_documents_visible||
@@ -1507,7 +1562,7 @@ async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
         return {classification:c,classificationInput:"rendered_page"};
       }
     }catch(e){
-      if(e?.priorityRejected)throw e; // Do not retry a rejected paid-tier request.
+      if(e?.priorityRejected||timing.liteSawMultiple)throw e; // Do not discard detected physical papers.
       // The original native PDF route is still available if rendering or
       // image classification is unsuccessful. No user contents are logged.
     }
@@ -1682,6 +1737,9 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   if(selectedModel!==null&&!["flash","hydrogen"].includes(selectedModel))return timedError("Invalid extraction model.",400);
   const extractionModel=backgroundJobId?MODEL:selectedModel==="hydrogen"?"gemini-4-hydrogen":MODEL;
   timing.extractionModel=extractionModel;
+  const classifier=form.get("classification_mode");
+  if(classifier!==null&&!["flash","adaptive"].includes(classifier))return timedError("Invalid classification mode.",400);
+  timing.classificationMode=!backgroundJobId&&!form.has("parent_document_id")&&timing.serviceTier==="standard"&&classifier==="adaptive"?"adaptive":"flash";
   if(!(file instanceof File))return timedError("Missing document.",400);
   if(!["auto","invoice","fuel_release"].includes(requestedType))return timedError("Unsupported document type.",400);
   if(!file.size||file.size>MAX_BYTES)return timedError("Vision file must be 10 MiB or smaller.",413);
