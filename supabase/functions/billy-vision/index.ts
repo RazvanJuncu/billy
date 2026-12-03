@@ -1158,9 +1158,37 @@ function parseClassificationResponse(raw){
     documents:documentBoxes(data.documents,data.multiple_documents_visible),
     nested_documents:(()=>{const direct=nestedBoxes(data.nested_documents,data.multiple_documents_visible);
       return direct.length?direct:data.multiple_documents_visible?nestedFromPhysicalBoxes(data.documents):[];})(),
+    nested_geometry_reusable:data.multiple_documents_visible&&reusableNestedGeometry(data),
     reason:typeof data.reason==="string"?data.reason.slice(0,200):"",
     source:"gemini",classifier_model:MODEL
   };
+}
+// Reuse explicit first-pass child geometry only when it is complete and consistent.
+// The PDF overlay hint is corroboration, not permission to ignore missing papers.
+function reusableNestedGeometry(data){
+  if(data.status!=="confident"||data.profile==="unknown"||
+     NON_EXPENSE_PROFILES.includes(data.profile)||
+     (FORCED_CATEGORY[data.profile]||data.expense_category)==="unknown"||
+     !data.multiple_documents_visible||
+     !Array.isArray(data.nested_documents)||!data.nested_documents.length||
+     data.nested_documents.length>3)return false;
+  const children=nestedBoxes(data.nested_documents,true);
+  if(children.length!==data.nested_documents.length)return false;
+  if(!Array.isArray(data.documents)||data.documents.length>4)return false;
+  // Explicit nested boxes may be returned on their own. If physical document
+  // boxes are also returned, require them to agree with one parent and its children.
+  if(!data.documents.length)return true;
+  const physical=data.documents.map(validDocumentBox);
+  if(physical.some(box=>!box))return false;
+  const area=b=>(b.x2-b.x1)*(b.y2-b.y1);
+  const overlap=(a,b)=>Math.max(0,Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1))*
+    Math.max(0,Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1));
+  const same=(a,b)=>overlap(a,b)/Math.max(area(a),area(b))>=.85;
+  const parents=physical.filter(p=>children.every(c=>area(p)>=2.4*area(c)&&overlap(p,c)/area(c)>=.95));
+  if(parents.length!==1)return false;
+  const parent=parents[0];
+  return physical.every(p=>p===parent||children.some(c=>same(p,c)))&&
+    children.every(c=>physical.filter(p=>p!==parent&&same(p,c)).length===1);
 }
 // Timings are numbers only; no user/document identifiers or extracted values.
 function extractionTimer(authMs=0){
@@ -1204,7 +1232,11 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
     try{
       const classification=parseClassificationResponse(raw);
       if(classification.multiple_documents_visible||forceNestedCheck){
-        if(mime.startsWith("image/")&&
+        if(mime.startsWith("image/")&&forceNestedCheck&&classification.nested_geometry_reusable){
+          // Both the earlier page map and the explicit, validated child boxes
+          // support the overlay. Keep the existing separate extraction workflow.
+          timing?.count("nested_geometry_reused");
+        }else if(mime.startsWith("image/")&&
            (forceNestedCheck||!classification.nested_documents.length||
              classification.status!=="confident"||classification.profile==="unknown")){
           try{
@@ -1232,6 +1264,7 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
       // approve one composite document if precise geometry still failed.
       if(forceNestedCheck&&!classification.nested_documents.length)
         classification.multiple_documents_visible=true;
+      delete classification.nested_geometry_reusable;
       return classification;
     }
     catch(e){
