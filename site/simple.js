@@ -10,6 +10,7 @@
   const sessionFiles = [];
   let uploadedRenderVersion = 0;
   let activeFile = null;
+  let resumedBackground=false;
   let approved = false;
   let pendingAutoProcess = false;
   let reviewAvailable = false;
@@ -164,7 +165,7 @@
     $("simpleFlowTitle").textContent = names[next] || "";
     window.BillyNested?.decorateTitle(next,$("simpleFlowTitle"));
     $("simpleReviewToUpload").hidden = !(next === "review" && approved);
-    $("simpleReviewChangeProfile").hidden = next !== "review" || approved;
+    $("simpleReviewChangeProfile").hidden = next !== "review" || approved || resumedBackground;
     if (next === "edit") window.BillyWorkspace?.showView("capture");
     if (next === "type") window.BillyWorkspace?.showView("capture");
     if (next === "review") window.BillyWorkspace?.showView("review");
@@ -172,7 +173,7 @@
       window.BillyWorkspace?.showView("capture");
     }
     announce("");
-    if (next === "uploaded") renderUploaded();
+    if (next === "uploaded") {renderUploaded();void window.BillyBackground?.refresh?.();}
     if (next === "financial") {
       if(previous!=="financial")window.BillyFinancial?.home?.();
       void window.BillyFinancial?.refresh?.();
@@ -222,7 +223,8 @@
     if(!window.BillyExcelPreview)$("simpleExcelPreview").hidden=true;
   }
 
-  function recordFile(file) {
+  function recordFile(file, resume=false) {
+    resumedBackground=resume===true;
     window.BillyNested?.fileLoaded(file);
     window.BillyPdfSeparator?.fileLoaded?.(file);
     activeFile = file;
@@ -245,6 +247,8 @@
     }
     // A previous PDF page prompt may have left the process action disabled.
     $("simpleRunProcess").disabled=false;
+    // A durably extracted child is reviewed directly, never rescanned as a root.
+    if(resumedBackground){pendingAutoProcess=false;return;}
     // No mandatory classification screen: process after scan/crop confirmation.
     startAutomaticProcessing();
   }
@@ -477,7 +481,7 @@
   $("simpleManualProfile").addEventListener("change",syncManualCategory);
   bind("simpleUseManualProfile", chooseManualProfile);
   bind("simpleReviewChangeProfile", () => {
-    if(window.BillyApp?.isBusy?.())return;
+    if(resumedBackground||window.BillyApp?.isBusy?.())return;
     if(reviewedProfile){
       $("simpleManualProfile").value=reviewedProfile.profile;
       $("simpleManualCategory").value=reviewedProfile.expense_category;
@@ -530,7 +534,7 @@
   });
 
   window.addEventListener("billy:document-loaded",event => {
-    if (event.detail?.file) recordFile(event.detail.file);
+    if (event.detail?.file) recordFile(event.detail.file,event.detail.resume===true);
   });
   window.addEventListener("billy:ocr-ready",event => {
     reviewAvailable = true;

@@ -5,7 +5,7 @@ const path=require("node:path");
 const vm=require("node:vm");
 const edge=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-vision/index.ts"),"utf8");
 const begin=edge.indexOf("const DATE_VISUAL_SCHEMA=");
-const end=edge.indexOf("async function extract(req,principal,authMs=0){",begin);
+const end=edge.indexOf("// Background attachments:",begin);
 const canonical=edge.slice(edge.indexOf("function canonicalDate("),edge.indexOf("function canonicalRegistration(",edge.indexOf("function canonicalDate(")));
 assert.ok(begin>0&&end>begin);
 const context={Math,Number,Set,Map,JSON,Date,AbortSignal,
