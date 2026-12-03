@@ -95,14 +95,14 @@ test("Nest status and archived hierarchy remain visible without box selection",(
   assert.match(index,/billy-doc-nested-connector/);
   assert.match(preview,/Attached documents/);
   assert.match(storage,/billy:original-archived/);
-  assert.match(html,/nested-documents\.js\?v=1\.5\.0/);
+  assert.match(html,/nested-documents\.js\?v=1\.6\.0/);
   assert.doesNotMatch(html,/multi-documents\.js\?v=/);
 });
 
 
-test("Background staging retains exact crops, releases only after archive, and falls back on old servers",async()=>{
+test("Nested prefetch stages exact crops, preserves sequential handoff, and falls back on old servers",async()=>{
   async function run(supports,staged,size=100){
-    const handlers=new Map(),opened=[],events=[],app={supportsBackgroundAttachments:()=>supports,openFile:f=>opened.push(f)};
+    const handlers=new Map(),opened=[],events=[],app={supportsNestedPrefetch:()=>supports,openFile:f=>opened.push(f)};
     const emit=(type,detail)=>{for(const handler of handlers.get(type)||[])handler({detail});};
     class MockFile{constructor(parts,name,options){this.name=name;this.type=options.type;this.size=parts.reduce((s,p)=>s+p.size,0);}}
     const file={name:"parent.jpg",size,type:"image/jpeg"};
@@ -120,7 +120,7 @@ test("Background staging retains exact crops, releases only after archive, and f
       nested_documents:[{label:"POS",x1:20,y1:30,x2:300,y2:450}]}),true);
     const files=[],form={set(){},append:(key,value)=>files.push({key,value})};
     nested.prepare(form,file);
-    nested.noteBackgroundStaged(file,staged);
+    nested.noteBackgroundStaged(file,staged,"parent");
     emit("billy:document-approved",{approvalId:"parent"});
     assert.equal(opened.length,1,"no child handoff before parent archive");
     emit("billy:original-archived",{recordId:"parent"});
@@ -130,10 +130,10 @@ test("Background staging retains exact crops, releases only after archive, and f
   assert.equal(queued.files.length,1);
   assert.equal(queued.files[0].key,"background_child");
   assert.equal(queued.files[0].value.type,"image/jpeg");
-  assert.equal(queued.opened.length,1,"durably staged children do not block operator");
-  assert.equal(queued.active,false);
-  assert.ok(queued.events.some(e=>e.type==="billy:background-staged"&&e.detail.count===1));
-  assert.ok(queued.events.some(e=>e.type==="billy:nested-complete"));
+  assert.equal(queued.opened.length,2,"prepared child remains in the same scan");
+  assert.equal(queued.active,true);
+  assert.ok(!queued.events.some(e=>e.type==="billy:background-staged"));
+  assert.ok(!queued.events.some(e=>e.type==="billy:nested-complete"));
   for(const [supports,staged,size] of [[false,false,100],[true,false,100],[true,false,10*1024*1024]]){
     const fallback=await run(supports,staged,size);
     assert.equal(fallback.opened.length,2);

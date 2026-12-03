@@ -63,7 +63,7 @@ test("Frontend captures timings on every response, including manual-classificati
   assert.match(app,/review_ms:/);
   assert.match(app,/total_ms:/);
   assert.match(html,/performance-diagnostics\.js\?v=1\.1\.0/);
-  assert.match(html,/app\.js\?v=0\.9\.11/);
+  assert.match(html,/app\.js\?v=0\.9\.12/);
   assert.ok(html.indexOf("performance-diagnostics.js")<html.indexOf("app.js"));
   assert.match(sw,/performance-diagnostics\.js/);
 });
@@ -108,7 +108,7 @@ test("Nested processing starts without an artificial 1.45-second pause",()=>{
   assert.doesNotMatch(nested,/transition\?1450:150/);
   assert.match(nested,/setTimeout\(\(\)=>\{/);
   assert.match(nested,/\},150\);/);
-  assert.match(html,/nested-documents\.js\?v=1\.5\.0/);
+  assert.match(html,/nested-documents\.js\?v=1\.6\.0/);
 });
 
 test("Interactive priority is opt-in and logs the actual provider tier without assuming success",async()=>{

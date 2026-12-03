@@ -130,6 +130,7 @@ async function connectEngine() {
     state.api = address;
     state.online = Boolean(payload.configured);
     state.backgroundAttachments=payload.background_attachments===true;
+    state.nestedPrefetch=payload.nested_review_prefetch===true;
     if (!state.online) state.connectionError = "AI engine credentials are missing from the cloud backend.";
     dot.className = state.online ? "status-dot online" : "status-dot offline";
     label.textContent = state.online ? "AI engine connected" : "Vision server online · API key missing";
@@ -327,7 +328,7 @@ function renderResult() {
 }
 
 async function scanInvoice() {
-  if (!state.file || state.busy) return;
+  if (!state.file || state.busy || state.nestedWait) return;
   if(state.failedReviewFile===state.file&&state.result?.extraction_id){
     try{
       renderResult();state.failedReviewFile=null;
@@ -347,6 +348,14 @@ async function scanInvoice() {
     $("settings").scrollIntoView({behavior:"smooth",block:"nearest"});
     $("endpoint").focus({preventScroll:true});
     showNotification("Invoice ready. Connect a Vision server in Engine settings to extract the invoice.");
+    return;
+  }
+  // A prepared attachment is resumed within this scan, never re-extracted as a root.
+  if(window.BillyNested?.preparedChild?.(state.file)){
+    const current=state.file;state.nestedWait=true;
+    try{await window.BillyNested.consumePrepared(current,$("documentType").dataset.profileOverride||null);}
+    catch(error){if(state.file===current)showNotification(error.message||"Attachment unavailable. Retry.",true);}
+    finally{state.nestedWait=false;window.BillyNested?.finishHandoff?.();window.dispatchEvent(new CustomEvent("billy:process-complete"));}
     return;
   }
   // A PDF can contain several independent papers OR several pages of one paper.
@@ -466,7 +475,7 @@ async function scanInvoice() {
     }
     if (!(responseBody.invoice || responseBody.fuel_release) || !responseBody.extraction_id) throw new Error("Vision returned no reviewable document.");
     if (state.file !== currentFile) return;
-    window.BillyNested?.noteBackgroundStaged?.(currentFile,responseBody.background_staged===true);
+    window.BillyNested?.noteBackgroundStaged?.(currentFile,responseBody.background_staged===true,responseBody.extraction_id);
     state.result = responseBody;
     // Record type stays invoice/fuel_release; profile and category are separate.
     $("documentType").value = responseBody.document_type;
@@ -640,7 +649,7 @@ function resumeExtraction(file,result){
    No backend keys or elevated access are provided here. */
 window.BillyApp = {
   isOnline: () => state.online,
-  isBusy: () => state.busy,
+  isBusy: () => state.busy||Boolean(state.nestedWait),
   lastProcessingTiming: () => state.lastProcessingTiming,
   visionStatus: () => ({online: state.online, connecting: state.connecting, error: state.connectionError}),
   checkVisionRelease: async () => {
@@ -663,6 +672,7 @@ window.BillyApp = {
   },
   hasDocument: () => Boolean(state.file),
   supportsBackgroundAttachments:()=>state.online&&state.backgroundAttachments===true,
+  supportsNestedPrefetch:()=>state.online&&state.backgroundAttachments===true&&state.nestedPrefetch===true,
   resumeExtraction,
   openFile: selectFile,
   acceptFile: handlePhotoOrDocument

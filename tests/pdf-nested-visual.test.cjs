@@ -281,3 +281,4 @@ test("Client passes the original PDF and identical raster, then starts nested ex
   assert.equal(invalid.opened.length,0);
   assert.ok(invalid.notices.some(s=>s.includes("structure could not be verified")));
 });
+
