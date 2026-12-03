@@ -125,6 +125,7 @@ async function connectEngine() {
     if (payload.status !== "online") throw new Error("Unexpected response from OCR service");
     state.api = address;
     state.online = Boolean(payload.configured);
+    state.backgroundAttachments=payload.background_attachments===true;
     if (!state.online) state.connectionError = "AI engine credentials are missing from the cloud backend.";
     dot.className = state.online ? "status-dot online" : "status-dot offline";
     label.textContent = state.online ? "AI engine connected" : "Vision server online · API key missing";
@@ -150,7 +151,7 @@ function discardPreview() {
   state.previewUrl = null;
 }
 
-function selectFile(file) {
+function selectFile(file, resume=false) {
   if (!file) return;
   const extension = (file.name.split(".").pop() || "").toLowerCase();
   if (!ACCEPTED_EXTENSIONS.has(extension)) {
@@ -203,7 +204,7 @@ function selectFile(file) {
   $("rawOutput").hidden = true;
   updateScanButton();
   showNotification("");
-  window.dispatchEvent(new CustomEvent("billy:document-loaded", {detail:{file}}));
+  window.dispatchEvent(new CustomEvent("billy:document-loaded", {detail:{file,resume}}));
 }
 
 function handlePhotoOrDocument(file) {
@@ -449,6 +450,7 @@ async function scanInvoice() {
     }
     if (!(responseBody.invoice || responseBody.fuel_release) || !responseBody.extraction_id) throw new Error("Vision returned no reviewable document.");
     if (state.file !== currentFile) return;
+    window.BillyNested?.noteBackgroundStaged?.(currentFile,responseBody.background_staged===true);
     state.result = responseBody;
     // Record type stays invoice/fuel_release; profile and category are separate.
     $("documentType").value = responseBody.document_type;
@@ -579,6 +581,19 @@ window.addEventListener("billy:account-ready", () => {
   }
 });
 
+function resumeExtraction(file,result){
+  if(state.busy||!state.online||!result?.parent_document_id||!result.extraction_id||!result.source_sha256)return false;
+  if(!file?.size||file.size>MAX_FILE_BYTES)return false;
+  selectFile(file,true);
+  if(state.file!==file)return false;
+  state.result=result;
+  $("documentType").value=result.document_type;
+  state.page=0;state.tab="document";
+  renderResult();
+  window.dispatchEvent(new CustomEvent("billy:ocr-ready",{detail:{model:result.model,classification:result.classification||null}}));
+  return true;
+}
+
 /* Public local-only UI actions for the progressively disclosed document flow.
    No backend keys or elevated access are provided here. */
 window.BillyApp = {
@@ -595,6 +610,8 @@ window.BillyApp = {
     return connectEngine();
   },
   hasDocument: () => Boolean(state.file),
+  supportsBackgroundAttachments:()=>state.online&&state.backgroundAttachments===true,
+  resumeExtraction,
   openFile: selectFile,
   acceptFile: handlePhotoOrDocument
 };
