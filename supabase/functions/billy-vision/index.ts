@@ -1679,8 +1679,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   if(tier!==null&&!["standard","priority"].includes(tier))return timedError("Invalid inference tier.",400);
   timing.serviceTier=backgroundJobId?"standard":tier==="priority"?"priority":"standard";
   const selectedModel=form.get("extraction_model");
-  if(selectedModel!==null&&![MODEL,"gemini-4-hydrogen"].includes(selectedModel))return timedError("Invalid extraction model.",400);
-  const extractionModel=backgroundJobId?MODEL:selectedModel==="gemini-4-hydrogen"?"gemini-4-hydrogen":MODEL;
+  if(selectedModel!==null&&!["flash","hydrogen"].includes(selectedModel))return timedError("Invalid extraction model.",400);
+  const extractionModel=backgroundJobId?MODEL:selectedModel==="hydrogen"?"gemini-4-hydrogen":MODEL;
   timing.extractionModel=extractionModel;
   if(!(file instanceof File))return timedError("Missing document.",400);
   if(!["auto","invoice","fuel_release"].includes(requestedType))return timedError("Unsupported document type.",400);
