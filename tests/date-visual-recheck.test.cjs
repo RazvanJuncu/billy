@@ -68,3 +68,53 @@ test("Extraction persists reconciled dates and auditable corrections, not guesse
   assert.match(edge,/date_visual_corrections:dateVisualCorrections/);
   assert.doesNotMatch(edge.slice(begin,end),/new Date\(\)/);
 });
+
+
+test("Clear matching printed ambiguous slash dates bypass the provider but remain ambiguous",async()=>{
+  const text="04/06/2026",doc={issue_date:text};
+  const regions=[{...evidence(text,"clear")[0],script_type:"printed",alternate_readings:[]}];
+  const before=JSON.stringify({doc,regions});
+  let calls=0,skips=0;
+  context.fetch=async()=>{calls++;throw Error("Should not send a semantic-only check");};
+  const result=await context.run(new Uint8Array([1]),"application/pdf",doc,regions,{count(name){if(name==="date_semantic_review_only")skips++;}});
+  assert.equal(result.length,0);
+  assert.equal(calls,0);
+  assert.equal(skips,1);
+  assert.equal(JSON.stringify({doc,regions}),before);
+  assert.equal(vm.runInNewContext('canonicalDate("04/06/2026").status',context),"ambiguous");
+  assert.equal(vm.runInNewContext('canonicalDate("04/06/2026").value',context),null);
+});
+test("Actual visual uncertainty, invalid dates, unknown scripts, or conflicting evidence still reread",()=>{
+  const text="04/06/2026";
+  const good={...evidence(text,"clear")[0],script_type:"printed",alternate_readings:[]};
+  for(const regions of [
+    [{...good,visual_clarity:"slight_uncertainty"}],
+    [{...good,transcription:"04/06/2020"}],
+    [{...good,alternate_readings:["04/06/2020"]}],
+    [{...good,script_type:"handwritten"}],
+    [{...good,script_type:"unknown"}],
+    [{...good,transcription:null}],
+    [good,{...good,page:2,transcription:"04/08/2026"}],
+    [good,{...good,page:2,visual_clarity:"ambiguous"}],
+    [{...good,alternate_readings:null}]
+  ])assert.equal(context.request({issue_date:text},regions).length,1);
+  for(const raw of ["00/06/2026","04/00/2026","04/06/2200","31.02.2026","04/06/99","04/06/26","04/15/2026","not a date"]){
+    assert.equal(context.request({issue_date:raw},[{...good,transcription:raw}]).length,1,raw);
+  }
+  assert.equal(context.request({issue_date:text},[good,{...good,page:2}]).length,0);
+});
+test("Semantic-only dates do not suppress independent reads for other fields",()=>{
+  const text="04/06/2026";
+  const regions=[{...evidence(text,"clear")[0],script_type:"printed",alternate_readings:[]},
+    {...evidence("09.11.2026","slight_uncertainty")[0],field_path:"delivery_date"}];
+  const requests=context.request({issue_date:text,delivery_date:"09.11.2020"},regions);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].field_path,"delivery_date");
+});
+test("Normalization still flags ambiguity and Jar still requires review",()=>{
+  assert.match(edge,/else if\(DATE_FIELDS\.has\(name\)\)add\(name,raw,canonicalDate\)/);
+  assert.match(edge,/issue\(path,result\.status,item\.reason\)/);
+  const ramp=fs.readFileSync(path.join(__dirname,"../site/ramp-review.js"),"utf8");
+  assert.match(ramp,/normalizationIssue&&entry\.level==="green"/);
+  assert.match(ramp,/entry\.level="yellow"/);
+});

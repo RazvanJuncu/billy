@@ -1464,7 +1464,23 @@ const DATE_VISUAL_SCHEMA={
     }}
   },required:["readings"],additionalProperties:false
 };
-function suspiciousDateFields(fields,regions){
+// A legible numeric slash date can have two valid interpretations. A second
+// visual transcription cannot settle the convention. Preserve normalization's
+// ambiguity and operator review; never infer day/month order or rewrite dates.
+function clearSemanticSlashDate(value,regions,normalized){
+  if(normalized.status!=="ambiguous")return false;
+  const text=value.trim();
+  const match=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if(!match)return false;
+  const day=+match[1],month=+match[2],year=+match[3];
+  if(day<1||day>12||month<1||month>12||year<1900||year>2100)return false;
+  return regions.length>0&&regions.every(r=>
+    r.visual_clarity==="clear"&&r.script_type==="printed"&&
+    typeof r.transcription==="string"&&r.transcription.trim()===text&&
+    Array.isArray(r.alternate_readings)&&
+    r.alternate_readings.every(a=>typeof a==="string"&&a.trim()===text));
+}
+function suspiciousDateFields(fields,regions,timing=null){
   const requests=[];
   for(const field of DATE_FIELDS){
     const value=fields[field];
@@ -1473,6 +1489,10 @@ function suspiciousDateFields(fields,regions){
     if(!evidence)continue;
     const printed=typeof evidence.transcription==="string"?evidence.transcription.trim():"";
     const normalized=canonicalDate(value),printedNormalized=canonicalDate(printed);
+    if(clearSemanticSlashDate(value,regions.filter(r=>r.field_path===field),normalized)){
+      timing?.count("date_semantic_review_only");
+      continue;
+    }
     if(evidence.visual_clarity==="clear"&&
       normalized.status==="ok"&&
       (printedNormalized.status!=="ok"||printedNormalized.value===normalized.value))continue;
@@ -1512,7 +1532,7 @@ function applyDateVisualReadings(fields,regions,requests,readings){
   return updates;
 }
 async function visuallyRecheckDates(bytes,mime,fields,regions,timing=null){
-  const requests=suspiciousDateFields(fields,regions);
+  const requests=suspiciousDateFields(fields,regions,timing);
   if(!requests.length)return [];
   timing?.count("date_recheck_calls");
   const prompt="INDEPENDENT VISUAL DATE READ. Read only the printed DATE in each supplied field's image region. "+
