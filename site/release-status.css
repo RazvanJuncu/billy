@@ -1,0 +1,10 @@
+
+/* Compact build information, below account actions. */
+.billy-release-info{border-top:1px solid #353638;margin:6px 6px 0;padding:12px 6px 4px;color:#a6a6a9;font-size:11px;line-height:1.55}
+.billy-release-row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 4px}
+.billy-release-row strong{font-weight:550;color:#e3e3e5;white-space:nowrap;font-variant-numeric:tabular-nums}
+.billy-release-status{margin:8px 0 3px;color:#acacaf;font-size:11px}
+.billy-release-status[data-status="current"]{color:#8bc99d}
+.billy-release-status[data-status="update"]{color:#efc575}
+.profile-menu #billyCheckRelease,.profile-menu #billyApplyRelease{min-height:36px;font-size:11px}
+.profile-menu #billyApplyRelease[hidden]{display:none!important}
