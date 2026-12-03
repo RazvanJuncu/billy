@@ -203,6 +203,8 @@ const INSTRUCTIONS =
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
   "For invoice: list all line items and separately identify net, VAT and gross. " +
+  "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
+  "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
   "For fuel release: extract meter_start and meter_finish as numbers transcribed directly from the visible meter; never derive unreadable meter digits from arithmetic. " +
   "If digits are faint, ambiguous, or only guessed, use null and clearly describe the uncertainty. " +
   "For handwritten_entries preserve the EXACT form label and transcription, even when a field is misused: set interpreted_as to a fuel-release schema field name only when a distinct semantic mapping is justified, otherwise null. " +
@@ -412,7 +414,7 @@ function parseFuelQuantity(value){
 }
 // Billy Normalization Engine 1.0: typed, conservative, auditable values.
 // Source OCR and operator-corrected strings are NEVER silently overwritten.
-const NORMALIZATION_VERSION="1.0";
+const NORMALIZATION_VERSION="1.1";
 const ISO_CURRENCIES=new Set(("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW").split(" "));
 const NUMERIC_FIELDS=new Set(["grand_total","subtotal","vat_total","unit_price","net_amount","vat_amount","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
 const MONETARY_FIELDS=new Set(["grand_total","subtotal","vat_total","unit_price","net_amount","vat_amount"]);
@@ -598,6 +600,26 @@ function canonicalLineUnit(raw){
   if(/^(?:h|hr|hrs|hour|hours|ore)$/.test(text))return "h";
   return null;
 }
+// Resolve only a separator ambiguity in a plain, same-currency invoice row.
+ // Do not infer missing quantities, amounts, units, discounts or tax codes.
+function resolveLineUnitPrice(row,currency){
+  if(!currency||!ISO_CURRENCIES.has(currency))return null;
+  const price=String(row?.unit_price??"").normalize("NFKC").trim();
+  const quantity=String(row?.quantity??"").normalize("NFKC").trim();
+  const net=String(row?.net_amount??"").normalize("NFKC").trim();
+  const m=price.match(/^([+-]?)([1-9]\d{0,2})[.,](\d{3})$/);
+  if(!m||!/^\+?\d+(?:[.,]\d+)?$/.test(quantity)||
+    !/^[+-]?\d+(?:[.,]\d+)?$/.test(net))return null;
+  const q=canonicalNumber(quantity),n=canonicalNumber(net);
+  if(q.status!=="ok"||n.status!=="ok"||q.value<=0||n.value===0)return null;
+  const candidates=[Number(m[1]+m[2]+"."+m[3]),Number(m[1]+m[2]+m[3])];
+  // Require exact agreement apart from floating-point noise. Rounding,
+  // discounts and conflicting or missing evidence remain operator tasks.
+  const matches=candidates.filter(v=>Number.isFinite(v*q.value)&&
+    Math.abs(v*q.value-n.value)<=1e-7);
+  return matches.length===1?{value:matches[0],status:"ok",
+    resolution:"quantity_times_unit_price_equals_net_amount"}:null;
+}
 function normalizeDocument(document,type,profile="generic_invoice"){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
@@ -684,8 +706,10 @@ function normalizeDocument(document,type,profile="generic_invoice"){
         issue("lines["+i+"].vat_rate","rate_unit_missing","VAT rate must explicitly use % for a standardized percentage.");
         continue;
       }
-      const parsed=name==="quantity"||name==="unit_price"?
+      let parsed=name==="quantity"||name==="unit_price"?
         canonicalLineMeasure(text,name):canonicalNumber(text);
+      if(name==="unit_price"&&parsed.status==="ambiguous")
+        parsed=resolveLineUnitPrice(raw,currency)||parsed;
       const path="lines["+i+"]."+name;
       if(parsed.status==="ok"){
         item.values[name]=MONETARY_FIELDS.has(name)?
@@ -696,7 +720,8 @@ function normalizeDocument(document,type,profile="generic_invoice"){
         fields[path]={raw:String(raw[name]),value:parsed.value,
           status:String(raw[name]).trim()===String(parsed.value)?"unchanged":"normalized",
           ...(parsed.unit?{unit:name==="unit_price"?"per "+parsed.unit:parsed.unit}:{}),
-          ...(parsed.currency?{currency:parsed.currency}:{})};
+          ...(parsed.currency?{currency:parsed.currency}:{}),
+          ...(parsed.resolution?{resolution:parsed.resolution}:{})};
         if(name==="unit_price"&&parsed.currency&&currency&&parsed.currency!==currency)
           issue(path,"currency_mismatch","Line rate currency differs from document currency.");
       }else{
@@ -777,7 +802,7 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     if(doc.lines.length&&amounts.every(x=>x!==null)&&net!==null&&Math.abs(amounts.reduce((a,b)=>a+b,0)-net)>.05)
       warnings.push("Sum of line net amounts differs from subtotal.");
     doc.lines.forEach((row,i)=>{
-      const q=parseAmount(row.quantity),p=parseAmount(row.unit_price),n=parseAmount(row.net_amount);
+      const q=parseAmount(row.quantity),p=resolveLineUnitPrice(row,canonicalCurrency(doc.currency).value)?.value??parseAmount(row.unit_price),n=parseAmount(row.net_amount);
       if(q!==null&&p!==null&&n!==null&&Math.abs(q*p-n)>.05)warnings.push("Line "+(i+1)+": quantity × unit price differs from net amount (could include discounts).");
     });
     if(["generic_invoice","fuel_invoice","handling_invoice"].includes(profile) && !doc.invoice_number)
