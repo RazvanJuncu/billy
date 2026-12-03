@@ -63,7 +63,7 @@ test("Frontend captures timings on every response, including manual-classificati
   assert.match(app,/review_ms:/);
   assert.match(app,/total_ms:/);
   assert.match(html,/performance-diagnostics\.js\?v=1\.1\.0/);
-  assert.match(html,/app\.js\?v=0\.9\.6/);
+  assert.match(html,/app\.js\?v=0\.9\.7/);
   assert.ok(html.indexOf("performance-diagnostics.js")<html.indexOf("app.js"));
   assert.match(sw,/performance-diagnostics\.js/);
 });
@@ -161,8 +161,8 @@ test("Interactive priority is opt-in and logs the actual provider tier without a
   assert.equal(priority.snapshot().inference.responses[4].http_status,403);
 });
 test("Selector is opt-in, keeps workers on Standard, and preserves quality settings",()=>{
-  assert.match(html,/id="simpleInferenceTier"[^>]*><option value="standard" selected>Standard/);
-  assert.match(html,/id="engineInferenceTier"[^>]*><option value="standard" selected>Standard/);
+  assert.match(html,/id="simpleInferenceTier" type="checkbox" role="switch"/);
+  assert.match(html,/id="engineInferenceTier" type="checkbox" role="switch"/);
   assert.match(app,/inferenceTier: "standard"/);
   assert.match(app,/if\(state\.inferenceTier==="priority"\)form\.append\("inference_tier","priority"\)/);
   assert.match(server,/timing\.serviceTier=backgroundJobId\?"standard":tier==="priority"\?"priority":"standard"/);
@@ -171,4 +171,21 @@ test("Selector is opt-in, keeps workers on Standard, and preserves quality setti
   assert.match(server,/inference:timing\.snapshot\(\)\.inference/);
   assert.match(panel,/Requested: /);
   assert.match(panel,/UNCONFIRMED/);
+});
+
+
+test("Hydrogen is explicit, allowlisted, isolated from background jobs and audited",()=>{
+  assert.match(app,/extractionModel: "flash"/);
+  assert.match(app,/if\(state\.extractionModel==="hydrogen"\)form\.append\("extraction_model",state\.extractionModel\)/);
+  assert.match(app,/control\.checked\?"priority":"standard"/);
+  assert.match(html,/class="billy-tier-toggle"[^>]*>\s*<span>Standard<\/span><input id="simpleInferenceTier" type="checkbox" role="switch"/);
+  assert.match(html,/id="simpleExtractionModel"[^>]*>.*<option value="hydrogen">4 Hydrogen/);
+  assert.match(server,/if\(selectedModel!==null&&!\["flash","hydrogen"\]\.includes\(selectedModel\)\)/);
+  assert.match(server,/const extractionModel=backgroundJobId\?MODEL:selectedModel==="hydrogen"\?"gemini-4-hydrogen":MODEL/);
+  assert.match(server,/models\/"\+extractionModel\+":generateContent"/);
+  assert.match(server,/model_name:extractionModel,token_usage:usage/);
+  assert.match(server,/model:stage==="extraction"\?this\.extractionModel:MODEL/);
+  assert.match(server,/extraction_model:this\.extractionModel/);
+  const css=read("site/simple.css");
+  assert.match(css,/\.billy-tier-toggle input:checked\+\.billy-tier-track::after\{transform:translateX\(20px\)\}/);
 });

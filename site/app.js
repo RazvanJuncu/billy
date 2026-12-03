@@ -15,7 +15,8 @@ const state = {
   page: 0,
   tab: "document",
   lastProcessingTiming: null,
-  inferenceTier: "standard"
+  inferenceTier: "standard",
+  extractionModel: "flash"
 };
 
 function showNotification(message, error = false) {
@@ -65,7 +66,7 @@ function updateScanButton() {
   const type = $("documentType").value;
   const validType = ["auto","invoice","fuel_release"].includes(type);
   $("scanButton").disabled = !state.file || !validType || state.busy;
-  for(const id of ["simpleInferenceTier","engineInferenceTier"]){const control=$(id);if(control)control.disabled=state.busy;}
+  for(const id of ["simpleInferenceTier","engineInferenceTier","simpleExtractionModel","engineExtractionModel"]){const control=$(id);if(control)control.disabled=state.busy;}
   $("scanLabel").textContent = state.busy ? "Processing document…" :
     !state.file ? "Select a document first" :
     !validType ? "Document type unavailable" :
@@ -379,6 +380,7 @@ async function scanInvoice() {
   form.append("file", currentFile, currentFile.name);
   form.append("document_type", $("documentType").value);
   if(state.inferenceTier==="priority")form.append("inference_tier","priority");
+  if(state.extractionModel==="hydrogen")form.append("extraction_model",state.extractionModel);
   if ($("documentType").dataset.profileOverride) {
     form.append("profile_override", $("documentType").dataset.profileOverride);
     form.append("category_override", $("documentType").dataset.categoryOverride || "unknown");
@@ -538,10 +540,18 @@ $("documentType").addEventListener("change", () => {
 // The experiment is opt-in for the current tab; reload returns to Standard.
 for(const id of ["simpleInferenceTier","engineInferenceTier"]){
   const control=$(id);if(!control)continue;
-  control.value=state.inferenceTier;
+  control.checked=state.inferenceTier==="priority";
   control.addEventListener("change",()=>{
-    if(!state.busy)state.inferenceTier=control.value==="priority"?"priority":"standard";
-    for(const other of ["simpleInferenceTier","engineInferenceTier"]){const peer=$(other);if(peer)peer.value=state.inferenceTier;}
+    if(!state.busy)state.inferenceTier=control.checked?"priority":"standard";
+    for(const other of ["simpleInferenceTier","engineInferenceTier"]){const peer=$(other);if(peer)peer.checked=state.inferenceTier==="priority";}
+  });
+}
+for(const id of ["simpleExtractionModel","engineExtractionModel"]){
+  const control=$(id);if(!control)continue;
+  control.value=state.extractionModel;
+  control.addEventListener("change",()=>{
+    if(!state.busy)state.extractionModel=control.value==="hydrogen"?"hydrogen":"flash";
+    for(const other of ["simpleExtractionModel","engineExtractionModel"]){const peer=$(other);if(peer)peer.value=state.extractionModel;}
   });
 }
 $("connectButton").addEventListener("click", connectEngine);
