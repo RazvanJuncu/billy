@@ -633,6 +633,16 @@ window.BillyApp = {
   isBusy: () => state.busy,
   lastProcessingTiming: () => state.lastProcessingTiming,
   visionStatus: () => ({online: state.online, connecting: state.connecting, error: state.connectionError}),
+  checkVisionRelease: async () => {
+    if(!window.BillyAccounts?.active?.())throw Error("Sign in first.");
+    const address=apiAddress(state.api||$("endpoint").value||window.BILLY_AUTH_CONFIG?.apiUrl||"");
+    const headers=await window.BillyAccounts.sessionHeaders();
+    const response=await fetch(address+"/api/vision/health",{headers,cache:"no-store",signal:AbortSignal.timeout(10000)});
+    if(!response.ok)throw Error("Vision unavailable.");
+    const payload=await response.json();
+    if(payload.status!=="online"||!payload.configured)throw Error("Vision unavailable.");
+    return Number.isSafeInteger(payload.deployment_version)&&payload.deployment_version>0?payload.deployment_version:null;
+  },
   connectVision: () => {
     if (!window.BillyAccounts?.active?.()) {
       state.connectionError = "Sign in to a Billy organization before connecting the AI engine.";
