@@ -203,7 +203,14 @@
     const timestamp=new Intl.DateTimeFormat(lang==="ro"?"ro-RO":"en-GB",{
       dateStyle:"medium",timeStyle:"short"}).format(when);
     const body=[
-      {text:"BILLYDPI   /   PIGGYBANK",style:"eyebrow",margin:[0,0,0,7]},
+      {columns:[
+        {svg:"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 292 274\"><ellipse cx=\"100\" cy=\"68\" rx=\"90\" ry=\"58\" fill=\"#111a1e\"/><ellipse cx=\"146\" cy=\"206\" rx=\"135\" ry=\"58\" fill=\"#111a1e\"/></svg>",width:30,margin:[0,0,0,0]},
+        {stack:[
+          {text:"BillyDPI",fontSize:19,bold:true,color:"#111a1e",margin:[0,0,0,1]},
+          {text:"PIGGYBANK",style:"eyebrow"}
+        ],width:"*",margin:[10,0,0,0]}
+      ],columnGap:0,margin:[0,0,0,15]},
+      {canvas:[{type:"line",x1:0,y1:0,x2:511,y2:0,lineWidth:.6,lineColor:"#dfe4e7"}],margin:[0,0,0,14]},
       {text:heading,style:"big",margin:[0,0,0,5]},
       {text:t("Generat la ","Generated ")+timestamp,style:"caption",margin:[0,0,0,16]},
       {text:s(question),style:"question",margin:[0,0,0,13]}
