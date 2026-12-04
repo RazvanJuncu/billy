@@ -905,3 +905,68 @@ test("Streaming validation error carries its actual status without extracting or
   assert.equal(stored.size,0);
   assert.equal(googlePrompts.length,0);
 });
+
+
+test("Slow multipart upload must finish before the progress response opens",async()=>{
+  const {handler,call,stored,googlePrompts}=mockBackend();
+  const form=new FormData();
+  form.append("file",new File([new Uint8Array([255,216,5,6])],"slow.jpg",{type:"image/jpeg"}));
+  form.append("document_type","invoice");
+  const encoded=call("/api/vision/extract","POST",{body:form});
+  const body=new Uint8Array(await encoded.arrayBuffer());
+  let upload;
+  const stream=new ReadableStream({start(controller){
+    upload=controller;controller.enqueue(body.slice(0,Math.floor(body.length/2)));
+  }});
+  const req=call("/api/vision/extract","POST",{body:stream,duplex:"half",
+    headers:{...authHeaders,"Content-Type":encoded.headers.get("content-type"),Accept:"text/event-stream"}});
+  let readCount=0,notifyRead;
+  const reading=new Promise(resolve=>{notifyRead=resolve;});
+  const originalRead=req.formData.bind(req);
+  req.formData=()=>{readCount++;notifyRead();return originalRead();};
+  let responded=false;
+  const pending=handler(req).then(response=>{responded=true;return response;});
+  await reading;
+  try{
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(responded,false,"Do not open response while multipart bytes are outstanding");
+    assert.equal(googlePrompts.length,0);
+    assert.equal(stored.size,0);
+  }finally{
+    upload.enqueue(body.slice(Math.floor(body.length/2)));upload.close();
+  }
+  const response=await pending;
+  assert.match(response.headers.get("content-type"),/text\/event-stream/);
+  const events=(await response.text()).trim().split("\n\n").map(frame=>JSON.parse(frame.slice(6)));
+  assert.deepEqual(events.filter(e=>e.type==="stage").map(e=>e.stage),["preparing","extracting","checking","saving"]);
+  assert.equal(events.at(-1).status,200);
+  assert.equal(events.at(-1).body.invoice.invoice_number,"INV-42");
+  assert.ok(Number.isFinite(events.at(-1).body.processing_timing.stages_ms.file_read_ms));
+  assert.equal(readCount,1);
+  assert.equal(googlePrompts.length,1);
+  assert.equal(stored.size,1);
+});
+
+test("Truncated multipart upload returns plain JSON error before opening SSE or invoking the AI",async()=>{
+  const {handler,call,stored,googlePrompts}=mockBackend();
+  const req=call("/api/vision/extract","POST",{body:"--billy\r\nContent-Disposition: form-data; name=\"file\"; filename=\"scan.jpg\"\r\n\r\npartial",headers:{...authHeaders,"Content-Type":"multipart/form-data; boundary=billy",Accept:"text/event-stream"}});
+  const response=await handler(req);
+  assert.equal(response.status,400);
+  assert.match(response.headers.get("content-type"),/application\/json/);
+  const result=await response.json();
+  assert.match(result.detail,/upload was incomplete or invalid/i);
+  assert.equal(result.processing_timing.calls.extraction_calls,undefined);
+  assert.equal(googlePrompts.length,0);
+  assert.equal(stored.size,0);
+});
+
+test("Oversized declared multipart upload is refused before body parsing or streaming",async()=>{
+  const {handler,call,stored,googlePrompts}=mockBackend();
+  const req=call("/api/vision/extract","POST",{body:"",headers:{...authHeaders,"Content-Type":"multipart/form-data; boundary=billy","Content-Length":String(12*1024*1024),Accept:"text/event-stream"}});
+  req.formData=()=>{throw Error("Oversized upload must not be parsed");};
+  const response=await handler(req);
+  assert.equal(response.status,413);
+  assert.match(response.headers.get("content-type"),/application\/json/);
+  assert.equal(googlePrompts.length,0);
+  assert.equal(stored.size,0);
+});
