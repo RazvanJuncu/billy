@@ -168,7 +168,13 @@ test("Fuel quantities convert with explicit units, but mass requires density",()
   const noDensity=c.convert({...fuel,fuel_density:"0,800"},"fuel_release","fuel_release");
   assert.equal(noDensity.fuel.litres,1500);
   assert.equal(noDensity.fuel.kilograms,null);
-  assert.ok(noDensity.issues.some(i=>i.field_path==="fuel_density"));
+  assert.ok(noDensity.issues.some(i=>i.field_path==="fuel_density"&&i.requires_review===false));
+  assert.equal(noDensity.status,"ready");
+  assert.equal(noDensity.fuel.density_reading,.8);
+  assert.equal(noDensity.fuel.density_kg_per_litre,null);
+  assert.equal(noDensity.values.fuel_density,undefined);
+  assert.equal(c.convert({...fuel,fuel_density:"unreadable"},"fuel_release","fuel_release").status,"needs_review");
+  assert.equal(c.convert({...fuel,fuel_density:"0,800"},"invoice","fuel_invoice").status,"needs_review");
   const gallons=c.convert({fuel_quantity:"100",fuel_unit:"US gal"},"invoice","fuel_invoice");
   assert.equal(gallons.fuel.litres,378.541178);
   assert.equal(gallons.fuel.kilograms,null);
@@ -328,5 +334,13 @@ test("Fleet identity needs both a unique one-letter match and independently read
   assert.equal(ctx.fleet(noCrop,[],true).status,"needs_review");
   const conflict=doc("YR-DDH","E55P");conflict.flight_number="YR-WNT";
   assert.equal(ctx.fleet(conflict,region("YR-DDH"),true).status,"needs_review");
+  const structured={aircraft_registration:"YR-DDH",aircraft_type:"E55P",handwritten_entries:[]};
+  const typeRegion={field_path:"aircraft_type",transcription:"E55P",visual_clarity:"clear",alternate_readings:[]};
+  assert.equal(ctx.fleet(structured,[...region("YR-DDH"),typeRegion],true).status,"corrected");
+  assert.equal(structured.aircraft_registration,"YR-DDN");
+  const contradictory={...doc("YR-DDN","C56X"),aircraft_type:"E55P"};
+  assert.equal(ctx.fleet(contradictory,[typeRegion],true).status,"needs_review");
+  const missingEvidence={...structured,aircraft_registration:"YR-DDH"};
+  assert.equal(ctx.fleet(missingEvidence,region("YR-DDH"),true).status,"needs_review");
   assert.equal(Object.keys(ctx.types).length,7);
 });
