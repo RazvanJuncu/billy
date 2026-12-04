@@ -122,10 +122,19 @@
   };
   // Confidence Engine v1: risk flags, NOT a statistically calibrated
   // probability. Green means no active flag, not guaranteed correctness.
+  function warningTargetsField(line,path){
+    const targeted=line.match(/^Needs verification:\s*([a-z_]+(?:\[\d+\]\.[a-z_]+)?)\s+(?:has |—)/i);
+    if(targeted)return targeted[1].toLowerCase()===path.toLowerCase();
+    const cross=line.match(/^Cross-check discrepancy:\s*(.*?)\s+—/i);
+    if(cross)return cross[1].split(",").some(p=>p.trim()===path);
+    const token=value=>value.replace(/[.*+?^\x24{}()|[\]\\]/g,"\\  function classification(path,doc,type,regions,warnings,profile="generic_invoice",originalSourceText=null) {");
+    const contains=value=>new RegExp("(^|[^a-z0-9_\\[\\]])"+token(value)+"(?=$|[^a-z0-9_\\[\\]])","i").test(line);
+    return contains(path)||contains(path.replaceAll("_"," "));
+  }
   function classification(path,doc,type,regions,warnings,profile="generic_invoice",originalSourceText=null) {
     const value=valueAt(doc,path);
     const important=highRisk.has(path)||(profile==="fuel_invoice"&&path==="fuel_quantity")||
-      (type==="fuel_release"&&["fuel_density","reported_quantity","reported_quantity_unit","fuel_quantity_words","density_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(path));
+      (type==="fuel_release"&&["fuel_density","reported_quantity","reported_quantity_unit","fuel_quantity_words"].includes(path));
     if(!substantive(value))return {
       level:important?"red":"yellow",
       reason:"No value extracted. Verify the source, or choose Not on document if this field is absent.",
@@ -201,7 +210,7 @@
       // three fuel meter/quantity readings yellow; independent visual
       // ambiguity, alternatives or missing evidence still keep them flagged.
       if(/^Meter arithmetic matches \(/i.test(line))continue;
-      const related=line.includes(path)||line.toLowerCase().includes(path.replaceAll("_"," "))||
+      const related=warningTargetsField(line,path)||
         (["meter_start","meter_finish","delivered_quantity"].includes(path)&&
           /^(?:Meter mismatch|Meter finish is less than start|Only one meter reading|Meter difference is )/i.test(line))||
         (path==="quantity_unit"&&/Fuel quantity unit missing or unreadable/i.test(line))||
@@ -240,7 +249,7 @@
     const normalizedData=result.normalized_data||null;
     const fleetAssessment=result.fleet_assessment||null;
     const fuelUnitCorrection=(result.semantic_corrections||[]).find(c=>c.reason==="fuel_unit_corroboration");
-    const normalizationIssues=Array.isArray(normalizedData?.issues)?normalizedData.issues:[];
+    const normalizationIssues=Array.isArray(normalizedData?.issues)?normalizedData.issues.filter(issue=>issue.requires_review!==false):[];
     const paths=fieldsFor(doc,type,profile);
     if(fleetAssessment?.status==="needs_review"&&!paths.includes("aircraft_registration"))paths.push("aircraft_registration");
     // Currency is critical for financial inventory even when a receipt did not
@@ -277,7 +286,10 @@
         entry.reason="Automatically resolved against the fleet: "+fleetAssessment.original+" → "+fleetAssessment.value+
           ". Unique one-character match corroborated by aircraft type "+fleetAssessment.observed_type+".";
       }
-      if(entry.level==="green"&&regions.some(r=>r.field_path===path&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length))entry.signal="visual_match";
+      if(entry.level==="green"&&entry.signal==="no_flag"&&regions.some(r=>r.field_path===path&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length))entry.signal="visual_match";
+      if(type==="fuel_release"&&path==="fuel_density"&&entry.level==="green"&&normalizedData?.fields?.fuel_density?.requires_review===false){
+        entry.signal="raw_density_reading";entry.reason="Density number transcribed. No explicit unit on the source; standardized mass conversion remains unavailable.";
+      }
       if(type==="fuel_release"&&path==="fuel_quantity_words"&&entry.level==="green"&&normalizedData?.fuel?.written_quantity_status==="consistent")entry.signal="written_quantity_match";
       originalDecisions.set(path,{...entry});
       if(path==="reported_quantity_unit"&&fuelUnitCorrection&&!normalizationIssue&&!check&&!warnings.some(w=>String(w).includes(path)))
