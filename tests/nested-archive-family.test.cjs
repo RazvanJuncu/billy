@@ -154,3 +154,11 @@ test("Nested archive reserves a shared external delete column without changing r
   assert.match(simple,/row\.append\(button,deleteButton\)/);
   assert.match(simple,/record_id:record\.id/);
 });
+
+
+test("Duplicate speech sits above Piggy with a discreet tail",()=>{
+  assert.match(css,/#simpleUploaded \.billy-duplicate-speech\{[^}]*transform:translateY\(-13px\)/);
+  assert.match(css,/#simpleUploaded \.billy-duplicate-speech::after\{[^}]*left:11px;bottom:-4px;[^}]*width:9px;height:6px/);
+  assert.match(css,/#simpleUploaded \.billy-duplicate-speech::after\{[^}]*clip-path:polygon\(0 0,100% 0,30% 100%\)/);
+  assert.match(css,/@media\(max-width:1250px\)\{[\s\S]*?#simpleUploaded \.billy-duplicate-speech\{[^}]*transform:translateY\(-6px\)/);
+});
