@@ -535,6 +535,14 @@ test("Airport catalog unifies IATA, ICAO, names, preserves conflicts and browser
   vm.runInNewContext(source+read("site/documents-index.js"),ctx);
   const a=ctx.BillyAirportIntelligence,idx=ctx.window.BillyDocumentsIndex;
   assert.ok(a.count>10000);
+  const rows=JSON.parse(source.split("\n").find(line=>line.startsWith("const rows=")).slice(11,-1));
+  assert.equal(rows.length,a.count);
+  for(const row of rows)assert.doesNotMatch(row[3],/[\u2013\u2014]/);
+  assert.equal(a.sanitizeName("Airport\u2013North\u2014South"),"Airport-North-South");
+  assert.equal(a.resolve("Soummam\u2013Abane Ramdane Airport").airport.name,"Soummam-Abane Ramdane Airport");
+  assert.equal(a.resolve("Soummam\u2014Abane Ramdane Airport").airport.name,"Soummam-Abane Ramdane Airport");
+  assert.equal(idx.info({reviewed_data:{airport:"Unknown\u2013Airport"}}).airport,"UNKNOWN-AIRPORT");
+  assert.equal(idx.info({airport_resolution:{status:"resolved",airport:{key:"TEST",name:"Airport\u2014North"}}}).airportIdentity.name,"Airport-North");
   for(const input of ["BBU","lrbs","Băneasa Airport","Aurel Vlaicu","Bucharest Băneasa Aurel Vlaicu International Airport"]){
     assert.equal(a.resolve(input).airport.icao,"LRBS");
     assert.equal(a.resolve(input).airport.iata,"BBU");
