@@ -141,3 +141,16 @@ test("Piggy marker only decorates duplicate root families and links to their ori
   assert.match(preview,/assistant-source\?record_id=/);
   assert.match(read("site/sw.js"),/billydpi-orbit-v\d+-[a-z0-9-]+/);
 });
+
+
+test("Nested archive reserves a shared external delete column without changing record actions",()=>{
+  assert.match(css,/#simpleUploaded\{\s*--billy-archive-delete-width:45px;\s*--billy-archive-delete-gap:5px;/);
+  assert.match(css,/#simpleUploaded \.simple-document-delete\{[^}]*width:var\(--billy-archive-delete-width\)/);
+  assert.match(css,/\.billy-doc-family:has\(\.simple-document-delete\)::before\{[^}]*inset:0 calc\(var\(--billy-archive-delete-width\) \+ var\(--billy-archive-delete-gap\)\) 0 0;[^}]*background:#191b1d/);
+  assert.match(css,/\.billy-doc-family:has\(\.simple-document-delete\) \.simple-document-row\{[^}]*align-items:stretch;gap:var\(--billy-archive-delete-gap\)/);
+  assert.doesNotMatch(css,/\.billy-doc-family \.simple-document-delete\{[^}]*(?:background:transparent|width:34px)/);
+  assert.match(css,/\.billy-doc-family-child>\.simple-document-item,[\s\S]*?margin-right:calc\(var\(--billy-archive-delete-width\) \+ var\(--billy-archive-delete-gap\)\)/);
+  assert.match(simple,/if\(ownsRecord\)\{/);
+  assert.match(simple,/row\.append\(button,deleteButton\)/);
+  assert.match(simple,/record_id:record\.id/);
+});
