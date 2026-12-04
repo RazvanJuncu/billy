@@ -684,7 +684,7 @@
       if(dateProof){normalizedHint.hidden=false;normalizedHint.textContent="Original OCR: "+dateProof.original+" · Date order resolved using scan day "+dateProof.reference_day+"."; }
       if(canonical?.airport_identity&&String(originalValue??"").trim()===canonical.raw){
         const a=canonical.airport_identity;
-        normalizedHint.hidden=false;normalizedHint.textContent=[a.icao,a.iata,a.name].filter(Boolean).join(" · ")+" — catalog identity, not proof of OCR.";
+        normalizedHint.hidden=false;normalizedHint.textContent=[a.icao,a.iata,String(a.name??"").replace(/[\u2013\u2014]/g,"-")].filter(Boolean).join(" · ")+" - catalog identity, not proof of OCR.";
       }
       const region=regions.find(item=>item.field_path===path&&
         window.BillyQuickVerifyCrop?.validRegion(item));

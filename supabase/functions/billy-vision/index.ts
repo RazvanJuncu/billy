@@ -1088,7 +1088,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
     else if(["departure_airport","destination"].includes(name)){
       const match=globalThis.BillyAirportIntelligence?.resolve(raw);
-      add(name,raw,v=>({value:match?.status==="resolved"?match.airport.key:String(v).trim(),status:"ok"}));
+      add(name,raw,v=>({value:match?.status==="resolved"?match.airport.key:String(v).trim().replace(/[\u2013\u2014]/g,"-"),status:"ok"}));
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
     else if(["aircraft_type","batch_number"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
