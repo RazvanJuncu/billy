@@ -1022,3 +1022,43 @@ test("Fuel Release 2.0 automatically resolves corroborated unit and revalidates 
   assert.equal(saved.review_metadata.normalization.approved.fuel.reported_mass_kg,1226);
   assert.equal(googlePrompts.length,1);
 });
+
+
+test("Fuel Release 2.0 preserves unitless density without blocking approval and suppresses duplicate flight noise",async()=>{
+  const fuelDoc={release_number:"TEST-FUEL-REVIEW",supplier_name:"EUROSPEED",operator_name:"MY JET",
+    airport:"BBU",aircraft_registration:"YR-DDN",flight_number:"YRDDN",delivery_date:"25 11 26",
+    fuel_type:"Jet A1",delivered_quantity:"1508",quantity_unit:"Litres",meter_start:"87803870",meter_finish:"87805378",
+    fuel_density:"0,813",delivered_volume_temperature:"5° C",reported_quantity:"1226",reported_quantity_unit:"kg",
+    reported_quantity_temperature:"15° C",aircraft_type:"E55P",fuel_quantity_words:"o mie cinci sute opt",
+    handwritten_entries:[],notes:[]};
+  const paths=["aircraft_registration","aircraft_type","delivery_date","delivered_quantity","fuel_density","reported_quantity","reported_quantity_unit","fuel_quantity_words"];
+  const regions=paths.map((field_path,i)=>({field_path,page:1,box_2d:[i*30,10,i*30+20,50],
+    transcription:fuelDoc[field_path],visual_clarity:"clear",script_type:"handwritten",alternate_readings:[]}));
+  regions.push({field_path:"flight_number",page:1,box_2d:[300,10,320,50],transcription:"YRDDN",
+    visual_clarity:"slight_uncertainty",script_type:"handwritten",alternate_readings:["YR-DDN"]});
+  const {handler,call,stored,googlePrompts}=mockBackend({fuelDoc,regions});
+  const form=new FormData();form.append("file",new File([new Uint8Array([255,216,52])],"fuel.jpg",{type:"image/jpeg"}));
+  form.append("document_type","fuel_release");
+  const response=await handler(call("/api/vision/extract","POST",{body:form}));
+  assert.equal(response.status,200);
+  const parsed=await response.json();
+  assert.equal(parsed.fuel_release.flight_number,null);
+  assert.equal(parsed.fleet_assessment.observed_type,"E55P");
+  assert.equal(parsed.validation_warnings.some(w=>w.includes("flight_number")),false);
+  assert.equal(parsed.normalized_data.status,"ready");
+  assert.equal(parsed.normalized_data.fuel.density_reading,.813);
+  assert.equal(parsed.normalized_data.fuel.density_kg_per_litre,null);
+  assert.equal(parsed.normalized_data.fuel.kilograms,null);
+  assert.equal(parsed.normalized_data.issues.find(i=>i.field_path==="fuel_density").requires_review,false);
+  const approved=await handler(call("/api/vision/approve","POST",{
+    headers:{...authHeaders,"Content-Type":"application/json"},
+    body:JSON.stringify({extraction_id:parsed.extraction_id,document_type:"fuel_release",document:parsed.fuel_release,confirmed:true,manual_confirmations:[]})
+  }));
+  assert.equal(approved.status,200);
+  const saved=stored.get(parsed.extraction_id);
+  assert.equal(saved.reviewed_data.fuel_density,"0,813");
+  assert.equal(saved.review_metadata.normalization.approved.fuel.calculated_mass_kg,null);
+  assert.equal(saved.review_metadata.approved_fleet_assessment.observed_type,"E55P");
+  assert.equal(saved.validation_warnings.some(w=>w.includes("flight_number")),false);
+  assert.equal(googlePrompts.length,1);
+});
