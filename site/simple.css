@@ -1379,13 +1379,14 @@ body[data-billy-screen="uploaded"] #simpleUploaded .billy-hub-symbol{
   font-size:11px;font-weight:650;letter-spacing:0;
   line-height:1.15;border-radius:15px 15px 15px 9px;
   box-shadow:none;
+  transform:translateY(-13px);
 }
 /* Small lower-left chat tail, not the pointed diamond between pig and bubble. */
 #simpleUploaded .billy-duplicate-speech::after{
-  content:"";position:absolute;left:4px;bottom:-4px;
-  width:10px;height:9px;
+  content:"";position:absolute;left:11px;bottom:-4px;
+  width:9px;height:6px;
   background:var(--billy-duplicate-tone);
-  clip-path:polygon(0 100%,25% 0,100% 0);
+  clip-path:polygon(0 0,100% 0,30% 100%);
   border-radius:0 0 0 2px;
 }
 @media(max-width:1250px){
@@ -1395,6 +1396,7 @@ body[data-billy-screen="uploaded"] #simpleUploaded .billy-hub-symbol{
   #simpleUploaded .billy-duplicate-piggy{width:24px;height:24px}
   #simpleUploaded .billy-duplicate-speech{
     min-height:27px;padding:5px 10px;font-size:10px;border-radius:14px 14px 14px 8px;
+    transform:translateY(-6px);
   }
 }
 @media(max-width:560px){
