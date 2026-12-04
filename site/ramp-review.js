@@ -69,7 +69,11 @@
     flight_number:"Flight",delivery_date:"Date",fuel_type:"Fuel type",
     requested_quantity:"Requested quantity",delivered_quantity:"Delivered quantity",
     quantity_unit:"Unit",truck_identifier:"Truck",fueler_name:"Fueler",
-    receiver_name:"Receiver",meter_start:"Meter start",meter_finish:"Meter finish"
+    receiver_name:"Receiver",meter_start:"Meter start",meter_finish:"Meter finish",
+    fuel_density:"Fuel density (unit)",density_temperature:"Density reference temperature",fuel_temperature:"Fuel temperature",
+    delivered_volume_temperature:"Delivered volume reference temperature",reported_quantity:"Reference quantity",reported_quantity_unit:"Reference quantity unit",
+    reported_quantity_temperature:"Reference quantity temperature",aircraft_type:"Aircraft type",batch_number:"Batch number",
+    departure_airport:"Departure airport",destination:"Destination",fuel_quantity_words:"Fuel quantity in words"
   };
   const required={
     invoice:["invoice_number","supplier_name","grand_total"],
@@ -120,7 +124,8 @@
   // probability. Green means no active flag, not guaranteed correctness.
   function classification(path,doc,type,regions,warnings,profile="generic_invoice",originalSourceText=null) {
     const value=valueAt(doc,path);
-    const important=highRisk.has(path)||(profile==="fuel_invoice"&&path==="fuel_quantity");
+    const important=highRisk.has(path)||(profile==="fuel_invoice"&&path==="fuel_quantity")||
+      (type==="fuel_release"&&["fuel_density","reported_quantity","reported_quantity_unit","fuel_quantity_words","density_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(path));
     if(!substantive(value))return {
       level:important?"red":"yellow",
       reason:"No value extracted. Verify the source, or choose Not on document if this field is absent.",
@@ -218,7 +223,7 @@
   }
   function invalidateMathematicalPromotions(state,originalDecisions){
     for(const [path,entry] of state){
-      if(entry.signal==="mathematical_corroboration"&&entry.level==="green")
+      if(["mathematical_corroboration","unit_corroboration"].includes(entry.signal)&&entry.level==="green")
         state.set(path,{...originalDecisions.get(path)});
     }
   }
@@ -234,11 +239,13 @@
     const externalChecks=Array.isArray(result.external_checks?.checks)?result.external_checks.checks:[];
     const normalizedData=result.normalized_data||null;
     const fleetAssessment=result.fleet_assessment||null;
+    const fuelUnitCorrection=(result.semantic_corrections||[]).find(c=>c.reason==="fuel_unit_corroboration");
     const normalizationIssues=Array.isArray(normalizedData?.issues)?normalizedData.issues:[];
     const paths=fieldsFor(doc,type,profile);
     if(fleetAssessment?.status==="needs_review"&&!paths.includes("aircraft_registration"))paths.push("aircraft_registration");
     // Currency is critical for financial inventory even when a receipt did not
     // print it. Surface missing currency for correction rather than burying it.
+    if(type==="fuel_release")for(const issue of normalizationIssues){if(Object.hasOwn(fuelFields,issue.field_path)&&!paths.includes(issue.field_path))paths.push(issue.field_path);}
     if(normalizationIssues.some(issue=>issue.field_path==="currency")&&!paths.includes("currency"))
       paths.push("currency");
     const translation=result.translation||null;
@@ -270,7 +277,11 @@
         entry.reason="Automatically resolved against the fleet: "+fleetAssessment.original+" → "+fleetAssessment.value+
           ". Unique one-character match corroborated by aircraft type "+fleetAssessment.observed_type+".";
       }
+      if(entry.level==="green"&&regions.some(r=>r.field_path===path&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length))entry.signal="visual_match";
+      if(type==="fuel_release"&&path==="fuel_quantity_words"&&entry.level==="green"&&normalizedData?.fuel?.written_quantity_status==="consistent")entry.signal="written_quantity_match";
       originalDecisions.set(path,{...entry});
+      if(path==="reported_quantity_unit"&&fuelUnitCorrection&&!normalizationIssue&&!check&&!warnings.some(w=>String(w).includes(path)))
+        return [path,{level:"green",signal:"unit_corroboration",reason:"Automatically resolved by compatible fuel measurement evidence."}];
       return [path,applyMathematicalPromotion(entry,promotedPaths.has(path),normalizationIssue,check)];
     }));
     // Snapshot the initial AI decisions; operator verification is the final review step.
