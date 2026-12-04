@@ -95,6 +95,11 @@
   }
   const monthLabel=key=>key==="__undated__"?"Unknown date":
     new Intl.DateTimeFormat("en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(key+"-01T00:00:00Z"));
+  const airportCatalog=()=>globalThis.BillyAirportIntelligence;
+  const routeCode=raw=>{
+    const a=airportCatalog()?.resolve(raw);
+    return a?.status==="resolved"?(a.airport.icao||a.airport.iata||a.airport.key):String(raw||"").toUpperCase();
+  };
   const flightContext=(record,d,m,norm,aircraft)=>{
     const ctx=m.flight_context||record.flight_context||{};
     const linked=m.flight_link||{};
@@ -103,10 +108,10 @@
     const number=text(ctx.flight_number)||value(norm,"flight_number")||value(d,"flight_number");
     const date=isoFlightDate(text(ctx.flight_date)||text(ctx.departure_date)||
       value(norm,"flight_date","departure_date")||value(d,"flight_date","departure_date"));
-    const from=(text(ctx.departure_icao)||value(norm,"departure_icao","origin_icao")||
-      value(d,"departure_icao","origin_icao")).toUpperCase();
-    const to=(text(ctx.arrival_icao)||value(norm,"arrival_icao","destination_icao")||
-      value(d,"arrival_icao","destination_icao")).toUpperCase();
+    const from=routeCode(text(ctx.departure_icao)||value(norm,"departure_icao","origin_icao")||
+      value(d,"departure_icao","origin_icao"));
+    const to=routeCode(text(ctx.arrival_icao)||value(norm,"arrival_icao","destination_icao")||
+      value(d,"arrival_icao","destination_icao"));
     // A flight number is recurring; a document date is not a flight date.
     // Until an explicit linked ID is present, require a real flight date
     // and registration to avoid grouping separate legs into one flight.
@@ -124,6 +129,11 @@
     const category=(text(overrides.service)||text(classification.expense_category)).toLowerCase();
     const profile=text(classification.profile);
     const airport=text(overrides.airport)||value(norm,"airport_icao")||value(d,"airport_icao","airport");
+    const result=record.airport_resolution;
+    const local=airportCatalog()?.record(record);
+    const identity=result?.status==="resolved"?(result.airport||airportCatalog()?.resolve(result.key||result.icao)?.airport):result?null:local?.airport;
+    const airportStatus=result?.status||local?.status||"";
+    const airportKey=identity?.key||(airportStatus==="conflict"||airportStatus==="ambiguous"||airportStatus==="needs_review"?"Airport needs review":airport.toUpperCase()||"Unassigned");
     const readVendor=value(d,"supplier_name","property_name","operator_name");
     const vendor=text(overrides.vendor)||
       (record.organization_missing_fields?.includes("vendor")?"":readVendor);
@@ -135,8 +145,9 @@
     const flight=flightContext(record,d,m,norm,aircraft||"Unassigned");
     const search=[value(d,"invoice_number","release_number","flight_number"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
-      flight.number,flight.date,flight.from,flight.to,readVendor].join(" ");
-    return {aircraft:aircraft||"Unassigned",service,airport:airport.toUpperCase()||"Unassigned",
+      flight.number,flight.date,flight.from,flight.to,readVendor,airport,value(d,"airport"),value(d,"airport_icao"),
+      identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
+    return {aircraft:aircraft||"Unassigned",service,airport:airportKey,airportIdentity:identity||null,
       vendor:vendor||"Unassigned",title,date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
       amount:amount?(amount+" "+currency).trim():"",status:record.state==="approved"?"Approved":"Incomplete",search,flight};
   };
@@ -308,7 +319,8 @@
       window.BillyDocumentsHub?.render(state,navigate);
       return;
     }
-    const needle=state.query.trim().toLocaleLowerCase();
+    const foldSearch=v=>String(v??"").normalize("NFKD").replace(/\p{M}/gu,"").toLocaleLowerCase();
+    const needle=foldSearch(state.query.trim());
     const searchInput=state.host.querySelector(".billy-doc-search");
     if(searchInput)searchInput.placeholder=state.navigation?"Search loaded documents…":"Search documents…";
     const filtered=families.filter(family=>{
@@ -316,7 +328,7 @@
       if(!needle)return true;
       return nodes.some(node=>{
         const d=node.__billyDocument;if(!d)return false;
-        return [d.title,d.aircraft,d.service,d.airport,d.vendor,d.amount,d.status,d.search,d.archiveDate,monthLabel(monthKey(d.archiveDate))].join(" ").toLocaleLowerCase().includes(needle);
+        return foldSearch([d.title,d.aircraft,d.service,d.airport,d.vendor,d.amount,d.status,d.search,d.archiveDate,monthLabel(monthKey(d.archiveDate))].join(" ")).includes(needle);
       });
     }).sort((a,b)=>state.descending?
       b.root.__billyDocument.date-a.root.__billyDocument.date:
@@ -365,6 +377,12 @@
               flight.aircraft!=="Unassigned"?flight.aircraft:""].filter(Boolean);
             if(details.length)copy.append(el("small","",details.join(" · ")));
           }
+          header.append(copy,count,chevron);
+        }else if(groupKey==="airport"){
+          const airport=groups.get(key).map(f=>f.root.__billyDocument.airportIdentity).find(Boolean)||airportCatalog()?.resolve(key)?.airport;
+          const copy=el("span","billy-doc-flight-copy");
+          copy.append(el("strong","",airport?(airport.icao||airport.iata||airport.name)+(airport.icao&&airport.iata?" · "+airport.iata:""):key));
+          if(airport)copy.append(el("small","",airport.name+" · "+airport.country));
           header.append(copy,count,chevron);
         }else{
           const name=el("span","",key);
