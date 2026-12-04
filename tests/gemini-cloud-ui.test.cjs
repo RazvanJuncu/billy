@@ -1062,3 +1062,47 @@ test("Fuel Release 2.0 preserves unitless density without blocking approval and 
   assert.equal(saved.validation_warnings.some(w=>w.includes("flight_number")),false);
   assert.equal(googlePrompts.length,1);
 });
+
+
+test("Confidence arbitration accepts an existing slightly uncertain kg reading without inventing a density unit or physical conversion",async()=>{
+  const fuelDoc={release_number:"TEST-ARBITRATION",supplier_name:"EUROSPEED",operator_name:"MY JET",
+    airport:"BBU",aircraft_registration:"YR-DDN",flight_number:null,delivery_date:"25 11 26",
+    fuel_type:"Jet A1",delivered_quantity:"1508",quantity_unit:"Litres",meter_start:"87803870",meter_finish:"87805378",
+    fuel_density:"0,813",delivered_volume_temperature:"5° C",reported_quantity:"1226",reported_quantity_unit:"kg",
+    reported_quantity_temperature:"15° C",aircraft_type:"E55P",fuel_quantity_words:"o mie cinci sute opt",
+    handwritten_entries:[],notes:[]};
+  const paths=["aircraft_registration","aircraft_type","delivery_date","delivered_quantity","fuel_density","reported_quantity","reported_quantity_unit","fuel_quantity_words","meter_start","meter_finish"];
+  const regions=paths.map((field_path,i)=>({field_path,page:1,box_2d:[i*30,10,i*30+20,50],
+    transcription:field_path==="reported_quantity"?"1226.":fuelDoc[field_path],visual_clarity:field_path==="reported_quantity_unit"?"slight_uncertainty":"clear",
+    script_type:"handwritten",alternate_readings:[]}));
+  const {handler,call,stored,googlePrompts}=mockBackend({fuelDoc,regions});
+  const form=new FormData();form.append("file",new File([new Uint8Array([255,216,53])],"fuel.jpg",{type:"image/jpeg"}));
+  form.append("document_type","fuel_release");
+  const response=await handler(call("/api/vision/extract","POST",{body:form}));
+  assert.equal(response.status,200);
+  const parsed=await response.json();
+  const decision=parsed.confidence_arbitration.decisions[0];
+  assert.equal(decision.field_path,"reported_quantity_unit");
+  assert.equal(decision.signal,"unit_reading_corroboration");
+  assert.equal(decision.physical_conversion_certified,false);
+  assert.equal(decision.density_unit_explicit,false);
+  assert.equal(parsed.fuel_release.reported_quantity_unit,"kg");
+  assert.equal(parsed.fuel_release.fuel_density,"0,813");
+  assert.equal(parsed.normalized_data.fuel.kilograms,null);
+  assert.equal(parsed.normalized_data.fuel.density_kg_per_litre,null);
+  assert.equal(parsed.validation_warnings.some(w=>w.includes("reported_quantity_unit")),false);
+  assert.equal(parsed.regions.find(r=>r.field_path==="reported_quantity_unit").visual_clarity,"slight_uncertainty");
+  const approve=document=>handler(call("/api/vision/approve","POST",{
+    headers:{...authHeaders,"Content-Type":"application/json"},
+    body:JSON.stringify({extraction_id:parsed.extraction_id,document_type:"fuel_release",document,confirmed:true,manual_confirmations:[]})
+  }));
+  const stale=await approve({...parsed.fuel_release,meter_finish:"87805379"});
+  assert.equal(stale.status,409);
+  assert.match((await stale.json()).detail,/Confidence corroboration changed/);
+  const accepted=await approve(parsed.fuel_release);
+  assert.equal(accepted.status,200);
+  const saved=stored.get(parsed.extraction_id);
+  assert.equal(saved.review_metadata.approved_confidence_arbitration.decisions[0].value,"kg");
+  assert.equal(saved.review_metadata.normalization.approved.fuel.calculated_mass_kg,null);
+  assert.equal(googlePrompts.length,1);
+});
