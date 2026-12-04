@@ -1131,6 +1131,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
   if(location?.status==="resolved"){
     values.airport=location.airport.key;
     if(location.airport.icao)values.airport_icao=location.airport.icao;
+    else delete values.airport_icao;
     values.airport_name=location.airport.name;
     if(location.airport.iata)values.airport_iata=location.airport.iata;
   }else if(location&&location.status!=="missing"){
