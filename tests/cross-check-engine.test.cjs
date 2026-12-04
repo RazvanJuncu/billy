@@ -176,3 +176,29 @@ test("Unit correction requires competing kg reading, explicit mass label and loc
     assert.equal(sample.reported_quantity_unit,"L");
   }
 });
+
+
+test("Confidence arbitration refuses competing units, wrong digits, overlapping evidence and unsupported fuel types",()=>{
+  const arbitrate=vm.runInNewContext("confidenceArbitration",ctx);
+  const doc={fuel_type:"Jet A1",delivered_quantity:"1508",quantity_unit:"L",fuel_density:"0.813",
+    meter_start:"87803870",meter_finish:"87805378",reported_quantity:"1226",reported_quantity_unit:"kg",
+    fuel_quantity_words:"o mie cinci sute opt",handwritten_entries:[]};
+  const paths=["delivered_quantity","fuel_density","meter_start","meter_finish","reported_quantity","reported_quantity_unit","fuel_quantity_words"];
+  const regions=paths.map((field_path,i)=>({field_path,transcription:doc[field_path],page:1,box_2d:[i*30,10,i*30+20,50],
+    script_type:"handwritten",visual_clarity:field_path==="reported_quantity_unit"?"slight_uncertainty":"clear",alternate_readings:[]}));
+  const run=(d,r=regions,w=[])=>arbitrate(d,"fuel_release",r,w,ctx.normalize(d,"fuel_release","fuel_release",r),ctx.run(d,"fuel_release","fuel_release")).decisions;
+  assert.equal(run(doc).length,1);
+  for(const changed of [{reported_quantity_unit:"L"},{reported_quantity_unit:null},{reported_quantity:"1300"},
+    {fuel_density:"0.813 kg/m3"},{fuel_type:"AVGAS"},{meter_finish:"87805379"},{fuel_quantity_words:"o mie cinci sute noua"},
+    {handwritten_entries:[{interpreted_as:"reported_quantity",label:"Volume at 15 C",transcription:"1226 L",legibility:"clear"}]}]){
+    assert.equal(run({...doc,...changed}).length,0,JSON.stringify(changed));
+  }
+  for(const changed of [regions.filter(r=>r.field_path!=="fuel_quantity_words"),
+    regions.map(r=>({...r,box_2d:[1,1,2,2]})),
+    regions.map(r=>r.field_path==="reported_quantity_unit"?{...r,alternate_readings:["L"]}:r),
+    regions.map(r=>r.field_path==="reported_quantity_unit"?{...r,visual_clarity:"ambiguous"}:r),
+    regions.map(r=>r.field_path==="fuel_density"?{...r,visual_clarity:"slight_uncertainty"}:r)]){
+    assert.equal(run(doc,changed).length,0);
+  }
+  assert.equal(run(doc,regions,["Needs verification: reported_quantity has invalid digits."]).length,0);
+});
