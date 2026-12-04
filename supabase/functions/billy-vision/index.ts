@@ -228,6 +228,7 @@ const INSTRUCTIONS =
   "For fuel release: extract meter_start and meter_finish as numbers transcribed directly from the visible meter; never derive unreadable meter digits from arithmetic. " +
   "If digits are faint, ambiguous, or only guessed, use null and clearly describe the uncertainty. " +
   "For fuel release, also extract the optional fuel_density (include the visible unit, never assume it), density_temperature, fuel_temperature, delivered_volume_temperature, reported_quantity, reported_quantity_unit, reported_quantity_temperature, aircraft_type, batch_number, departure_airport, destination, fuel_quantity_words. Reported quantity is a separate reference-temperature or mass reading, NOT the delivered quantity. Preserve the literal unit even if it looks wrong; use null if absent. Temperatures must include explicit °C or °F from the reading or heading; only assign a reference temperature if the document explicitly applies it to that measurement. For each present fuel measurement and unit provide its own localized region and alternate readings; never infer a mass, density unit, or temperature basis from arithmetic. Preserve handwritten words exactly, not their translation. " +
+  "Preserve ALL visible handwritten entries, including those already mapped to structured fields, their literal labels and readings, and any unmapped entries. Do not omit a field merely because it has a structured counterpart. Printed column labels and reference temperatures are valid evidence: localize the actual printed heading when it explicitly establishes the corresponding unit or temperature. Do not infer a heading from a template or another document. " +
   "For handwritten_entries preserve the EXACT form label and transcription, even when a field is misused: set interpreted_as to a fuel-release schema field name only when a distinct semantic mapping is justified, otherwise null. " +
   "For example, NET JETS written under AIRCRAFT TYPE may be interpreted as operator_name, but retain AIRCRAFT TYPE and NET JETS unchanged in the handwritten entry. " +
   "Never infer a signers identity. Do not confuse transcription with interpretation. " +
@@ -706,21 +707,28 @@ const FLEET_TYPES={
   "YR-WNT":"C56X","YR-DSR":"G200","YR-WHO":"HDJT","YR-DDN":"E55P",
   "YR-WSF":"SF50","YR-NKA":"SF50","YR-BIG":"BE40"
 };
-function fleetTypeEvidence(doc){
+function fleetTypeEvidence(doc,regions=[]){
   // Fuel form's explicit aircraft type, never free text or an inferred model.
   const entries=(doc.handwritten_entries||[]).filter(row=>
     /^(?:tip(?:ul)?\s+(?:avion|aeronava)|aircraft\s+type)(?:\s*\/\s*aircraft\s+type)?$/i.test(
       String(row.label||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim()));
   const types=[...new Set(entries.map(row=>String(row.transcription||"").trim().toUpperCase()))];
-  return entries.length&&entries.every(row=>row.legibility==="clear")&&types.length===1&&
+  const legacy=entries.length&&entries.every(row=>row.legibility==="clear")&&types.length===1&&
     Object.values(FLEET_TYPES).includes(types[0])?types[0]:null;
+  const structured=String(doc.aircraft_type||"").trim().toUpperCase();
+  const typeRegions=regions.filter(r=>r.field_path==="aircraft_type");
+  const known=Object.values(FLEET_TYPES).includes(structured);
+  const localized=known&&typeRegions.length>0&&typeRegions.every(r=>r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&String(r.transcription||"").trim().toUpperCase()===structured);
+  const conflict=Boolean(legacy&&known&&legacy!==structured)||Boolean(localized&&entries.some(row=>row.legibility==="clear"&&Object.values(FLEET_TYPES).includes(String(row.transcription||"").trim().toUpperCase())&&String(row.transcription||"").trim().toUpperCase()!==structured));
+  return {type:conflict?null:localized?structured:legacy,conflict};
 }
 function fleetIdentity(doc,regions=[],allowCorrection=false){
   const raw=doc.aircraft_registration;
   if(!raw)return null;
   const reg=canonicalRegistration(raw).value;
   const observed=romanianRegistrationInFlight(raw);
-  const type=fleetTypeEvidence(doc);
+  const typeEvidence=fleetTypeEvidence(doc,regions);
+  const type=typeEvidence.type;
   const fleet=Object.keys(FLEET_TYPES);
   const exact=reg&&fleet.includes(reg);
   const flightReg=romanianRegistrationInFlight(doc.flight_number);
@@ -732,17 +740,17 @@ function fleetIdentity(doc,regions=[],allowCorrection=false){
   const base={field_path:"aircraft_registration",original:raw,observed_type:type,candidates,
     suggested_registration:candidates.length===1?candidates[0]:null,
     fleet:fleet.map(registration=>({registration,type:FLEET_TYPES[registration]}))};
-  if(exact&&(!type||FLEET_TYPES[reg]===type)&&!flightConflict)
+  if(exact&&(!type||FLEET_TYPES[reg]===type)&&!flightConflict&&!typeEvidence.conflict)
     return {...base,status:"matched",value:reg};
   const source=regions.filter(row=>row.field_path==="aircraft_registration");
   const supported=source.length>0&&source.every(row=>["clear","slight_uncertainty"].includes(row.visual_clarity)&&
     romanianRegistrationInFlight(row.transcription)===observed&&
     (row.alternate_readings||[]).every(value=>[observed,compatible[0]].includes(romanianRegistrationInFlight(value))));
-  if(allowCorrection&&!exact&&!flightConflict&&close.length===1&&compatible.length===1&&type&&supported){
+  if(allowCorrection&&!exact&&!flightConflict&&!typeEvidence.conflict&&close.length===1&&compatible.length===1&&type&&supported){
     doc.aircraft_registration=compatible[0];
     return {...base,status:"corrected",value:compatible[0],reason:"unique_one_character_fleet_match_and_aircraft_type"};
   }
-  return {...base,status:"needs_review",value:null,reason:flightConflict?"conflicting_registration_in_flight":
+  return {...base,status:"needs_review",value:null,reason:flightConflict?"conflicting_registration_in_flight":typeEvidence.conflict?"conflicting_aircraft_type_readings":
     exact?"aircraft_type_conflicts_with_fleet_registration":candidates.length===1?"possible_fleet_match":"registration_not_resolved_in_fleet"};
 }
 function fleetExtractionContext(profile){
@@ -872,7 +880,20 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
       {value:String(v).trim().toUpperCase(),status:"ok"}:
       {value:null,status:"ambiguous",reason:"ICAO identifier must have four letters."});
     else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
-    else if(name==="fuel_density")add(name,raw,canonicalDensity);
+    else if(name==="fuel_density"){
+      add(name,raw,canonicalDensity);
+      // A clearly transcribed, unitless density is useful raw data, but not a
+      // standardized kg/L value. Keep the limitation separate from OCR review.
+      if(type==="fuel_release"&&fields[name]?.status==="ambiguous"&&fields[name].reason==="Fuel density has no explicit unit; do not assume kg/L."){
+        const reading=canonicalNumber(String(raw).trim().replace(/^[Dd]\s*=\s*/,"")).value;
+        if(typeof reading==="number"&&Number.isFinite(reading)&&reading>0&&reading<=2000){
+          fields[name].requires_review=false;
+          fields[name].raw_numeric_value=reading;
+          const limitation=issues.find(i=>i.field_path===name);
+          if(limitation){limitation.code="density_unit_missing";limitation.requires_review=false;}
+        }
+      }
+    }
     else if(["density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(name))add(name,raw,canonicalFuelTemperature);
     else if(name==="reported_quantity_unit")add(name,raw,canonicalUnit);
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
@@ -995,6 +1016,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
   if(type==="fuel_release"){
     const proof=fuelMeasurementProof(document,regions);
     fuel.reported_quantity=proof.reported;fuel.reported_unit=proof.reportedUnit;
+    fuel.density_reading=fields.fuel_density?.raw_numeric_value??null;
     fuel.reported_temperature_c=values.reported_quantity_temperature??null;
     fuel.density_temperature_c=values.density_temperature??null;
     fuel.delivered_volume_temperature_c=values.delivered_volume_temperature??null;
@@ -1020,7 +1042,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
   }
   if(currency===null&&Object.keys(amounts).length)
     issue("currency","currency_missing","Amounts cannot be inventoried in a currency without a verified ISO code.");
-  return {version:NORMALIZATION_VERSION,document_type:type,profile,status:issues.length?"needs_review":"ready",
+  return {version:NORMALIZATION_VERSION,document_type:type,profile,status:issues.some(i=>i.requires_review!==false)?"needs_review":"ready",
     values,amounts,fuel,line_items,fields,issues};
 }
 
@@ -1371,6 +1393,13 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
   for(const region of Array.isArray(regions)?regions:[]){
     if(!region||region.visual_clarity==="clear")continue;
     const field=typeof region.field_path==="string"?region.field_path.slice(0,90):"unknown field";
+    // The flight box is retained as source evidence, but an identical aircraft
+    // registration (including formatting variants) is not an unresolved flight.
+    if(field==="flight_number"&&!doc.flight_number&&region.visual_clarity==="slight_uncertainty"){
+      const reg=romanianRegistrationInFlight(doc.aircraft_registration);
+      if(reg&&romanianRegistrationInFlight(region.transcription)===reg&&
+        (region.alternate_readings||[]).every(v=>romanianRegistrationInFlight(v)===reg))continue;
+    }
     const quality=typeof region.visual_clarity==="string"?region.visual_clarity:"unassessed";
     const reason=typeof region.visual_reason==="string"&&region.visual_reason.trim()?" ("+region.visual_reason.slice(0,120)+")":"";
     warnings.push("Needs verification: "+field+" has "+quality.replaceAll("_"," ")+" source evidence"+reason+".");
@@ -2997,7 +3026,7 @@ async function approve(req,principal){
     return error("Enter the verified delivery date in YYYY-MM-DD format before approval.",409);
   const originalFuelUnit=(source.review_metadata?.semantic_corrections||[]).find(c=>c.reason==="fuel_unit_corroboration");
   if(data.document_type==="fuel_release"){
-    const unresolvedFuelIssue=approvedNormalized.issues.find(i=>["reported_quantity_unit","fuel_density","fuel_quantity_words","reported_quantity","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(i.field_path)&&!operatorVerified.has(i.field_path));
+    const unresolvedFuelIssue=approvedNormalized.issues.find(i=>i.requires_review!==false&&["reported_quantity_unit","fuel_density","fuel_quantity_words","reported_quantity","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(i.field_path)&&!operatorVerified.has(i.field_path));
     if(unresolvedFuelIssue)return error("Verify fuel measurement before approval: "+unresolvedFuelIssue.field_path+".",409);
   }
   if(originalFuelUnit&&!operatorVerified.has("reported_quantity_unit")){
