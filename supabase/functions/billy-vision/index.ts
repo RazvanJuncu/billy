@@ -434,7 +434,7 @@ function parseFuelQuantity(value){
 }
 // Billy Normalization Engine 1.0: typed, conservative, auditable values.
 // Source OCR and operator-corrected strings are NEVER silently overwritten.
-const NORMALIZATION_VERSION="1.1";
+const NORMALIZATION_VERSION="1.2";
 const ISO_CURRENCIES=new Set(("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW").split(" "));
 const NUMERIC_FIELDS=new Set(["grand_total","subtotal","vat_total","unit_price","net_amount","vat_amount","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
 const MONETARY_FIELDS=new Set(["grand_total","subtotal","vat_total","unit_price","net_amount","vat_amount"]);
@@ -521,6 +521,15 @@ function canonicalDate(raw){
     if(second>12)
       return {value:null,status:"ambiguous",reason:"Likely US-style date; review rather than guessing order."};
     day=first;month=second;year=2000+shortYear;
+  }else if((m=text.match(/^(\d{1,2})\s+(\d{1,2})\s+(\d{2}|\d{4})$/))){
+    const first=+m[1],second=+m[2];
+    if(first<=12&&second<=12&&first!==second)
+      return {value:null,status:"ambiguous",reason:"Space-separated date could be DD MM or MM DD; confirm the calendar date."};
+    if(second>12)
+      return {value:null,status:"ambiguous",reason:"Possible month-first date; confirm the calendar date."};
+    if(m[3].length===2&&+m[3]>49)
+      return {value:null,status:"ambiguous",reason:"Two-digit year does not establish the century; confirm the source."};
+    day=first;month=second;year=m[3].length===2?2000+(+m[3]):+m[3];
   }else if((m=text.match(/^(\d{1,2})[ .\/-]+([a-zăâîșşțţ]{3,12})[ .\/-]+(\d{2}|\d{4})\.?$/i))){
     // Romanian and English printed month names, including 09 NOI 26 on POS slips.
     // A recognized named month establishes month/day order unambiguously.
@@ -579,7 +588,23 @@ function canonicalDensity(raw){
   if(value<=0||value>2)return {value:null,status:"invalid",reason:"Density outside a conservative plausible range; verify source."};
   return {value,status:"ok",unit:"kg/L"};
 }
+// Conservative semantic check: only Romanian three-letter registrations.
+function romanianRegistrationInFlight(raw){
+  const value=String(raw??"").normalize("NFKC").replace(/[\u2010-\u2015]/g,"-").trim().toUpperCase();
+  return /^YR[-\s]?[A-Z]{3}$/.test(value)?canonicalRegistration(value).value:null;
+}
+function reconcileFlightRegistration(doc){
+  const registration=romanianRegistrationInFlight(doc.aircraft_registration);
+  const flight=romanianRegistrationInFlight(doc.flight_number);
+  if(!registration||!flight||registration!==flight)return [];
+  const original=doc.flight_number;
+  doc.flight_number=null;
+  return [{field_path:"flight_number",original,value:null,
+    reason:"same_registration_in_flight_field",matched_registration:registration}];
+}
 function canonicalFlight(raw){
+  if(romanianRegistrationInFlight(raw))
+    return {value:null,status:"ambiguous",reason:"Aircraft registration in Flight field; confirm a real flight number or mark it absent."};
   const value=String(raw??"").normalize("NFKC").trim().toUpperCase();
   const compact=value.replace(/[\s-]/g,"");
   return /^[A-Z]{2,4}\d{1,5}[A-Z]?$/.test(compact)?
@@ -2375,6 +2400,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     console.error("Gemini invalid structured response",String(e).slice(0,180));
     return timedError("The AI engine returned an invalid structured document. Try another scan.",502);
   }
+  const semanticCorrections=reconcileFlightRegistration(fields);
   // Visual date rereading and public entity checks examine independent
   // fields. Running them concurrently preserves every safety check while
   // reducing their combined wall time to approximately the slower call.
@@ -2424,7 +2450,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     review_metadata:{classification,extraction_profile_version:"1.2",external_checks:externalChecks,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
-      date_visual_corrections:dateVisualCorrections,
+      date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
       inference:timing.snapshot().inference,
       ...(nestedPrimary?{nested_primary:true}:{})},
@@ -2449,7 +2475,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     validation_warnings:warnings,usage,regions,confidence:null,external_checks:externalChecks,
     confidence_promotions:auditSaved?promotionPaths(crossContext.report,type):[],
     review_verification:reviewPlan?{date_paths:reviewPlan.date_paths,entity_paths:reviewPlan.entity_paths}:null,
-    normalized_data:normalized,
+    normalized_data:normalized,semantic_corrections:semanticCorrections,
     translation,
     handwriting_training_capture_enabled:false
 
@@ -2697,6 +2723,13 @@ async function approve(req,principal){
     source.review_metadata?.classification?.profile,crossContext);
   const approvedNormalized=normalizeDocument(checked,data.document_type,
     source.review_metadata?.classification?.profile,source.regions_data||[]);
+  // An operator confirming a transcription does not resolve an ambiguous calendar date.
+  // Keep the gate scoped to the fuel-release delivery date for this release.
+  if(data.document_type==="fuel_release"&&checked.delivery_date&&
+    approvedNormalized.issues.some(i=>i.field_path==="delivery_date"))
+    return error("Enter the verified delivery date in YYYY-MM-DD format before approval.",409);
+  if(romanianRegistrationInFlight(checked.flight_number))
+    return error("Flight contains an aircraft registration. Enter the actual flight number or mark it absent.",409);
   if(source.review_metadata?.normalization?.extracted?.fields?.due_date?.resolution==="same_page_invoice_date_order_and_chronology"&&
     approvedNormalized.fields.due_date?.resolution!=="same_page_invoice_date_order_and_chronology"&&
     approvedNormalized.issues.some(i=>i.field_path==="due_date")&&!operatorVerified.has("due_date"))
