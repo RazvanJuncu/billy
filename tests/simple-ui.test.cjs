@@ -195,7 +195,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(node\.__billyParentId\?"Receipt":node\.__billyDocument\.service\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.1\.0/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.2\.0/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -357,7 +357,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
   assert.match(html,/documents-hub\.js\?v=1\.5\.5/);
-  assert.match(sw,/billydpi-orbit-v159-date-review/);
+  assert.match(sw,/billydpi-orbit-v160-airport-intelligence/);
 });
 
 
@@ -526,4 +526,24 @@ test("Fleet photographs preserve aspect ratio and original aircraft framing",()=
     assert.equal(bytes.toString("ascii",8,12),"WEBP");
     assert.ok(sw.includes('"./'+asset+'"'));
   }
+});
+
+test("Airport catalog unifies IATA, ICAO, names, preserves conflicts and browser/backend parity",()=>{
+  const vm=require("node:vm"),ctx={window:{}};
+  const source=read("site/airport-intelligence.js");
+  assert.equal(source,read("supabase/functions/billy-vision/airport-intelligence.js"));
+  vm.runInNewContext(source+read("site/documents-index.js"),ctx);
+  const a=ctx.BillyAirportIntelligence,idx=ctx.window.BillyDocumentsIndex;
+  assert.ok(a.count>10000);
+  for(const input of ["BBU","lrbs","Băneasa Airport","Aurel Vlaicu","Bucharest Băneasa Aurel Vlaicu International Airport"]){
+    assert.equal(a.resolve(input).airport.icao,"LRBS");
+    assert.equal(a.resolve(input).airport.iata,"BBU");
+    assert.equal(idx.info({state:"approved",reviewed_data:{airport:input}}).airport,"LRBS");
+  }
+  for(const [iata,icao] of [["SCV","LRSV"],["CND","LRCK"],["LIN","LIML"],["BEG","LYBE"],["BCM","LRBC"]])assert.equal(a.resolve(iata).airport.icao,icao);
+  assert.notEqual(a.resolve("Bucharest").status,"resolved");
+  assert.equal(a.combine(["BBU","OTP"]).status,"conflict");
+  assert.equal(a.combine(["BBU","XYZ UNKNOWN"]).status,"unknown");
+  assert.equal(idx.info({reviewed_data:{airport:"BBU",airport_icao:"LROP"}}).airport,"Airport needs review");
+  assert.match(read("site/sw.js"),/airport-intelligence\.js/);
 });

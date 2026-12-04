@@ -1,3 +1,4 @@
+import "./airport-intelligence.js";
 /* Billy Vision: Gemini-only authenticated HTTPS backend.
    The hosted app uses Gemini extraction with operator review, no local OCR model.
    All document data is untrusted; every org/user authorization is server-side.
@@ -1058,9 +1059,15 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
     if(name==="aircraft_registration")add(name,raw,canonicalRegistration);
     else if(name==="currency")add(name,raw,canonicalCurrency);
     else if(name==="flight_number")add(name,raw,canonicalFlight);
-    else if(name==="airport_icao")add(name,raw,v=>/^[A-Z]{4}$/.test(String(v).trim().toUpperCase())?
-      {value:String(v).trim().toUpperCase(),status:"ok"}:
-      {value:null,status:"ambiguous",reason:"ICAO identifier must have four letters."});
+    else if(["airport","airport_icao"].includes(name)){
+      add(name,raw,v=>{
+        const match=globalThis.BillyAirportIntelligence?.resolve(v);
+        if(match?.status==="resolved")return {value:match.airport.key,status:"ok",resolution:"airport_catalog_exact"};
+        return {value:null,status:"ambiguous",reason:match?.status==="ambiguous"?"Multiple airport identities match; verify the source.":"Airport not found in the local identity catalog; verify the source."};
+      });
+      const match=globalThis.BillyAirportIntelligence?.resolve(raw);
+      if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
+    }
     else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
     else if(name==="fuel_density"){
       add(name,raw,canonicalDensity);
@@ -1079,7 +1086,12 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
     else if(["density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(name))add(name,raw,canonicalFuelTemperature);
     else if(name==="reported_quantity_unit")add(name,raw,canonicalUnit);
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
-    else if(["aircraft_type","batch_number","departure_airport","destination"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
+    else if(["departure_airport","destination"].includes(name)){
+      const match=globalThis.BillyAirportIntelligence?.resolve(raw);
+      add(name,raw,v=>({value:match?.status==="resolved"?match.airport.key:String(v).trim(),status:"ok"}));
+      if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
+    }
+    else if(["aircraft_type","batch_number"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_unit"||name==="quantity_unit")add(name,raw,canonicalUnit);
     else if(name==="tax_rate"||name==="vat_rate"){
       const rate=String(raw).trim();
@@ -1113,6 +1125,21 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
         delete values[name];fields[name].status="invalid";fields[name].value=null;
         fields[name].reason="Expected a non-negative whole number.";issue(name,"invalid",fields[name].reason);
       }
+    }
+  }
+  const location=globalThis.BillyAirportIntelligence?.combine([document.airport_icao,document.airport]);
+  if(location?.status==="resolved"){
+    values.airport=location.airport.key;
+    if(location.airport.icao)values.airport_icao=location.airport.icao;
+    else delete values.airport_icao;
+    values.airport_name=location.airport.name;
+    if(location.airport.iata)values.airport_iata=location.airport.iata;
+  }else if(location&&location.status!=="missing"){
+    delete values.airport;delete values.airport_icao;
+    for(const name of ["airport","airport_icao"])if(fields[name]){
+      fields[name].value=null;fields[name].status="ambiguous";
+      fields[name].reason=location.status==="conflict"?"Printed airport identifiers conflict; verify the source.":"Airport identity could not be resolved from all source readings.";
+      if(!issues.some(i=>i.field_path===name))issue(name,"airport_identity",fields[name].reason);
     }
   }
   const currency=values.currency||null;
@@ -3431,14 +3458,7 @@ function withResolvedVendor(record,directory){
     ...(meta.organization_overrides||{}),vendor:vendor.display_name,vendor_id:vendor.id
   }}};
 }
-// Airport identity catalog. Entries were cross-checked against the AACR
-// (Romania), the airport operators' publications and the Serbia eAIP.
-// Extend ONLY with verified pairs; never derive ICAO from country or prefix.
-const VERIFIED_AIRPORT_IATA=new Map([
-  ["BCM","LRBC"], // Bacau / George Enescu: AACR register, Sept 2025
-  ["BBU","LRBS"], // Bucharest Baneasa: Bucharest Airports operator
-  ["BEG","LYBE"]  // Belgrade Nikola Tesla: Belgrade Airport operator
-]);
+// Airport identities share the same versioned local catalog as the PWA.
 function airportOperatorIdentity(raw){
   const text=String(raw||"").normalize("NFKD")
     .replace(/[\u0300-\u036f]/g,"").toUpperCase()
@@ -3449,47 +3469,38 @@ function airportOperatorIdentity(raw){
     /\bGEORGE ENESCU\b/.test(text)&&/\bBACAU\b/.test(text)?"LRBC":null;
 }
 function airportResolution(record){
-  const meta=record.review_metadata||{};
-  const overrides=meta.organization_overrides||{};
-  const doc=record.reviewed_data||record.extracted_data||{};
-  const norm=meta.normalization?.approved?.values||
-    meta.normalization?.extracted?.values||{};
-  const manual=String(overrides.airport||"").trim().toUpperCase();
-  if(/^[A-Z]{4}$/.test(manual))
-    return {status:"resolved",icao:manual,source:"operator_verified",evidence:[]};
-  const evidence=[],add=(source,icao)=>{
-    if(icao&&/^[A-Z]{4}$/.test(icao))evidence.push({source,icao});
-  };
-  const explicit=String(norm.airport_icao||doc.airport_icao||"").trim().toUpperCase();
-  add("document_icao",/^[A-Z]{4}$/.test(explicit)?explicit:null);
-  const rawAirport=String(doc.airport||"").trim().toUpperCase();
-  if(/^[A-Z]{4}$/.test(rawAirport))add("document_airport",rawAirport);
-  else if(VERIFIED_AIRPORT_IATA.has(rawAirport))
-    add("verified_iata",VERIFIED_AIRPORT_IATA.get(rawAirport));
-  // Airport operator as supplier is corroborating evidence; it is NOT
-  // proof of where a different flight/service occurred if another code differs.
-  const operator=airportOperatorIdentity(
-    doc.supplier_name||doc.property_name||"");
-  add("verified_airport_operator",operator);
-  const distinct=[...new Set(evidence.map(item=>item.icao))];
-  if(distinct.length>1)return {status:"conflict",icao:null,evidence};
-  if(distinct.length===1){
-    // If the source prints an unknown three-letter code, do not discard it
-    // just because the billing company also happens to own an airport.
-    if(/^[A-Z]{3}$/.test(rawAirport)&&!VERIFIED_AIRPORT_IATA.has(rawAirport))
-      return {status:"needs_review",icao:null,evidence};
-    return {status:"resolved",icao:distinct[0],
-      source:evidence[0].source,evidence};
+  const catalog=globalThis.BillyAirportIntelligence;
+  const meta=record.review_metadata||{},doc=record.reviewed_data||record.extracted_data||{};
+  const manual=String(meta.organization_overrides?.airport||"").trim();
+  const identity=(airport,source,evidence=[])=>({status:"resolved",icao:airport.icao,iata:airport.iata,name:airport.name,country:airport.country,key:airport.key,airport,source,evidence});
+  if(manual){
+    const match=catalog.resolve(manual);
+    if(match.status==="resolved")return identity(match.airport,"operator_verified");
+    if(/^[A-Z]{4}$/.test(manual.toUpperCase()))return {status:"resolved",icao:manual.toUpperCase(),key:manual.toUpperCase(),source:"operator_verified",evidence:[]};
+    return {status:"needs_review",icao:null,evidence:[]};
   }
+  const base=catalog.record(record),evidence=[];
+  for(const [field,raw] of [["document_icao",doc.airport_icao],["document_airport",doc.airport]]){
+    const match=catalog.resolve(raw);
+    if(match.status==="resolved")evidence.push({source:field,icao:match.airport.icao||match.airport.key});
+  }
+  const operator=airportOperatorIdentity(doc.supplier_name||doc.property_name||"");
+  if(operator)evidence.push({source:"verified_airport_operator",icao:operator});
+  if(base.status==="conflict"||base.status==="resolved"&&operator&&base.airport.icao!==operator)
+    return {status:"conflict",icao:null,evidence};
+  if(base.status==="resolved")return identity(base.airport,evidence[0]?.source||"airport_catalog",evidence);
+  // An unknown explicit reading must never be replaced by a billing-company inference.
+  if(base.status!=="missing")return {status:"needs_review",icao:null,evidence};
+  const match=catalog.resolve(operator);
+  if(match.status==="resolved")return identity(match.airport,"verified_airport_operator",evidence);
   return {status:"unresolved",icao:null,evidence};
 }
 function withResolvedAirport(record){
   const result=airportResolution(record);
-  if(result.status!=="resolved"||!result.icao)return {...record,airport_resolution:result};
-  const meta=record.review_metadata||{};
-  const overrides=meta.organization_overrides||{};
+  if(result.status!=="resolved"||!result.key)return {...record,airport_resolution:result};
+  const meta=record.review_metadata||{},overrides=meta.organization_overrides||{};
   return {...record,airport_resolution:result,review_metadata:{
-    ...meta,organization_overrides:{...overrides,airport:overrides.airport||result.icao}
+    ...meta,organization_overrides:{...overrides,airport:result.key}
   }};
 }
 function organizationMissing(record,directory){
@@ -5147,8 +5158,13 @@ function assistantValue(record,key){
     return assistantRegistration(over.aircraft||norm.aircraft_registration||doc.aircraft_registration);
   if(key==="vendor")return String(over.vendor||doc.supplier_name||
     doc.property_name||doc.operator_name||"").trim();
-  if(key==="airport")return String(over.airport||norm.airport_icao||
-    doc.airport_icao||doc.airport||"").toUpperCase().trim();
+  if(key==="airport"){
+    if(globalThis.BillyAirportIntelligence){
+      const resolution=airportResolution(record);
+      return resolution.status==="resolved"?resolution.key:"";
+    }
+    return String(over.airport||norm.airport_icao||doc.airport_icao||doc.airport||"").toUpperCase().trim();
+  }
   if(key==="flight")return String(norm.flight_number||doc.flight_number||"").toUpperCase().trim();
   if(key==="category")return String(over.service||meta.classification?.expense_category||"").toLowerCase();
   return "";
@@ -5340,8 +5356,12 @@ function piggyPlan(raw,question,today){
   if(flight&&!/^[A-Z0-9-]{2,15}$/.test(flight))throw Error("Invalid flight");
   const aircraft=string("aircraft",20)?.toUpperCase()||null;
   if(aircraft&&!/^YR-[A-Z0-9]{3}$/.test(aircraft))throw Error("Invalid aircraft registration");
-  const airport=string("airport",32)?.toUpperCase()||null;
-  const destination=string("destination_airport",45)?.toUpperCase()||null;
+  const airportRaw=string("airport",120);
+  const airportMatch=globalThis.BillyAirportIntelligence?.resolve(airportRaw);
+  const airport=airportMatch?.status==="resolved"?airportMatch.airport.key:airportRaw?.toUpperCase()||null;
+  const destinationRaw=string("destination_airport",120);
+  const destinationMatch=globalThis.BillyAirportIntelligence?.resolve(destinationRaw);
+  const destination=destinationMatch?.status==="resolved"?destinationMatch.airport.key:destinationRaw?.toUpperCase()||null;
   const group=type("group_by",PIGGY_GROUPS,"none");
   const kind=type("kind",["expenses","card_spending"],"expenses");
   return {
@@ -5539,7 +5559,13 @@ function piggySelect(rows,plan,start=plan.start_date,end=plan.end_date){
     if(plan.card_last4&&row.card_last4!==plan.card_last4)return false;
     if(plan.aircraft&&row.aircraft!==plan.aircraft)return false;
     if(plan.flight_number&&row.flight_number!==plan.flight_number)return false;
-    if(plan.airport&&!String(row.airport||"").toUpperCase().includes(plan.airport))return false;
+    if(plan.airport){
+      const match=globalThis.BillyAirportIntelligence?.resolve(plan.airport);
+      const actual=globalThis.BillyAirportIntelligence?.resolve(row.airport);
+      if(match?.status==="resolved"){
+        if(actual?.status!=="resolved"||actual.airport.id!==match.airport.id)return false;
+      }else if(String(row.airport||"").toUpperCase()!==plan.airport)return false;
+    }
     if(plan.vendor&&!piggyVendorKey(row.vendor).includes(piggyVendorKey(plan.vendor)))return false;
     if(plan.category&&row.category!==plan.category)return false;
     if(start){

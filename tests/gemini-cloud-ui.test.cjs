@@ -167,7 +167,7 @@ function mockBackend(opts={}) {
     fetch:mockFetch,Response,File,URL,URLSearchParams,FormData,Headers,
     AbortSignal,Uint8Array,crypto:webcrypto,btoa,console,TextEncoder,TextDecoder,ReadableStream
   };
-  vm.runInNewContext(code,sandbox,{filename:"billy-vision/index.ts"});
+  vm.runInNewContext(read("supabase/functions/billy-vision/airport-intelligence.js")+code.replace('import "./airport-intelligence.js";',""),sandbox,{filename:"billy-vision/index.ts"});
   assert.equal(typeof handler,"function");
   const call=(route,method="GET",extra={})=>new Request(
     "https://synthetic.supabase.co/functions/v1/billy-vision"+route,
@@ -401,7 +401,7 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
 test("Meter mismatch, suspicious digits, and unclear regions are flagged",()=>{
   // Execute helper functions in the real Edge Function code, not a second JS implementation.
   const sandbox={Deno:{serve:()=>{}},Response,URL,console};
-  vm.runInNewContext(code,sandbox);
+  vm.runInNewContext(read("supabase/functions/billy-vision/airport-intelligence.js")+code.replace('import "./airport-intelligence.js";',""),sandbox);
   const valid=()=>({
     release_number:"",supplier_name:"",operator_name:"",airport:"",aircraft_registration:"N776QS",
     flight_number:null,delivery_date:"04-13-24",fuel_type:"JET A",

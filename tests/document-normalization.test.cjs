@@ -9,7 +9,7 @@ function normalizer(){
   const b=edge.indexOf("function validate(doc,type",a);
   assert.ok(a>0&&b>a,"Normalization engine block exists");
   const sandbox={};
-  vm.runInNewContext(edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;this.sameDay=fuelSameDayDate;this.words=fuelWords;",sandbox);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","site/airport-intelligence.js"),"utf8")+edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;this.sameDay=fuelSameDayDate;this.words=fuelWords;",sandbox);
   return sandbox;
 }
 const parsed=n=>normalizer().number(n);
@@ -373,4 +373,16 @@ test("Romanian split tens normalize without changing the source text",()=>{
   assert.equal(a.issues.some(i=>i.field_path==="fuel_quantity_words"),false);
   const b=n.convert({fuel_quantity_words:raw,delivered_quantity:"760",quantity_unit:"L"},"fuel_release","fuel_release");
   assert.equal(b.fuel.written_quantity_status,"conflict");
+});
+
+test("Airport normalization retains OCR and exposes exact code and name",()=>{
+  const n=normalizer(),out=n.convert({airport:"BBU"},"fuel_release","fuel_release");
+  assert.equal(out.fields.airport.raw,"BBU");
+  assert.equal(out.values.airport_icao,"LRBS");
+  assert.equal(out.values.airport_iata,"BBU");
+  assert.match(out.values.airport_name,/Băneasa/);
+  const conflict=n.convert({airport:"BBU",airport_icao:"LROP"},"fuel_release","fuel_release");
+  assert.equal(conflict.values.airport,undefined);
+  assert.ok(conflict.issues.some(i=>i.field_path==="airport"));
+  assert.ok(n.convert({airport:"Bucharest"},"fuel_release","fuel_release").issues.some(i=>i.field_path==="airport"));
 });

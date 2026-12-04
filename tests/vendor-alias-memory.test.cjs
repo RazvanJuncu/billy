@@ -14,7 +14,7 @@ function functions(){
   const last=edge.indexOf("async function organizationInbox(",first);
   assert.ok(first>0&&last>first);
   const scope={};
-  vm.runInNewContext(edge.slice(first,last)+
+  vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(first,last)+
     "\nthis.key=vendorKey;this.missing=organizationMissing;"+
     "this.resolve=withResolvedVendor;",scope);
   return scope;
@@ -65,7 +65,7 @@ test("Approved new supplier creates one team-scoped vendor and reuses it later",
   const scope={Map,Set};
   const first=edge.indexOf("const ORGANIZATION_FLEET=");
   const last=edge.indexOf("async function organizationInbox(",first);
-  vm.runInNewContext(edge.slice(first,last)+
+  vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(first,last)+
     "\nthis.register=autoRegisterApprovedVendor;this.candidate=approvedVendorCandidate;",scope);
   const vendors=[];
   const principal={organization_id:"team-1",user_id:"operator-1"};
@@ -101,7 +101,7 @@ test("Auto vendor creation never trusts an ambiguous name or a payment evidence 
   const first=edge.indexOf("const ORGANIZATION_FLEET=");
   const last=edge.indexOf("async function organizationInbox(",first);
   const scope={Map,Set};
-  vm.runInNewContext(edge.slice(first,last)+"\nthis.candidate=approvedVendorCandidate;",scope);
+  vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(first,last)+"\nthis.candidate=approvedVendorCandidate;",scope);
   const src=(profile,clarity)=>({review_metadata:{classification:{profile}},
     regions_data:[{field_path:"supplier_name",visual_clarity:clarity}]});
   const fields={supplier_name:"Aeroportul International Bacau"};
