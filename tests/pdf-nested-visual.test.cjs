@@ -239,7 +239,7 @@ test("PDF render-first is limited to known single-page image scans, never text P
   assert.equal((await run([],100,true)).result,null);
 });
 test("Client passes the original PDF and identical raster, then starts nested extraction without reclassification",async()=>{
-  const start=app.indexOf("async function scanInvoice()");
+  const start=app.indexOf("const processingStageLabels=");
   const end=app.indexOf("function downloadFile(",start);
   assert.ok(start>=0&&end>start);
   async function run(marker,startWorks=true){
@@ -257,7 +257,7 @@ test("Client passes the original PDF and identical raster, then starts nested ex
       window:{dispatchEvent(){},BillyPdfSeparator:{preflight:async()=>false,renderForClassification:async()=>image,toImage:async()=>{throw Error("Rendered twice");}},
         BillyNested:{prepare(){},start:async(f,c)=>{nested.push([f,c]);return startWorks;}},
         BillyAccounts:{sessionHeaders:async()=>({})},BillyApp:{openFile:f=>opened.push(f)}},
-      fetch:async(_url,options)=>{requests.push(options.body);return {ok:true,json:async()=>({classification_required:true,
+      fetch:async(_url,options)=>{requests.push(options.body);return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>({classification_required:true,
         classification,classification_input:marker})};}};
     vm.runInNewContext(app.slice(start,end)+"\nthis.scan=scanInvoice;",ctx);
     await ctx.scan();
