@@ -1383,11 +1383,11 @@ body[data-billy-screen="uploaded"] #simpleUploaded .billy-hub-symbol{
 }
 /* Small lower-left chat tail, not the pointed diamond between pig and bubble. */
 #simpleUploaded .billy-duplicate-speech::after{
-  content:"";position:absolute;left:11px;bottom:-4px;
-  width:9px;height:6px;
+  content:"";position:absolute;left:-5px;bottom:1px;
+  width:13px;height:8px;
   background:var(--billy-duplicate-tone);
-  clip-path:polygon(0 0,100% 0,30% 100%);
-  border-radius:0 0 0 2px;
+  clip-path:polygon(100% 0,100% 75%,0 100%);
+  border-radius:0;
 }
 @media(max-width:1250px){
   #simpleUploaded .billy-duplicate-hint{
