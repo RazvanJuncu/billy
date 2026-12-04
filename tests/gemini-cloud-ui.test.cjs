@@ -165,7 +165,7 @@ function mockBackend(opts={}) {
       GEMINI_API_KEY:opts.missingKey?"":"synthetic_google_secret"
     }[key]||"")},serve:fn=>{handler=fn;}},
     fetch:mockFetch,Response,File,URL,URLSearchParams,FormData,Headers,
-    AbortSignal,Uint8Array,crypto:webcrypto,btoa,console,TextEncoder,TextDecoder
+    AbortSignal,Uint8Array,crypto:webcrypto,btoa,console,TextEncoder,TextDecoder,ReadableStream
   };
   vm.runInNewContext(code,sandbox,{filename:"billy-vision/index.ts"});
   assert.equal(typeof handler,"function");
@@ -874,4 +874,34 @@ test("Fuel fleet identity automatically resolves DDH to DDN with E55P corroborat
   assert.equal(saved.reviewed_data.aircraft_registration,"YR-DDN");
   assert.equal(saved.review_metadata.fleet_assessment.original,"YR-DDH");
   assert.equal(saved.review_metadata.approved_fleet_assessment.operator_verified,false);
+});
+
+
+test("Interactive streaming delivers real ordered extraction stages and the original result, without an extra AI call",async()=>{
+  const {handler,call,stored,googlePrompts}=mockBackend();
+  const form=new FormData();
+  form.append("file",new File([new Uint8Array([255,216,5,6])],"invoice.jpg",{type:"image/jpeg"}));
+  form.append("document_type","invoice");
+  const response=await handler(call("/api/vision/extract","POST",{body:form,headers:{...authHeaders,Accept:"text/event-stream"}}));
+  assert.equal(response.status,200);
+  assert.match(response.headers.get("content-type"),/text\/event-stream/);
+  const events=(await response.text()).trim().split("\n\n").map(frame=>JSON.parse(frame.slice(6)));
+  assert.deepEqual(events.filter(e=>e.type==="stage").map(e=>e.stage),["preparing","extracting","checking","saving"]);
+  const final=events.at(-1);
+  assert.equal(final.type,"result");
+  assert.equal(final.status,200);
+  assert.equal(final.body.invoice.invoice_number,"INV-42");
+  assert.ok(final.body.processing_timing);
+  assert.equal(stored.size,1);
+  assert.equal(googlePrompts.length,1);
+});
+test("Streaming validation error carries its actual status without extracting or saving",async()=>{
+  const {handler,call,stored,googlePrompts}=mockBackend();
+  const form=new FormData();form.append("document_type","invoice");
+  const response=await handler(call("/api/vision/extract","POST",{body:form,headers:{...authHeaders,Accept:"text/event-stream"}}));
+  const events=(await response.text()).trim().split("\n\n").map(frame=>JSON.parse(frame.slice(6)));
+  assert.equal(events.at(-1).status,400);
+  assert.equal(events.at(-1).body.detail,"Missing document.");
+  assert.equal(stored.size,0);
+  assert.equal(googlePrompts.length,0);
 });
