@@ -284,3 +284,13 @@ test("Fuel review isolates exact warning paths and accepts nonblocking reference
   assert.equal(ctx.window.__warningTargets("Needs verification: lines[10].quantity has slight uncertainty source evidence.","lines[0].quantity"),false);
   assert.match(ramp,/normalizedData\.issues\.filter\(issue=>issue\.requires_review!==false\)/);
 });
+
+test("Fuel date editor uses native date selection and guards existing date removal",()=>{
+  assert.match(ramp,/fieldInput.type="date"/);
+  assert.match(ramp,/fieldInput.value=isoDate\(raw\)/);
+  assert.match(ramp,/Select a valid calendar date before confirming/);
+  assert.match(ramp,/Only mark it absent if no date actually appears/);
+  assert.match(ramp,/same_day_fuel_date_order/);
+  assert.match(backend,/fuelSameDayDate\(fields.delivery_date,regions,scanDay\)/);
+  assert.match(backend,/fuelSameDayDate\(dayProof.original,source.regions_data\|\|\[\],dayProof.reference_day\)/);
+});
