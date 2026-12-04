@@ -260,3 +260,27 @@ test("review-time verification never overwrites human input and does not gate ma
   assert.match(ramp,/const readyToApprove=\(\)=>!busy&&allResolved\(\)/);
   assert.match(ramp,/verifiedDuringReview\.clear\(\)/);
 });
+
+
+test("Fuel review isolates exact warning paths and accepts nonblocking reference context",()=>{
+  const injected=ramp.replace("  function mount(result,endpoint,getHeaders,sourceFile){",
+    "  window.__testClassify=classification;\n  window.__warningTargets=warningTargetsField;\n  function mount(result,endpoint,getHeaders,sourceFile){");
+  const ctx={window:{BillyReview:{render:()=>{}}}};
+  vm.runInNewContext(injected,ctx);
+  const classify=ctx.window.__testClassify;
+  const doc={quantity_unit:"Litres",reported_quantity:"1226",reported_quantity_unit:"kg",reported_quantity_temperature:"15° C",fuel_density:"0,813"};
+  const regions=[{field_path:"reported_quantity",visual_clarity:"clear",alternate_readings:[]},
+    {field_path:"fuel_density",visual_clarity:"clear",alternate_readings:[]},
+    {field_path:"reported_quantity_unit",visual_clarity:"slight_uncertainty",alternate_readings:[]}];
+  const warnings=["Needs verification: reported_quantity_unit has slight uncertainty source evidence (Cursive abbreviation)."];
+  for(const path of ["quantity_unit","reported_quantity","reported_quantity_temperature","fuel_density"])
+    assert.equal(classify(path,doc,"fuel_release",regions,warnings).level,"green",path);
+  assert.equal(classify("reported_quantity_unit",doc,"fuel_release",regions,warnings).level,"yellow");
+  assert.equal(classify("reported_quantity_temperature",doc,"fuel_release",[{field_path:"reported_quantity_temperature",visual_clarity:"ambiguous",alternate_readings:[]}],[]).level,"red");
+  assert.equal(classify("fuel_density",doc,"fuel_release",[],[]).level,"yellow");
+  assert.equal(ctx.window.__warningTargets("Cross-check discrepancy: reported_quantity_unit, fuel_density — fuel volume density mass; verify the original.","reported_quantity"),false);
+  assert.equal(ctx.window.__warningTargets("Cross-check discrepancy: reported_quantity_unit, fuel_density — fuel volume density mass; verify the original.","fuel_density"),true);
+  assert.equal(ctx.window.__warningTargets("Needs verification: lines[0].quantity has slight uncertainty source evidence.","lines[0].quantity"),true);
+  assert.equal(ctx.window.__warningTargets("Needs verification: lines[10].quantity has slight uncertainty source evidence.","lines[0].quantity"),false);
+  assert.match(ramp,/normalizedData\.issues\.filter\(issue=>issue\.requires_review!==false\)/);
+});
