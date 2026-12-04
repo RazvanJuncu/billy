@@ -602,6 +602,55 @@ function reconcileFlightRegistration(doc){
   return [{field_path:"flight_number",original,value:null,
     reason:"same_registration_in_flight_field",matched_registration:registration}];
 }
+// Fleet identity is distinct from syntactic registration normalization.
+const FLEET_TYPES={
+  "YR-WNT":"C56X","YR-DSR":"G200","YR-WHO":"HDJT","YR-DDN":"E55P",
+  "YR-WSF":"SF50","YR-NKA":"SF50","YR-BIG":"BE40"
+};
+function fleetTypeEvidence(doc){
+  // Fuel form's explicit aircraft type, never free text or an inferred model.
+  const entries=(doc.handwritten_entries||[]).filter(row=>
+    /^(?:tip(?:ul)?\s+(?:avion|aeronava)|aircraft\s+type)(?:\s*\/\s*aircraft\s+type)?$/i.test(
+      String(row.label||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim()));
+  const types=[...new Set(entries.map(row=>String(row.transcription||"").trim().toUpperCase()))];
+  return entries.length&&entries.every(row=>row.legibility==="clear")&&types.length===1&&
+    Object.values(FLEET_TYPES).includes(types[0])?types[0]:null;
+}
+function fleetIdentity(doc,regions=[],allowCorrection=false){
+  const raw=doc.aircraft_registration;
+  if(!raw)return null;
+  const reg=canonicalRegistration(raw).value;
+  const observed=romanianRegistrationInFlight(raw);
+  const type=fleetTypeEvidence(doc);
+  const fleet=Object.keys(FLEET_TYPES);
+  const exact=reg&&fleet.includes(reg);
+  const flightReg=romanianRegistrationInFlight(doc.flight_number);
+  const flightConflict=Boolean(flightReg&&flightReg!==observed);
+  const close=observed?fleet.filter(candidate=>
+    [...candidate].filter((letter,i)=>letter!==observed[i]).length===1):[];
+  const compatible=type?close.filter(candidate=>FLEET_TYPES[candidate]===type):close;
+  const candidates=exact?[reg]:compatible.length?compatible:close;
+  const base={field_path:"aircraft_registration",original:raw,observed_type:type,candidates,
+    suggested_registration:candidates.length===1?candidates[0]:null,
+    fleet:fleet.map(registration=>({registration,type:FLEET_TYPES[registration]}))};
+  if(exact&&(!type||FLEET_TYPES[reg]===type)&&!flightConflict)
+    return {...base,status:"matched",value:reg};
+  const source=regions.filter(row=>row.field_path==="aircraft_registration");
+  const supported=source.length>0&&source.every(row=>row.visual_clarity==="clear"&&
+    romanianRegistrationInFlight(row.transcription)===observed&&
+    (row.alternate_readings||[]).every(value=>[observed,compatible[0]].includes(romanianRegistrationInFlight(value))));
+  if(allowCorrection&&!exact&&!flightConflict&&close.length===1&&compatible.length===1&&type&&supported){
+    doc.aircraft_registration=compatible[0];
+    return {...base,status:"corrected",value:compatible[0],reason:"unique_one_character_fleet_match_and_aircraft_type"};
+  }
+  return {...base,status:"needs_review",value:null,reason:flightConflict?"conflicting_registration_in_flight":
+    exact?"aircraft_type_conflicts_with_fleet_registration":candidates.length===1?"possible_fleet_match":"registration_not_resolved_in_fleet"};
+}
+function fleetExtractionContext(profile){
+  return ["fuel_release","fuel_invoice","handling_invoice","catering_bill","aircraft_supplies_invoice","crew_expense_receipt","pax_gifts_receipt"].includes(profile)?
+    " Fleet reference (registration: aircraft type): "+Object.entries(FLEET_TYPES).map(([reg,type])=>reg+" "+type).join(", ")+
+    ". Use this only to distinguish plausible visible characters and separate registrations from flight numbers. Preserve literal evidence and alternate readings; never invent a registration or assume every aircraft is in this fleet.":"";
+}
 function canonicalFlight(raw){
   if(romanianRegistrationInFlight(raw))
     return {value:null,status:"ambiguous",reason:"Aircraft registration in Flight field; confirm a real flight number or mark it absent."};
@@ -2353,6 +2402,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
       {text:INSTRUCTIONS+" Extraction profile: "+profile+". Expense category: "+
         classification.expense_category+". "+PROFILE_INSTRUCTIONS[profile]+
         (profile==="handling_invoice"&&!nestedPrimary?CROSS_CHECK_PROMPT:profile==="handling_invoice"?" Return cross_check_evidence=[].":"")+
+        fleetExtractionContext(profile)+
         " The classification name does not justify inferring text not present on the paper."+
         (nestedPrimary?" IMPORTANT: A separate document is physically attached/overlaid on this PRIMARY page. "+
           "Extract only the large underlying PRIMARY document. Ignore all data printed on the smaller overlaid paper. "+
@@ -2401,6 +2451,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     return timedError("The AI engine returned an invalid structured document. Try another scan.",502);
   }
   const semanticCorrections=reconcileFlightRegistration(fields);
+  const fleetAssessment=fleetIdentity(fields,regions,true);
+  if(fleetAssessment?.status==="corrected")semanticCorrections.push({field_path:"aircraft_registration",original:fleetAssessment.original,value:fleetAssessment.value,reason:fleetAssessment.reason,observed_type:fleetAssessment.observed_type});
   // Visual date rereading and public entity checks examine independent
   // fields. Running them concurrently preserves every safety check while
   // reducing their combined wall time to approximately the slower call.
@@ -2432,6 +2484,14 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   const warnings=validate(fields,type,regions,profile,crossContext);
   warnings.push(...reviewVerificationWarnings(reviewPlan));
   const normalized=normalizeDocument(fields,type,profile,regions);
+  if(fleetAssessment?.status==="needs_review"){
+    const message="Aircraft registration needs fleet verification. Select the matching aircraft or explicitly verify an external registration.";
+    warnings.push("Needs verification: aircraft_registration — "+message);
+    normalized.issues.push({field_path:"aircraft_registration",code:"fleet_identity",message});
+    normalized.status="needs_review";
+    delete normalized.values.aircraft_registration;
+    if(normalized.fields.aircraft_registration){normalized.fields.aircraft_registration.value=null;normalized.fields.aircraft_registration.status="ambiguous";normalized.fields.aircraft_registration.reason=message;}
+  }
   crossContext.report.promotions=mathematicalConfidence(fields,type,profile,regions,warnings,normalized,crossContext.report);
   timing.mark("validation_ms",validationStarted);
   const usage={
@@ -2450,7 +2510,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     review_metadata:{classification,extraction_profile_version:"1.2",external_checks:externalChecks,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
-      date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,
+      date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
       inference:timing.snapshot().inference,
       ...(nestedPrimary?{nested_primary:true}:{})},
@@ -2475,7 +2535,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     validation_warnings:warnings,usage,regions,confidence:null,external_checks:externalChecks,
     confidence_promotions:auditSaved?promotionPaths(crossContext.report,type):[],
     review_verification:reviewPlan?{date_paths:reviewPlan.date_paths,entity_paths:reviewPlan.entity_paths}:null,
-    normalized_data:normalized,semantic_corrections:semanticCorrections,
+    normalized_data:normalized,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,
     translation,
     handwriting_training_capture_enabled:false
 
@@ -2728,6 +2788,11 @@ async function approve(req,principal){
   if(data.document_type==="fuel_release"&&checked.delivery_date&&
     approvedNormalized.issues.some(i=>i.field_path==="delivery_date"))
     return error("Enter the verified delivery date in YYYY-MM-DD format before approval.",409);
+  const finalFleet=fleetIdentity(checked,source.regions_data||[],false);
+  if(finalFleet?.status==="needs_review"&&!operatorVerified.has("aircraft_registration"))
+    return error("Verify aircraft registration against the fleet or explicitly confirm an external aircraft before approval.",409);
+  if(source.review_metadata?.fleet_assessment?.status==="needs_review"&&!operatorVerified.has("aircraft_registration"))
+    return error("Confirm the aircraft selection before approval.",409);
   if(romanianRegistrationInFlight(checked.flight_number))
     return error("Flight contains an aircraft registration. Enter the actual flight number or mark it absent.",409);
   if(source.review_metadata?.normalization?.extracted?.fields?.due_date?.resolution==="same_page_invoice_date_order_and_chronology"&&
@@ -2753,6 +2818,7 @@ async function approve(req,principal){
     origin:"operator_confirmation",
     verification_policy:"operator_final_no_ai_recheck",
     field_provenance:provenance,
+    approved_fleet_assessment:finalFleet?{...finalFleet,operator_verified:operatorVerified.has("aircraft_registration")}:null,
     normalization:{...(source.review_metadata?.normalization||{}),version:NORMALIZATION_VERSION,
       approved:approvedNormalized},
     ...(confidenceAudit?{confidence_engine:confidenceAudit}:{})
