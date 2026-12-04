@@ -383,7 +383,7 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
   const reviewed={...prediction.fuel_release,meter_finish:"4303225",delivery_date:"2024-04-13"};
   const approval=await handler(call("/api/vision/approve","POST",{
     headers:{...authHeaders,"Content-Type":"application/json"},
-    body:JSON.stringify({extraction_id:prediction.extraction_id,document_type:"fuel_release",document:reviewed,confirmed:true})
+    body:JSON.stringify({extraction_id:prediction.extraction_id,document_type:"fuel_release",document:reviewed,confirmed:true,manual_confirmations:["aircraft_registration"]})
   }));
   assert.equal(approval.status,200);
   assert.ok((await approval.json()).validation_warnings.some(w=>w.includes("Meter mismatch")));
@@ -751,7 +751,7 @@ test("Fuel Releases retain raw handwritten labels and text, adding English meani
   const approved=await handler(call("/api/vision/approve","POST",{
     headers:{...authHeaders,"Content-Type":"application/json"},
     body:JSON.stringify({extraction_id:parsed.extraction_id,document_type:"fuel_release",
-      document:{...parsed.fuel_release,delivery_date:"2026-11-08"},confirmed:true})
+      document:{...parsed.fuel_release,delivery_date:"2026-11-08"},confirmed:true,manual_confirmations:["aircraft_registration"]})
   }));
   assert.equal(approved.status,200);
   assert.equal(stored.get(parsed.extraction_id).extracted_data.delivery_date,"08/11/2026");
@@ -837,4 +837,41 @@ test("Malformed confidence audit is ignored, not trusted or used to gate approva
   }));
   assert.equal(approved.status,200);
   assert.equal(Object.hasOwn(stored.get(doc.extraction_id).review_metadata,"confidence_engine"),false);
+});
+
+
+test("Fuel fleet identity automatically resolves DDH to DDN with E55P corroboration, no operator or extra AI call",async()=>{
+  const fuelDoc={release_number:"0118658",supplier_name:"EUROSPEED",operator_name:"MY JET",
+    airport:"BBU",aircraft_registration:"YR-DDH",flight_number:"YRDDH",delivery_date:"25/11/26",
+    fuel_type:"Jet A1",requested_quantity:null,delivered_quantity:"1508",quantity_unit:"litres",
+    truck_identifier:"SV08",fueler_name:null,receiver_name:null,meter_start:"87803870",meter_finish:"87805378",
+    handwritten_entries:[{label:"Tip avion / Aircraft Type",transcription:"E55P",legibility:"clear",interpreted_as:null}],notes:[]};
+  const regions=[{field_path:"aircraft_registration",page:1,box_2d:[363,429,383,535],
+    transcription:"YR-DDH",visual_clarity:"slight_uncertainty",script_type:"handwritten",
+    alternate_readings:["YR-DDN"],visual_reason:"Last letter handwritten"}];
+  const {handler,call,stored}=mockBackend({fuelDoc,regions});
+  const form=new FormData();
+  form.append("file",new File([new Uint8Array([255,216,50])],"fuel.jpg",{type:"image/jpeg"}));
+  form.append("document_type","fuel_release");
+  const response=await handler(call("/api/vision/extract","POST",{body:form}));
+  assert.equal(response.status,200);
+  const parsed=await response.json();
+  assert.equal(parsed.fuel_release.aircraft_registration,"YR-DDN");
+  assert.equal(parsed.fuel_release.flight_number,null);
+  assert.equal(parsed.fleet_assessment.status,"corrected");
+  assert.equal(parsed.fleet_assessment.original,"YR-DDH");
+  assert.equal(parsed.normalized_data.values.aircraft_registration,"YR-DDN");
+  assert.equal(parsed.regions[0].transcription,"YR-DDH");
+  assert.ok(!parsed.validation_warnings.some(w=>w.includes("aircraft_registration")));
+  assert.ok(parsed.semantic_corrections.some(c=>c.field_path==="aircraft_registration"&&c.original==="YR-DDH"));
+  const approval=await handler(call("/api/vision/approve","POST",{
+    headers:{...authHeaders,"Content-Type":"application/json"},
+    body:JSON.stringify({extraction_id:parsed.extraction_id,document_type:"fuel_release",
+      document:parsed.fuel_release,confirmed:true,manual_confirmations:[]})
+  }));
+  assert.equal(approval.status,200);
+  const saved=stored.get(parsed.extraction_id);
+  assert.equal(saved.reviewed_data.aircraft_registration,"YR-DDN");
+  assert.equal(saved.review_metadata.fleet_assessment.original,"YR-DDH");
+  assert.equal(saved.review_metadata.approved_fleet_assessment.operator_verified,false);
 });
