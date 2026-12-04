@@ -27,7 +27,7 @@ const scope={
    unknown_card:0,without_card:0}),
  Date,Math,Map,Set,Object,Intl,RegExp,Number,JSON
 };
-vm.runInNewContext(edge.slice(start,end)+
+vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","site/airport-intelligence.js"),"utf8")+edge.slice(start,end)+
  "\nthis.plan=piggyPlan;this.select=piggySelect;this.report=piggyAnalyticsResult;"+
  "this.expenses=piggyAnalyticsExpenses;this.cards=piggyAnalyticsCards;"+
  "this.schema=PIGGY_PLAN_SCHEMA;this.followup=piggyFollowup;",scope);
