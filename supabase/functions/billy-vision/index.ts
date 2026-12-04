@@ -2290,7 +2290,27 @@ async function runReviewVerification(req,principal){
 
 // Opt-in progress stream for interactive scans. Existing JSON clients and
 // background jobs use the same extraction pipeline without streaming.
-function streamExtraction(req,principal,authMs){
+async function streamExtraction(req,principal,authMs){
+  // Supabase's gateway may stop forwarding a request body when the response
+  // begins. Fully consume the multipart upload BEFORE creating the SSE stream.
+  // Pass the parsed form and original timer into the shared pipeline; do not
+  // reconstruct the request, read the network body twice, or call the AI twice.
+  const timing=extractionTimer(authMs);
+  if(!providerKey())return error("The AI engine is not configured on the server.",503);
+  if(!(req.headers.get("content-type")||"").startsWith("multipart/form-data"))
+    return error("Upload a document using multipart form data.",400);
+  const declared=Number(req.headers.get("content-length")||0);
+  if(declared>MAX_BYTES+1024*1024)return error("Vision file must be 10 MiB or smaller.",413);
+  const readStarted=(typeof performance==="undefined"?Date.now():performance.now());
+  let form;
+  try{form=await req.formData();}
+  catch{
+    timing.mark("file_read_ms",readStarted);
+    const trace=timing.snapshot();
+    console.warn("Billy upload body incomplete",JSON.stringify({status:400,server_total_ms:trace.server_total_ms,stages_ms:trace.stages_ms,calls:trace.calls}));
+    return json({detail:"Document upload was incomplete or invalid. Please retry the upload.",processing_timing:trace},400);
+  }
+  const prepared={form,timing,readStarted};
   const encoder=new TextEncoder();
   let open=true;
   const stream=new ReadableStream({
@@ -2302,7 +2322,7 @@ function streamExtraction(req,principal,authMs){
       };
       void (async()=>{
         try{
-          const response=await extract(req,principal,authMs,null,stage=>emit({type:"stage",stage}));
+          const response=await extract(req,principal,authMs,null,stage=>emit({type:"stage",stage}),prepared);
           emit({type:"result",status:response.status,body:await response.json()});
         }catch(e){
           console.error("Billy Vision streamed extraction error:",e instanceof Error?e.message:"unknown");
@@ -2319,8 +2339,8 @@ function streamExtraction(req,principal,authMs){
     "Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin, Accept","X-Accel-Buffering":"no"
   }});
 }
-async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{}){
-  const timing=extractionTimer(authMs);
+async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{},prepared=null){
+  const timing=prepared?.timing||extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
     const trace=timing.snapshot();
     // Safe for Supabase logs: timings and call counts only, no file/user data.
@@ -2338,8 +2358,14 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const declared=Number(req.headers.get("content-length")||0);
   if(declared>MAX_BYTES+1024*1024)return timedError("Vision file must be 10 MiB or smaller.",413);
   onStage("preparing");
-  const readStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  const form=await req.formData(),file=form.get("file"),requestedType=form.get("document_type")||"auto";
+  const readStarted=prepared?.readStarted??(typeof performance==="undefined"?Date.now():performance.now());
+  let form;
+  try{form=prepared?prepared.form:await req.formData();}
+  catch{
+    timing.mark("file_read_ms",readStarted);
+    return timedError("Document upload was incomplete or invalid. Please retry the upload.",400);
+  }
+  const file=form.get("file"),requestedType=form.get("document_type")||"auto";
   const tier=form.get("inference_tier");
   if(tier!==null&&!["standard","priority"].includes(tier))return timedError("Invalid inference tier.",400);
   timing.serviceTier=backgroundJobId?"standard":tier==="priority"?"priority":"standard";
@@ -5397,7 +5423,7 @@ Deno.serve(async req=>{
     if(suffix==="/api/vision/document-map")return await mapPdfDocuments(req);
     if(suffix==="/api/vision/extract"){
       if((req.headers.get("Accept")||"").split(",").some(value=>value.trim()==="text/event-stream"))
-        return streamExtraction(req,principal,authenticationMs);
+        return await streamExtraction(req,principal,authenticationMs);
       return await extract(req,principal,authenticationMs);
     }
     if(suffix==="/api/vision/review-verification")return await runReviewVerification(req,principal);
