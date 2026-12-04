@@ -669,6 +669,102 @@ function fuelMeasurementProof(doc,regions=[]){
     [["delivered_volume_temperature",vt],["density_temperature",dt],["reported_quantity_temperature",rt]].every(([p,v])=>source(p,x=>canonicalFuelTemperature(x).value,v));
   return {volume,density,reported,reportedUnit,calculationBasis,sameBasis,product,tolerance,numericMatch,words,canCorrect};
 }
+// Confidence Arbitration 1.0: independent corroboration of a SOURCE reading,
+// not a physical conversion or an invented unit. This rule only promotes the
+// existing, slightly uncertain kg reading; it cannot change L into kg.
+function corroborateReportedMassUnit(doc,regions){
+  if(canonicalUnit(doc.reported_quantity_unit).value!=="kg"||
+    canonicalUnit(doc.quantity_unit).value!=="L"||
+    !/^jet\s*a\s*[- ]?\s*1$/i.test(String(doc.fuel_type||"").trim()))return null;
+  const density=canonicalDensity(doc.fuel_density);
+  const rawDensity=String(doc.fuel_density??"").trim();
+  const unqualified=/^0[.,]\d{2,4}$/.test(rawDensity)?canonicalNumber(rawDensity).value:null;
+  const d=density.status==="ok"?density.value:unqualified;
+  // This narrow numerical window is a corroboration heuristic, not a fuel
+  // specification or a default density/unit assigned to the document.
+  if(typeof d!=="number"||d<.7||d>.9)return null;
+  const v=canonicalNumber(doc.delivered_quantity).value,m=canonicalNumber(doc.reported_quantity).value;
+  const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish);
+  const words=fuelWords(doc.fuel_quantity_words);
+  if(!Number.isSafeInteger(v)||v<=0||!Number.isSafeInteger(m)||m<=0||
+    start===null||finish===null||finish-start!==v||!words||words.value!==v||
+    (words.unit&&words.unit!=="L"))return null;
+  const expected=v*d;
+  // Respect printed decimal precision, allowing integer mass rounding.
+  const precision=rawDensity.match(/[.,](\d{2,4})(?=\s|$)/)?.[1].length;
+  if(!precision)return null;
+  const tolerance=.5+v*.5*10**(-precision);
+  if(Math.abs(expected-m)>tolerance)return null;
+  const rows=path=>regions.filter(r=>r.field_path===path);
+  const localized=r=>Number.isInteger(r.page)&&r.page>0&&Array.isArray(r.box_2d)&&r.box_2d.length===4&&
+    r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1]&&
+    ["printed","handwritten","mixed"].includes(r.script_type);
+  const integer=raw=>{
+    const s=String(raw??"").trim();
+    // A terminal full stop following an integer is punctuation, not a decimal.
+    return canonicalNumber(/^\d+\.$/.test(s)?s.slice(0,-1):s).value;
+  };
+  const observations=[
+    ["delivered_quantity",integer,v],
+    ["meter_start",parseMeter,start],["meter_finish",parseMeter,finish],
+    ["fuel_density",x=>density.status==="ok"?canonicalDensity(x).value:
+      /^0[.,]\d{2,4}$/.test(String(x??"").trim())?canonicalNumber(x).value:null,d],
+    ["reported_quantity",integer,m],
+    ["fuel_quantity_words",x=>{const p=fuelWords(x);return p&&(!p.unit||p.unit==="L")?p.value:null;},v]
+  ];
+  const operands=[];
+  for(const [path,parse,value] of observations){
+    const evidence=rows(path);
+    if(!evidence.length||!evidence.every(r=>localized(r)&&r.visual_clarity==="clear"&&
+      Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&parse(r.transcription)===value))return null;
+    operands.push(...evidence.map(r=>({path,...r})));
+  }
+  const unitRows=rows("reported_quantity_unit");
+  if(!unitRows.length||!unitRows.some(r=>r.visual_clarity==="slight_uncertainty")||
+    !unitRows.every(r=>localized(r)&&["clear","slight_uncertainty"].includes(r.visual_clarity)&&
+      canonicalUnit(r.transcription).value==="kg"&&Array.isArray(r.alternate_readings)&&
+      r.alternate_readings.every(a=>canonicalUnit(a).value==="kg")))return null;
+  operands.push(...unitRows.map(r=>({path:"reported_quantity_unit",...r})));
+  // A repeated crop is not an independent reading.
+  for(let i=0;i<operands.length;i++)for(let j=i+1;j<operands.length;j++){
+    const a=operands[i],b=operands[j];
+    if(a.path!==b.path&&a.page===b.page&&Math.max(a.box_2d[0],b.box_2d[0])<Math.min(a.box_2d[2],b.box_2d[2])&&
+      Math.max(a.box_2d[1],b.box_2d[1])<Math.min(a.box_2d[3],b.box_2d[3]))return null;
+  }
+  const volumeUnits=rows("quantity_unit");
+  if(volumeUnits.some(r=>r.visual_clarity!=="clear"||canonicalUnit(r.transcription).value!=="L"||
+    (r.alternate_readings||[]).some(a=>canonicalUnit(a).value!=="L")))return null;
+  // Reject conflicting raw labels or explicit competing unit readings.
+  if((doc.handwritten_entries||[]).some(row=>{
+    if(!["reported_quantity","reported_quantity_unit"].includes(row.interpreted_as))return false;
+    const label=String(row.label||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+    const reading=String(row.transcription||"").trim();
+    return row.legibility!=="clear"||/\b(?:volume|volum|litri|litres|liters)\b/.test(label)||
+      /(?:\d|\s)(?:l|litri|litres|liters)$/i.test(reading)||
+      (row.interpreted_as==="reported_quantity_unit"&&canonicalUnit(reading).value!=="kg");
+  }))return null;
+  return {field_path:"reported_quantity_unit",value:"kg",signal:"unit_reading_corroboration",
+    rule:"fuel_mass_reading_convergence",support:["visual_kg_reading","distinct_numeric_crops","meter_arithmetic","written_quantity","numerical_mass_pattern"],
+    numerical_pattern:{volume:v,density_reading:d,reported_quantity:m,product:expected,difference:Math.abs(expected-m),tolerance},
+    density_unit_explicit:density.status==="ok",physical_conversion_certified:false};
+}
+function confidenceArbitration(doc,type,regions,warnings,normalized,report){
+  const decisions=[];
+  if(type==="fuel_release"){
+    const proposal=corroborateReportedMassUnit(doc,regions);
+    const dependencies=["reported_quantity_unit","reported_quantity","fuel_density","delivered_quantity","quantity_unit","fuel_quantity_words","meter_start","meter_finish"];
+    if(proposal&&!(normalized?.issues||[]).some(i=>i.requires_review!==false&&dependencies.includes(i.field_path))&&
+      !(report?.checks||[]).some(c=>c.status==="conflict"&&c.paths?.some(p=>dependencies.includes(p)))&&
+      !warnings.some(w=>dependencies.some(p=>String(w).includes(p))&&!/^Needs verification: reported_quantity_unit has slight uncertainty source evidence/.test(w))){
+      decisions.push(proposal);
+    }
+  }
+  return {version:"1.0",decisions};
+}
+function clearArbitratedWarnings(warnings,arbitration){
+  if(arbitration.decisions.some(d=>d.rule==="fuel_mass_reading_convergence"))
+    for(let i=warnings.length-1;i>=0;i--)if(/^Needs verification: reported_quantity_unit has slight uncertainty source evidence/.test(warnings[i]))warnings.splice(i,1);
+}
 function reconcileFuelUnit(doc,regions){
   const proof=fuelMeasurementProof(doc,regions);
   if(!proof.canCorrect)return null;
@@ -2727,6 +2823,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     delete normalized.values.aircraft_registration;
     if(normalized.fields.aircraft_registration){normalized.fields.aircraft_registration.value=null;normalized.fields.aircraft_registration.status="ambiguous";normalized.fields.aircraft_registration.reason=message;}
   }
+  const arbitration=confidenceArbitration(fields,type,regions,warnings,normalized,crossContext.report);
+  clearArbitratedWarnings(warnings,arbitration);
   crossContext.report.promotions=mathematicalConfidence(fields,type,profile,regions,warnings,normalized,crossContext.report);
   timing.mark("validation_ms",validationStarted);
   const usage={
@@ -2746,7 +2844,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.0":"1.2",external_checks:externalChecks,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
-      date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,
+      date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
       inference:timing.snapshot().inference,
       ...(nestedPrimary?{nested_primary:true}:{})},
@@ -2771,7 +2869,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     validation_warnings:warnings,usage,regions,confidence:null,external_checks:externalChecks,
     confidence_promotions:auditSaved?promotionPaths(crossContext.report,type):[],
     review_verification:reviewPlan?{date_paths:reviewPlan.date_paths,entity_paths:reviewPlan.entity_paths}:null,
-    normalized_data:normalized,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,
+    normalized_data:normalized,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
     translation,
     handwriting_training_capture_enabled:false
 
@@ -3058,6 +3156,10 @@ async function approve(req,principal){
   // Never confuse operator approval with independent source corroboration.
   crossContext.report.promotions=mathematicalConfidence(checked,data.document_type,
     source.review_metadata?.classification?.profile,source.regions_data||[],warnings,approvedNormalized,crossContext.report);
+  const finalArbitration=confidenceArbitration(checked,data.document_type,source.regions_data||[],warnings,approvedNormalized,crossContext.report);
+  const staleArbitration=(source.review_metadata?.confidence_arbitration?.decisions||[]).find(d=>!operatorVerified.has(d.field_path)&&!finalArbitration.decisions.some(f=>f.field_path===d.field_path&&f.rule===d.rule&&f.value===d.value));
+  if(staleArbitration)return error("Confidence corroboration changed. Verify "+staleArbitration.field_path+" before approval.",409);
+  clearArbitratedWarnings(warnings,finalArbitration);
   const finalPromotions=new Set(promotionPaths(crossContext.report,data.document_type));
   const originalPromotions=new Set(promotionPaths(sourceCrossAudit.report,data.document_type));
   // A client cannot retain an automatic green decision whose original proof
@@ -3073,6 +3175,7 @@ async function approve(req,principal){
     origin:"operator_confirmation",
     verification_policy:"operator_final_no_ai_recheck",
     field_provenance:provenance,
+    approved_confidence_arbitration:finalArbitration,
     approved_fleet_assessment:finalFleet?{...finalFleet,operator_verified:operatorVerified.has("aircraft_registration")}:null,
     normalization:{...(source.review_metadata?.normalization||{}),version:NORMALIZATION_VERSION,
       approved:approvedNormalized},
