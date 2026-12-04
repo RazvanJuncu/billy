@@ -541,13 +541,29 @@
       else if(pending)feedback.textContent="You can check the grey fields yourself or continue when Billy finishes.";
       else feedback.textContent="Review complete. Operator-verified fields are blue. Ready to approve.";
     }
+    const isFuelDate=path=>type==="fuel_release"&&path==="delivery_date";
+    const isoDate=raw=>{
+      const m=String(raw??"").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if(!m||+m[1]<1900||+m[1]>2100)return "";
+      const d=new Date(Date.UTC(+m[1],+m[2]-1,+m[3]));
+      return d.getUTCFullYear()===+m[1]&&d.getUTCMonth()+1===+m[2]&&d.getUTCDate()===+m[3]?m[0]:"";
+    };
     function setEditMode(enabled){
       editMode=enabled;
+      if(enabled&&isFuelDate(selected)){
+        const raw=valueAt(doc,selected);
+        const canonical=normalizedData?.fields?.[selected];
+        fieldInput.type="date";fieldInput.min="1900-01-01";fieldInput.max="2100-12-31";
+        fieldInput.value=isoDate(raw)||(String(raw??"").trim()===canonical?.raw?isoDate(canonical.value):"");
+        fieldInput.setAttribute("aria-label","Confirm delivery calendar date");
+        reason.hidden=false;reason.textContent="Original reading: "+(raw||"not available")+". Select the actual delivery date shown on the document.";
+      }else if(!enabled){fieldInput.type="text";fieldInput.value=valueAt(doc,selected)??"";fieldInput.setAttribute("aria-label","Field value");}
+      
       const missing=!substantive(valueAt(doc,selected));
       fieldInput.hidden=!enabled;
       currentValue.hidden=enabled||missing;
       currentCaption.hidden=enabled||missing;
-      fieldConfirm.textContent=enabled?(missing?"Save value":"Save correction"):missing?"Enter value":"Correct";
+      fieldConfirm.textContent=enabled?(isFuelDate(selected)?"Confirm date":missing?"Save value":"Save correction"):missing?"Enter value":"Correct";
       fieldConfirm.disabled=!enabled&&!missing&&!substantive(valueAt(doc,selected));
       fieldEdit.textContent=enabled?"Cancel edit":missing?"Not on document":"Edit";
       if(enabled)fieldInput.focus();
@@ -656,6 +672,7 @@
       reason.textContent=entry.reason+(pair?
         " Original ("+String(translation.source_language||"source").toUpperCase()+
         "): "+pair.source_text+". English result: "+pair.english_text+".":"");
+      const dateProof=(result.semantic_corrections||[]).find(c=>c.field_path===path&&c.reason==="same_day_fuel_date_order"&&c.value===originalValue);
       const canonical=normalizedData?.fields?.[path];
       const canShow=canonical&&canonical.value!==null&&canonical.value!==undefined&&
         String(valueAt(doc,path)??"").trim()===canonical.raw&&
@@ -664,6 +681,7 @@
       normalizedHint.textContent=canShow?(path==="aircraft_registration"&&String(displayed)===String(canonical.value)?
         "Original OCR: "+canonical.raw:"Inventory format: "+String(canonical.value)+
         (canonical.unit?" "+canonical.unit:"")):"";
+      if(dateProof){normalizedHint.hidden=false;normalizedHint.textContent="Original OCR: "+dateProof.original+" · Date order resolved using scan day "+dateProof.reference_day+"."; }
       const region=regions.find(item=>item.field_path===path&&
         window.BillyQuickVerifyCrop?.validRegion(item));
       sourceTitle.textContent=region?
@@ -702,6 +720,8 @@
     fieldNotPresent.addEventListener("click",()=>{
       if(!selected)return;
       const path=selected;
+      if(isFuelDate(path)&&substantive(valueAt(doc,path))&&
+        !window.confirm("A delivery date was read on this document. Only mark it absent if no date actually appears. Remove the date?"))return;
       // "Absent" is an operator assertion, never an AI reading or a guessed empty value.
       saveValue(path,null);
       notOnDocument.add(path);
@@ -725,7 +745,11 @@
         reason.hidden=false;reason.textContent="Select a fleet aircraft above, or use Edit to explicitly verify an external registration.";
         return;
       }
-      if(!value){feedback.textContent="Enter a value using Edit, or mark it Not on document.";return;}
+      if(!value){
+        if(isFuelDate(path)){reason.hidden=false;reason.textContent="Select a valid calendar date before confirming.";fieldInput.focus();}
+        else feedback.textContent="Enter a value using Edit, or mark it Not on document.";
+        return;
+      }
       if(path==="flight_number"&&/^YR[-\s]?[A-Z]{3}$/i.test(value.normalize("NFKC").replace(/[\u2010-\u2015]/g,"-"))){
         reason.hidden=false;
         reason.textContent="This is an aircraft registration, not a flight number. Enter the actual flight number, or choose Not on document.";
@@ -741,7 +765,7 @@
           date.getUTCFullYear()!==+match[1]||date.getUTCMonth()+1!==+match[2]||date.getUTCDate()!==+match[3]){
           if(!editMode)setEditMode(true);
           reason.hidden=false;
-          reason.textContent="Confirm the actual calendar date in YYYY-MM-DD format (e.g. 2026-11-27).";
+          reason.textContent="Original reading: "+String(valueAt(doc,path)??"")+". Select a valid calendar date before confirming.";
           return;
         }
       }

@@ -556,6 +556,24 @@ function canonicalDate(raw){
     return {value:null,status:"invalid",reason:"Calendar day does not exist."};
   return {value:[year,String(month).padStart(2,"0"),String(day).padStart(2,"0")].join("-"),status:"ok"};
 }
+// Same-day context resolves date order, never uncertain handwriting or missing digits.
+function fuelSameDayDate(raw,regions,referenceDay){
+  const read=String(raw??"").normalize("NFKC").trim();
+  if(canonicalDate(read).status!=="ambiguous")return null;
+  const match=read.match(/^(\d{1,2})(\/|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
+  if(!match)return null;
+  const a=+match[1],b=+match[3],year=match[4].length===2?2000+(+match[4]):+match[4];
+  if(a<1||a>12||b<1||b>12||a===b||match[4].length===2&&+match[4]>49)return null;
+  const iso=(d,m)=>[year,String(m).padStart(2,"0"),String(d).padStart(2,"0")].join("-");
+  const candidates=[iso(a,b),iso(b,a)];
+  if(!candidates.includes(referenceDay)||canonicalDate(referenceDay).status!=="ok")return null;
+  const rows=(regions||[]).filter(r=>r.field_path==="delivery_date");
+  const equivalent=v=>String(v??"").normalize("NFKC").trim().replace(/\s+/g," ")===read.replace(/\s+/g," ");
+  if(!rows.length||!rows.every(r=>Number.isInteger(r.page)&&r.page>0&&Array.isArray(r.box_2d)&&r.box_2d.length===4&&
+    r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1]&&
+    r.visual_clarity==="clear"&&equivalent(r.transcription)&&Array.isArray(r.alternate_readings)&&r.alternate_readings.every(equivalent)))return null;
+  return {field_path:"delivery_date",original:read,value:referenceDay,reason:"same_day_fuel_date_order",reference_day:referenceDay,candidates};
+}
 function canonicalRegistration(raw){
   const name=String(raw??"").normalize("NFKC").replace(/[\u2010-\u2015]/g,"-").trim().toUpperCase();
   const domestic=name.match(/^YR[-\s]?([A-Z0-9]{3})$/);
@@ -589,12 +607,14 @@ function fuelWords(raw){
   // Strict integer grammar; reject unknown words, repeated scales and mixed units.
   let s=String(raw??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim().replace(/[-,]/g," ").replace(/\s+/g," ");
   s=s.replace(/\bomie\b/g,"o mie").replace(/\bunasuta\b/g,"una suta");
+  const splitTens={doua:"douazeci",trei:"treizeci",patru:"patruzeci",cinci:"cincizeci",sase:"saizeci",sai:"saizeci",sapte:"saptezeci",opt:"optzeci",noua:"nouazeci"};
+  s=s.replace(/\b(doua|trei|patru|cinci|sase|sai|sapte|opt|noua) zeci\b/g,(_,word)=>splitTens[word]);
   const suffix=s.match(/\s+(litri|litru|litres?|liters?|kilograme?|kilograms?|kg)$/);
   const unit=suffix?(/^(?:kg|kilo)/.test(suffix[1])?"kg":"L"):null;
   if(suffix)s=s.slice(0,-suffix[0].length).trim();
   const en=["zero","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen"];
   const ro=["zero","unu","doi","trei","patru","cinci","sase","sapte","opt","noua","zece","unsprezece","doisprezece","treisprezece","paisprezece","cincisprezece","saisprezece","saptesprezece","optsprezece","nouasprezece"];
-  const romanian=/(?:^| )(?:o|un|una|doua|doi|mie|mii|suta|sute|si|de|trei|patru|cinci|sase|sapte|opt|noua|zece|zeci|[a-z]+sprezece)(?: |$)/.test(s);
+  const romanian=/(?:^| )(?:o|un|una|doua|doi|mie|mii|suta|sute|si|de|trei|patru|cinci|sase|sapte|opt|noua|zece|zeci|[a-z]+zeci|[a-z]+sprezece)(?: |$)/.test(s);
   const ones=Object.fromEntries((romanian?ro:en).map((w,i)=>[w,i]));
   if(romanian)Object.assign(ones,{o:1,un:1,una:1,doua:2,douasprezece:12});
   const tens=romanian?{douazeci:20,treizeci:30,patruzeci:40,cincizeci:50,saizeci:60,saptezeci:70,optzeci:80,nouazeci:90}:{twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90};
@@ -2669,6 +2689,7 @@ async function streamExtraction(req,principal,authMs){
   }});
 }
 async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{},prepared=null){
+  const scanDay=assistantDay();
   const timing=prepared?.timing||extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
     const trace=timing.snapshot();
@@ -2841,7 +2862,14 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   }
   onStage("checking");
   const semanticCorrections=reconcileFlightRegistration(fields);
-  if(type==="fuel_release")semanticCorrections.push(...reconcileFuelReadings(fields,regions));
+  if(type==="fuel_release"){
+    semanticCorrections.push(...reconcileFuelReadings(fields,regions));
+    const dateProof=fuelSameDayDate(fields.delivery_date,regions,scanDay);
+    if(dateProof){
+      fields.delivery_date=dateProof.value;
+      semanticCorrections.push(dateProof);
+    }
+  }
   const fuelUnitCorrection=type==="fuel_release"?reconcileFuelUnit(fields,regions):null;
   if(fuelUnitCorrection)semanticCorrections.push(fuelUnitCorrection);
   const fleetAssessment=fleetIdentity(fields,regions,true);
@@ -3189,6 +3217,14 @@ async function approve(req,principal){
   if(data.document_type==="fuel_release"&&checked.delivery_date&&
     approvedNormalized.issues.some(i=>i.field_path==="delivery_date"))
     return error("Enter the verified delivery date in YYYY-MM-DD format before approval.",409);
+  // Context was captured at extraction, not approval: midnight and delayed review
+  // cannot silently change the original resolution.
+  const dayProof=(source.review_metadata?.semantic_corrections||[]).find(c=>c.reason==="same_day_fuel_date_order");
+  if(dayProof&&!operatorVerified.has("delivery_date")){
+    const proof=fuelSameDayDate(dayProof.original,source.regions_data||[],dayProof.reference_day);
+    if(!proof||proof.value!==checked.delivery_date)
+      return error("Verify the delivery date before approval.",409);
+  }
   // Re-evaluate the exact extraction evidence if a recovered field is retained
   // without manual confirmation. Never trust a client-supplied correction.
   for(const correction of source.review_metadata?.semantic_corrections||[]){

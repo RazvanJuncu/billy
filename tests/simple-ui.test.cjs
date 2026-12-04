@@ -357,7 +357,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
   assert.match(html,/documents-hub\.js\?v=1\.5\.5/);
-  assert.match(sw,/billydpi-orbit-v158-fleet-photos/);
+  assert.match(sw,/billydpi-orbit-v159-date-review/);
 });
 
 
