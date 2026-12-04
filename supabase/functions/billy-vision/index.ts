@@ -2288,7 +2288,38 @@ async function runReviewVerification(req,principal){
   }
 }
 
-async function extract(req,principal,authMs=0,backgroundJobId=null){
+// Opt-in progress stream for interactive scans. Existing JSON clients and
+// background jobs use the same extraction pipeline without streaming.
+function streamExtraction(req,principal,authMs){
+  const encoder=new TextEncoder();
+  let open=true;
+  const stream=new ReadableStream({
+    start(controller){
+      const emit=event=>{
+        if(!open)return;
+        try{controller.enqueue(encoder.encode("data: "+JSON.stringify(event)+"\n\n"));}
+        catch{open=false;}
+      };
+      void (async()=>{
+        try{
+          const response=await extract(req,principal,authMs,null,stage=>emit({type:"stage",stage}));
+          emit({type:"result",status:response.status,body:await response.json()});
+        }catch(e){
+          console.error("Billy Vision streamed extraction error:",e instanceof Error?e.message:"unknown");
+          emit({type:"result",status:503,body:{detail:"Billy Vision is temporarily unavailable. Check the server logs."}});
+        }finally{
+          if(open){open=false;controller.close();}
+        }
+      })();
+    },
+    cancel(){open=false;}
+  });
+  return new Response(stream,{headers:{
+    "Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-store, no-transform",
+    "Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin, Accept","X-Accel-Buffering":"no"
+  }});
+}
+async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{}){
   const timing=extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
     const trace=timing.snapshot();
@@ -2306,6 +2337,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   // A 10 MiB file becomes larger when parsed. Refuse oversized bodies early.
   const declared=Number(req.headers.get("content-length")||0);
   if(declared>MAX_BYTES+1024*1024)return timedError("Vision file must be 10 MiB or smaller.",413);
+  onStage("preparing");
   const readStarted=(typeof performance==="undefined"?Date.now():performance.now());
   const form=await req.formData(),file=form.get("file"),requestedType=form.get("document_type")||"auto";
   const tier=form.get("inference_tier");
@@ -2361,6 +2393,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   const classificationStarted=(typeof performance==="undefined"?Date.now():performance.now());
   let classification,classificationInput="original";
   const override=form.get("profile_override");
+  if(override===null&&requestedType==="auto")onStage("categorizing");
   if(override!==null){
     try{classification=manualClassification(override,form.get("category_override")||"unknown");}
     catch{return timedError("Invalid manual classification.",400);}
@@ -2416,6 +2449,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
       maxOutputTokens:16384,thinkingConfig:{thinkingLevel:"LOW"}},
     store:false,...(timing.serviceTier==="priority"?{serviceTier:"priority"}:{})
   };
+  onStage("extracting");
   timing.count("extraction_calls");
   const extractionStarted=(typeof performance==="undefined"?Date.now():performance.now());
   const google=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+extractionModel+":generateContent",{
@@ -2450,6 +2484,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     console.error("Gemini invalid structured response",String(e).slice(0,180));
     return timedError("The AI engine returned an invalid structured document. Try another scan.",502);
   }
+  onStage("checking");
   const semanticCorrections=reconcileFlightRegistration(fields);
   const fleetAssessment=fleetIdentity(fields,regions,true);
   if(fleetAssessment?.status==="corrected")semanticCorrections.push({field_path:"aircraft_registration",original:fleetAssessment.original,value:fleetAssessment.value,reason:fleetAssessment.reason,observed_type:fleetAssessment.observed_type});
@@ -2504,6 +2539,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
     total_tokens:response.usageMetadata?.totalTokenCount??null
   };
   const id=backgroundJobId||extractId();
+  onStage("saving");
   const saveStarted=(typeof performance==="undefined"?Date.now():performance.now());
   await database(principal,"POST","document_records",{},{
     id,organization_id:principal.organization_id,created_by:principal.user_id,
@@ -5359,7 +5395,11 @@ Deno.serve(async req=>{
     if(suffix==="/api/vision/assistant")return await assistantAsk(req,principal);
     if(suffix==="/api/vision/assistant-source")return await assistantSource(req,principal);
     if(suffix==="/api/vision/document-map")return await mapPdfDocuments(req);
-    if(suffix==="/api/vision/extract")return await extract(req,principal,authenticationMs);
+    if(suffix==="/api/vision/extract"){
+      if((req.headers.get("Accept")||"").split(",").some(value=>value.trim()==="text/event-stream"))
+        return streamExtraction(req,principal,authenticationMs);
+      return await extract(req,principal,authenticationMs);
+    }
     if(suffix==="/api/vision/review-verification")return await runReviewVerification(req,principal);
     if(suffix==="/api/vision/recheck")return await recheck(req,principal);
     if(suffix==="/api/vision/approve")return await approve(req,principal);
