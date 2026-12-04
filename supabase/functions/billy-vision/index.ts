@@ -636,7 +636,7 @@ function fleetIdentity(doc,regions=[],allowCorrection=false){
   if(exact&&(!type||FLEET_TYPES[reg]===type)&&!flightConflict)
     return {...base,status:"matched",value:reg};
   const source=regions.filter(row=>row.field_path==="aircraft_registration");
-  const supported=source.length>0&&source.every(row=>row.visual_clarity==="clear"&&
+  const supported=source.length>0&&source.every(row=>["clear","slight_uncertainty"].includes(row.visual_clarity)&&
     romanianRegistrationInFlight(row.transcription)===observed&&
     (row.alternate_readings||[]).every(value=>[observed,compatible[0]].includes(romanianRegistrationInFlight(value))));
   if(allowCorrection&&!exact&&!flightConflict&&close.length===1&&compatible.length===1&&type&&supported){
@@ -649,7 +649,7 @@ function fleetIdentity(doc,regions=[],allowCorrection=false){
 function fleetExtractionContext(profile){
   return ["fuel_release","fuel_invoice","handling_invoice","catering_bill","aircraft_supplies_invoice","crew_expense_receipt","pax_gifts_receipt"].includes(profile)?
     " Fleet reference (registration: aircraft type): "+Object.entries(FLEET_TYPES).map(([reg,type])=>reg+" "+type).join(", ")+
-    ". Use this only to distinguish plausible visible characters and separate registrations from flight numbers. Preserve literal evidence and alternate readings; never invent a registration or assume every aircraft is in this fleet.":"";
+    ". Use this to distinguish registrations from flight numbers. For aircraft_registration and its source region, return the actual visible reading, even if it is not in the fleet; do not silently replace it with a fleet candidate. Preserve alternate readings. Never invent or assume an aircraft belongs to this fleet.":"";
 }
 function canonicalFlight(raw){
   if(romanianRegistrationInFlight(raw))
@@ -2482,6 +2482,10 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   const validationStarted=(typeof performance==="undefined"?Date.now():performance.now());
   const crossContext={evidence:crossEvidence};
   const warnings=validate(fields,type,regions,profile,crossContext);
+  if(fleetAssessment?.status==="corrected"){
+    // Only the localized visual-uncertainty warning is resolved by the fleet proof.
+    for(let i=warnings.length-1;i>=0;i--)if(/^Needs verification: aircraft_registration has slight uncertainty source evidence/.test(warnings[i]))warnings.splice(i,1);
+  }
   warnings.push(...reviewVerificationWarnings(reviewPlan));
   const normalized=normalizeDocument(fields,type,profile,regions);
   if(fleetAssessment?.status==="needs_review"){
@@ -2789,6 +2793,14 @@ async function approve(req,principal){
     approvedNormalized.issues.some(i=>i.field_path==="delivery_date"))
     return error("Enter the verified delivery date in YYYY-MM-DD format before approval.",409);
   const finalFleet=fleetIdentity(checked,source.regions_data||[],false);
+  const fleetProof=source.review_metadata?.fleet_assessment;
+  if(fleetProof?.status==="corrected"&&!operatorVerified.has("aircraft_registration")){
+    const proofDoc={...checked,aircraft_registration:fleetProof.original};
+    const proof=fleetIdentity(proofDoc,source.regions_data||[],true);
+    if(proof?.status!=="corrected"||proof.value!==canonicalRegistration(checked.aircraft_registration).value)
+      return error("Aircraft fleet corroboration changed. Verify the registration before approval.",409);
+    for(let i=warnings.length-1;i>=0;i--)if(/^Needs verification: aircraft_registration has slight uncertainty source evidence/.test(warnings[i]))warnings.splice(i,1);
+  }
   if(finalFleet?.status==="needs_review"&&!operatorVerified.has("aircraft_registration"))
     return error("Verify aircraft registration against the fleet or explicitly confirm an external aircraft before approval.",409);
   if(source.review_metadata?.fleet_assessment?.status==="needs_review"&&!operatorVerified.has("aircraft_registration"))
