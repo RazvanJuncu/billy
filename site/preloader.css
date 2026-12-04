@@ -62,11 +62,16 @@
 .billy-splash.is-leaving{opacity:0;visibility:hidden;pointer-events:none}
 .billy-work-loader{
   position:fixed;inset:0;z-index:150;
-  display:grid;place-items:center;background:#050607
+  display:grid;place-items:center;background:#050607;
+  /* Orbit pivot y=206, radius=188, moving circle radius=63.
+     Full lower extent relative to the SVG center: (206+188+63-137)/274.
+     Round up to reserve the entire swept area at each symbol size. */
+  --billy-work-orbit-below:72px;
+  --billy-work-status-gap:22px;
 }
 .billy-work-loader .billy-loader-symbol{width:65px;height:61px}
 .billy-work-status{
-  position:absolute;top:calc(50% + 55px);left:20px;right:20px;
+  position:absolute;top:calc(50% + var(--billy-work-orbit-below) + var(--billy-work-status-gap));left:20px;right:20px;
   margin:0;text-align:center;color:#a6a9ad;font-size:13px;font-weight:450;
   letter-spacing:.01em;line-height:1.5;pointer-events:none;
 }
@@ -75,6 +80,7 @@
 @media(max-width:600px){
   .billy-splash .billy-loader-symbol{width:78px;height:73px}
   .billy-splash-name{font-size:27px}
+  .billy-work-loader{--billy-work-orbit-below:64px}
   .billy-work-loader .billy-loader-symbol{width:58px;height:54px}
 }
 @media(prefers-reduced-motion:reduce){
