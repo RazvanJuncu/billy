@@ -127,8 +127,15 @@
     if(targeted)return targeted[1].toLowerCase()===path.toLowerCase();
     const cross=line.match(/^Cross-check discrepancy:\s*(.*?)\s+—/i);
     if(cross)return cross[1].split(",").some(p=>p.trim()===path);
-    const token=value=>value.replace(/[.*+?^\x24{}()|[\]\\]/g,"\\  function classification(path,doc,type,regions,warnings,profile="generic_invoice",originalSourceText=null) {");
-    const contains=value=>new RegExp("(^|[^a-z0-9_\\[\\]])"+token(value)+"(?=$|[^a-z0-9_\\[\\]])","i").test(line);
+    const text=line.toLowerCase();
+    const boundary=c=>!c||!/[\w[\]]/.test(c);
+    const contains=value=>{
+      const needle=value.toLowerCase();
+      for(let i=text.indexOf(needle);i>=0;i=text.indexOf(needle,i+1)){
+        if(boundary(text[i-1])&&boundary(text[i+needle.length]))return true;
+      }
+      return false;
+    };
     return contains(path)||contains(path.replaceAll("_"," "));
   }
   function classification(path,doc,type,regions,warnings,profile="generic_invoice",originalSourceText=null) {
