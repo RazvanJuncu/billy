@@ -154,6 +154,7 @@ function exportRawJSON(){
     document_type:documentType,source_sha256:sha,extraction_id:extractId,
     model:auditMeta?.model||null,classification:auditMeta?.classification||null,document:original,
     normalized_data:auditMeta?.normalized_data||null,
+    semantic_corrections:auditMeta?.semantic_corrections||[],
     original_validation_warnings:auditMeta?.warnings||[],
     translation:auditMeta?.translation||null,
     evidence_regions:auditMeta?.regions||[]
@@ -165,6 +166,7 @@ function exportJSON(){
     schema_version:"0.7",approved:true,document_type:documentType,
     classification:auditMeta?.classification||null,document:draft,original_extraction:original,
     normalized_data:approvalResult?.normalized_data||null,
+    semantic_corrections:auditMeta?.semantic_corrections||[],
     changes_from_original:auditChanges(),
     original_validation_warnings:auditMeta?.warnings||[],
     review_validation_warnings:approvalResult?.validation_warnings||[],
@@ -213,7 +215,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
    :invoiceLineKeys;
  original=structuredClone(source);draft=structuredClone(source);sha=result.source_sha256;
  extractId=result.extraction_id;api=endpoint;getHeaders=authHeaders;approved=false;approvalResult=null;
- auditMeta={model:result.model||null,classification:structuredClone(classification),warnings:structuredClone(result.validation_warnings||[]),regions:structuredClone(result.regions||[]),translation:structuredClone(result.translation||null),normalized_data:structuredClone(result.normalized_data||null)};
+ auditMeta={model:result.model||null,classification:structuredClone(classification),warnings:structuredClone(result.validation_warnings||[]),regions:structuredClone(result.regions||[]),translation:structuredClone(result.translation||null),normalized_data:structuredClone(result.normalized_data||null),semantic_corrections:structuredClone(result.semantic_corrections||[])};
  const root=$("formattedOutput");root.replaceChildren();root.hidden=false;root.classList.add("vision-review");
  const title=node("div","review-intro");
  title.append(node("span","review-eyebrow","BILLYDPI / VERIFIED DOCUMENT WORKFLOW"),node("h3","review-title","Review "+profileTitle),node("p","review-note",classification?"Category: "+String(classification.expense_category||"unknown").replaceAll("_"," ")+
