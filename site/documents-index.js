@@ -255,7 +255,7 @@
       const section=el("section","billy-doc-group billy-doc-month");
       const header=el("button","billy-doc-group-title");header.type="button";
       header.setAttribute("aria-expanded",String(expanded));
-      const count=el("span","billy-doc-count",String(group.count));
+      const count=el("span","billy-doc-count",String(group.count)+(state.navigation?" loaded":""));
       count.title=group.count+" loaded document"+(group.count===1?"":"s")+", including attachments";
       header.append(el("span","",monthLabel(group.key)),count,el("span","billy-doc-chevron","›"));
       const content=el("div","billy-doc-group-content");content.hidden=!expanded;
@@ -308,13 +308,15 @@
       window.BillyDocumentsHub?.render(state,navigate);
       return;
     }
-    const needle=state.query.toLocaleLowerCase();
+    const needle=state.query.trim().toLocaleLowerCase();
+    const searchInput=state.host.querySelector(".billy-doc-search");
+    if(searchInput)searchInput.placeholder=state.navigation?"Search loaded documents…":"Search documents…";
     const filtered=families.filter(family=>{
       const nodes=[family.root,...family.children];
       if(!needle)return true;
       return nodes.some(node=>{
         const d=node.__billyDocument;if(!d)return false;
-        return [d.title,d.aircraft,d.service,d.airport,d.vendor,d.amount,d.status,d.search].join(" ").toLocaleLowerCase().includes(needle);
+        return [d.title,d.aircraft,d.service,d.airport,d.vendor,d.amount,d.status,d.search,d.archiveDate,monthLabel(monthKey(d.archiveDate))].join(" ").toLocaleLowerCase().includes(needle);
       });
     }).sort((a,b)=>state.descending?
       b.root.__billyDocument.date-a.root.__billyDocument.date:
@@ -349,7 +351,7 @@
         return a.localeCompare(b);
       }).forEach(key=>{
         const section=el("section","billy-doc-group");
-        const groupId=groupKey+":"+key,expanded=state.opened.has(groupId);
+        const groupId=groupKey+":"+key,expanded=Boolean(needle)||state.opened.has(groupId);
         const header=el("button","billy-doc-group-title");header.type="button";header.setAttribute("aria-expanded",String(expanded));
         const count=el("span","billy-doc-count",String(groups.get(key).length)),chevron=el("span","billy-doc-chevron","›");
         if(groupKey==="flight"){
