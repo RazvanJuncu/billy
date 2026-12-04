@@ -389,3 +389,80 @@ test("Work status clears the full orbit sweep on desktop and mobile",()=>{
   assert.match(loader,/top:calc\(50% \+ var\(--billy-work-orbit-below\) \+ var\(--billy-work-status-gap\)\)/);
   assert.match(html,/preloader\.css\?v=1\.4\.0/);
 });
+
+
+test("Decorative processing tiles accumulate on alternating sides and reset without delaying review",()=>{
+  const vm=require("node:vm");
+  function harness(reduced=false){
+    let now=0,id=0;
+    const timers=new Map();
+    const bank=()=>({children:[],append(tile){this.children.push(tile);},replaceChildren(){this.children=[];}});
+    const banks=[bank(),bank()];
+    const texture={hidden:true,querySelectorAll:()=>banks};
+    const status={textContent:"Processing document"};
+    const classes=new Set();
+    const orbit={addEventListener(){},removeEventListener(){}};
+    const work={hidden:true,querySelector(selector){
+      return selector===".billy-work-texture"?texture:selector===".billy-work-status"?status:orbit;
+    },classList:{add:v=>classes.add(v),remove:v=>classes.delete(v)}};
+    const splash={hidden:true,querySelector:()=>null,classList:{add(){}}};
+    const window={matchMedia:()=>({matches:reduced}),addEventListener(){},
+      setTimeout(fn,delay){const key=++id;timers.set(key,{fn,at:now+delay});return key;},
+      clearTimeout(key){timers.delete(key);}};
+    const document={readyState:"loading",documentElement:{dataset:{}},
+      getElementById:key=>key==="billySplash"?splash:work,
+      createElement:()=>({className:""}),body:{setAttribute(){},removeAttribute(){}}};
+    const tick=ms=>{
+      const end=now+ms;
+      for(;;){
+        const next=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];
+        if(!next)break;
+        const [key,t]=next;now=t.at;timers.delete(key);t.fn();
+      }
+      now=end;
+    };
+    vm.runInNewContext(read("site/preloader.js"),{window,document});
+    return {loader:window.BillyLoader,tick,banks,texture,status,work};
+  }
+  const h=harness();
+  const counts=()=>h.banks.map(b=>b.children.length);
+  h.loader.startWork("image","Preparing photo");
+  h.tick(5000);
+  assert.deepEqual(counts(),[0,0],"No decorative tiles during photo preparation");
+  h.loader.endWork("image");
+  h.loader.startWork("ai","Processing document");
+  h.tick(10000);
+  assert.deepEqual(counts(),[5,5]);
+  assert.ok(h.banks.every(b=>b.children.every(t=>t.className==="billy-work-tile")));
+  h.loader.setWorkStatus("ai","Extracting information…");
+  assert.equal(h.status.textContent,"Extracting information…");
+  h.loader.startWork("ai","Checking information…");
+  h.tick(2000);
+  assert.deepEqual(counts(),[6,6],"Repeated status/start does not restart texture");
+  h.loader.endWork("ai");
+  h.tick(1000);
+  assert.deepEqual(counts(),[6,6],"Stops creating tiles as soon as processing ends");
+  h.tick(2690);
+  assert.equal(h.work.hidden,true,"The existing settle watchdog remains unchanged");
+  assert.equal(h.texture.hidden,true);
+  assert.deepEqual(counts(),[0,0]);
+  h.loader.startWork("ai","Processing document");
+  h.tick(100000);
+  assert.deepEqual(counts(),[32,32],"Long operations have bounded DOM");
+  h.loader.endWork("ai");
+  h.loader.startWork("ai","Processing next document");
+  assert.deepEqual(counts(),[0,0],"A new scan starts from empty");
+  h.tick(1000);
+  assert.deepEqual(counts(),[1,0]);
+  const reduced=harness(true);
+  reduced.loader.startWork("ai","Processing document");
+  reduced.tick(10000);
+  assert.equal(reduced.texture.hidden,true);
+  assert.deepEqual(reduced.banks.map(b=>b.children.length),[0,0]);
+  const css=read("site/preloader.css");
+  assert.match(html,/class="billy-work-texture" aria-hidden="true" hidden/);
+  assert.match(css,/\.billy-work-texture\{[\s\S]*?pointer-events:none/);
+  assert.match(css,/\.billy-work-loader>\.billy-loader-symbol,\.billy-work-status\{z-index:1\}/);
+  assert.match(css,/top:calc\(50% \+ var\(--billy-work-orbit-below\) \+ var\(--billy-work-status-gap\) \+ 52px\)/);
+  assert.match(css,/\.billy-work-tile-bank\{[\s\S]*?transform:scaleY\(-1\)/);
+});
