@@ -1,15 +1,15 @@
 /* Billy Uploaded Documents visual hub. All aircraft are explicit fleet entries.
-   Photos are intentionally unconfigured until approved image assets exist. */
+   Fleet photos are supplied aircraft-specific assets. */
 (() => {
   "use strict";
   const fleet=[
-    {registration:"YR-WNT",model:"Cessna 560XL Citation XLS+",photo:null},
-    {registration:"YR-DSR",model:"Gulfstream G200",photo:null},
-    {registration:"YR-WHO",model:"Honda Aircraft",photo:null},
-    {registration:"YR-DDN",model:"Embraer Phenom 300E",photo:null},
-    {registration:"YR-WSF",model:"Cirrus SF50",photo:null},
-    {registration:"YR-NKA",model:"Cirrus SF50",photo:null},
-    {registration:"YR-BIG",model:"Raytheon Beechjet 400A",photo:null}
+    {registration:"YR-WNT",model:"Cessna 560XL Citation XLS+",photo:"./fleet/yr-wnt.webp"},
+    {registration:"YR-DSR",model:"Gulfstream G200",photo:"./fleet/yr-dsr.webp"},
+    {registration:"YR-WHO",model:"Honda Aircraft",photo:"./fleet/yr-who.webp"},
+    {registration:"YR-DDN",model:"Embraer Phenom 300E",photo:"./fleet/yr-ddn.webp"},
+    {registration:"YR-WSF",model:"Cirrus SF50",photo:"./fleet/yr-wsf.webp"},
+    {registration:"YR-NKA",model:"Cirrus SF50",photo:"./fleet/yr-nka.webp"},
+    {registration:"YR-BIG",model:"Raytheon Beechjet 400A",photo:"./fleet/yr-big.webp"}
   ];
   const views=["All","Aircraft","Services","Airports","Vendors","Flights"];
   const glyphs={
@@ -88,13 +88,16 @@
   }
   function photoBlock(aircraft,hero=false){
     const photo=make("div",hero?"billy-fleet-hero-image":"billy-fleet-photo");
+    const placeholder=()=>{
+      photo.replaceChildren(icon("Aircraft","billy-fleet-placeholder"));
+      photo.setAttribute("aria-label","Aircraft photo unavailable");
+    };
     if(aircraft.photo){
-      const img=make("img");img.src=aircraft.photo;img.alt=aircraft.registration;
-      img.loading="lazy";photo.append(img);
-    }else{
-      photo.append(icon("Aircraft","billy-fleet-placeholder"));
-      photo.setAttribute("aria-label","Aircraft photo not added yet");
-    }
+      const img=make("img");img.alt=aircraft.registration+" aircraft photo";
+      img.loading="lazy";img.decoding="async";
+      img.addEventListener("error",placeholder,{once:true});
+      photo.append(img);img.src=aircraft.photo;
+    }else placeholder();
     return photo;
   }
   function render(state,navigate){

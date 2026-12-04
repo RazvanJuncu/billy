@@ -230,7 +230,7 @@ test("Uploaded Documents defaults to a visual hub with no recent documents",()=>
   assert.match(css,/#simpleUploaded\[data-billy-doc-view="Home"\] #simpleDocumentsList/);
   assert.match(hub,/if\(state.mode==="Home"\)/);
   assert.match(hub,/if\(state.mode!=="Aircraft"\)return/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.4/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.5/);
 });
 test("Fleet is explicitly registered; no OCR-constructed aircraft cards",()=>{
   const hub=read("site/documents-hub.js");
@@ -239,7 +239,10 @@ test("Fleet is explicitly registered; no OCR-constructed aircraft cards",()=>{
     assert.ok(hub.includes('registration:"'+reg+'"'),"Missing fleet aircraft: "+reg);
   }
   assert.equal((hub.match(/registration:"YR-[A-Z]{3}"/g)||[]).length,7);
-  assert.match(hub,/photo:null/);
+  for(const reg of ["yr-wnt","yr-dsr","yr-who","yr-ddn","yr-wsf","yr-nka","yr-big"]){
+    assert.ok(hub.includes('photo:"./fleet/'+reg+'.webp"'));
+  }
+  assert.match(hub,/registration:"Unassigned",model:"Unmatched documents",photo:null/);
   assert.match(hub,/const unmatched=state\.records\.filter/);
   assert.match(index,/knownAircraft\.has\(aircraft\)/);
   assert.match(hub,/billy-fleet-card/);
@@ -261,7 +264,7 @@ test("Uploaded Documents has neutral headings and only one proper back chevron",
   assert.match(hub,/Airports:\["M20 10c0 5/);
   assert.match(hub,/Vendors:\["M20\.6 13\.1/);
   assert.match(hub,/All:\["M8 3h11/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.4/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.5/);
 });
 
 test("Homepage retains a four-zone hierarchy: greeting, Financial, New, Uploaded",()=>{
@@ -348,13 +351,13 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
   assert.match(css,/body\[data-billy-screen\] \.studio-header\{[\s\S]*?padding:0 max\(24px,5vw\)!important/);
   assert.match(css,/body\[data-billy-screen="home"\] \.billy-artonomy-credit\{[\s\S]*?left:max\(24px,5vw\)/);
   assert.doesNotMatch(css,/\.billy-artonomy-credit\{[\s\S]*?position:static/);
-  assert.match(html,/simple\.css\?v=2\.5\.9/);
+  assert.match(html,/simple\.css\?v=2\.5\.10/);
 });
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
-  assert.match(html,/documents-hub\.js\?v=1\.5\.4/);
-  assert.match(sw,/billydpi-orbit-v157-monthly-archive/);
+  assert.match(html,/documents-hub\.js\?v=1\.5\.5/);
+  assert.match(sw,/billydpi-orbit-v158-fleet-photos/);
 });
 
 
@@ -366,7 +369,7 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="3"\],[\s\S]*?\.billy-hub-grid\[data-count="6"\]\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
-  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.9/);
+  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.10/);
 });
 
 
@@ -509,4 +512,18 @@ test("Archive retains category groups, lazy month rendering and cumulative pagin
   assert.match(index,/\[\.\.\.state.records,\.\.\.incoming\]/);
   assert.match(flow,/renderUploaded\(result.next_offset,true\)/);
   assert.match(flow,/end\(list,append\)/);
+});
+
+test("Fleet photographs preserve aspect ratio and original aircraft framing",()=>{
+  const hub=read("site/documents-hub.js"),css=read("site/simple.css"),sw=read("site/sw.js");
+  assert.match(css,/\.billy-fleet-photo img,\.billy-fleet-hero-image img\{[^}]*object-fit:contain;object-position:center/);
+  assert.match(hub,/img.addEventListener\("error",placeholder,\{once:true\}\)/);
+  const fs=require("node:fs"),path=require("node:path");
+  for(const reg of ["yr-wnt","yr-dsr","yr-who","yr-ddn","yr-wsf","yr-nka","yr-big"]){
+    const asset="fleet/"+reg+".webp";
+    const bytes=fs.readFileSync(path.join(__dirname,"..","site",asset));
+    assert.equal(bytes.toString("ascii",0,4),"RIFF");
+    assert.equal(bytes.toString("ascii",8,12),"WEBP");
+    assert.ok(sw.includes('"./'+asset+'"'));
+  }
 });

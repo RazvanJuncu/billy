@@ -1078,7 +1078,7 @@ body[data-billy-screen="uploaded"] .simple-document-delete::after{
 .billy-fleet-card:hover{transform:translateY(-4px);background:#2a2c30!important;box-shadow:0 12px 30px #0005}
 .billy-fleet-card:active{transform:scale(.985)}
 .billy-fleet-photo{height:145px;width:100%;background:#303338;display:grid;place-items:center;overflow:hidden}
-.billy-fleet-photo img,.billy-fleet-hero-image img{width:100%;height:100%;object-fit:cover}
+.billy-fleet-photo img,.billy-fleet-hero-image img{display:block;width:100%;height:100%;min-width:0;min-height:0;object-fit:contain;object-position:center}
 .billy-fleet-placeholder{width:59px;height:59px;color:#a3a9b1;opacity:.73}
 .billy-fleet-card-info{display:flex;flex-direction:column;gap:5px;padding:14px 16px 17px}
 .billy-fleet-registration{font-size:15px;font-weight:690;letter-spacing:.01em}
