@@ -354,7 +354,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
   assert.match(html,/documents-hub\.js\?v=1\.5\.4/);
-  assert.match(sw,/billydpi-orbit-v155-jar-texture/);
+  assert.match(sw,/billydpi-orbit-v156-peripheral-texture/);
 });
 
 
@@ -387,7 +387,7 @@ test("Work status clears the full orbit sweep on desktop and mobile",()=>{
   }
   assert.match(loader,/--billy-work-status-gap:22px/);
   assert.match(loader,/top:calc\(50% \+ var\(--billy-work-orbit-below\) \+ var\(--billy-work-status-gap\)\)/);
-  assert.match(html,/preloader\.css\?v=1\.4\.0/);
+  assert.match(html,/preloader\.css\?v=1\.4\.1/);
 });
 
 
@@ -411,7 +411,7 @@ test("Decorative processing tiles accumulate on alternating sides and reset with
       clearTimeout(key){timers.delete(key);}};
     const document={readyState:"loading",documentElement:{dataset:{}},
       getElementById:key=>key==="billySplash"?splash:work,
-      createElement:()=>({className:""}),body:{setAttribute(){},removeAttribute(){}}};
+      createElement:()=>({className:"",style:{values:{},setProperty(k,v){this.values[k]=v;}}}),body:{setAttribute(){},removeAttribute(){}}};
     const tick=ms=>{
       const end=now+ms;
       for(;;){
@@ -433,6 +433,10 @@ test("Decorative processing tiles accumulate on alternating sides and reset with
   h.loader.startWork("ai","Processing document");
   h.tick(10000);
   assert.deepEqual(counts(),[5,5]);
+  for(const bank of h.banks){
+    const rows=bank.children.map(t=>Number(t.style.values["--tile-row"]));
+    assert.ok(Math.max(...rows)-Math.min(...rows)>=5,"Early tiles span the screen height");
+  }
   assert.ok(h.banks.every(b=>b.children.every(t=>t.className==="billy-work-tile")));
   h.loader.setWorkStatus("ai","Extracting information…");
   assert.equal(h.status.textContent,"Extracting information…");
@@ -449,6 +453,10 @@ test("Decorative processing tiles accumulate on alternating sides and reset with
   h.loader.startWork("ai","Processing document");
   h.tick(100000);
   assert.deepEqual(counts(),[32,32],"Long operations have bounded DOM");
+  for(const bank of h.banks)for(const prefix of ["--tile-","--tile-mobile-"]){
+    const slots=bank.children.map(t=>t.style.values[prefix+"row"]+":"+t.style.values[prefix+"column"]);
+    assert.equal(new Set(slots).size,32,"Each tile uses a unique fixed position on desktop and mobile");
+  }
   h.loader.endWork("ai");
   h.loader.startWork("ai","Processing next document");
   assert.deepEqual(counts(),[0,0],"A new scan starts from empty");
@@ -463,6 +471,10 @@ test("Decorative processing tiles accumulate on alternating sides and reset with
   assert.match(html,/class="billy-work-texture" aria-hidden="true" hidden/);
   assert.match(css,/\.billy-work-texture\{[\s\S]*?pointer-events:none/);
   assert.match(css,/\.billy-work-loader>\.billy-loader-symbol,\.billy-work-status\{z-index:1\}/);
-  assert.match(css,/top:calc\(50% \+ var\(--billy-work-orbit-below\) \+ var\(--billy-work-status-gap\) \+ 52px\)/);
-  assert.match(css,/\.billy-work-tile-bank\{[\s\S]*?transform:scaleY\(-1\)/);
+  assert.match(css,/top:max\(16px,env\(safe-area-inset-top\)\);bottom:max\(16px,env\(safe-area-inset-bottom\)\)/);
+  assert.match(css,/grid-template-rows:repeat\(8,minmax\(0,1fr\)\)/);
+  assert.match(css,/grid-template-rows:repeat\(16,minmax\(0,1fr\)\)/);
+  assert.match(css,/mask-image:linear-gradient\(to right/);
+  assert.match(css,/mask-image:linear-gradient\(to left/);
+  assert.doesNotMatch(css,/transform:scaleY\(-1\)/);
 });
