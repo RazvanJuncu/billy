@@ -1106,3 +1106,57 @@ test("Confidence arbitration accepts an existing slightly uncertain kg reading w
   assert.equal(saved.review_metadata.normalization.approved.fuel.calculated_mass_kg,null);
   assert.equal(googlePrompts.length,1);
 });
+
+
+test("Latest Eurospeed-style upload recovers clear fields and terminal integer punctuation without certifying competing units",async()=>{
+  const fuelDoc={release_number:"TEST-RECOVERY",supplier_name:"EUROSPEED",operator_name:"MY JET",
+    airport:"BBU",aircraft_registration:"YR-DDN",flight_number:"YRDDN",delivery_date:"25/11/26",
+    fuel_type:"Jet A1",delivered_quantity:"1508",quantity_unit:"Litres",meter_start:"87803870",meter_finish:"87805378",
+    fuel_density:"0,813",delivered_volume_temperature:"5°C",reported_quantity:"1226.",reported_quantity_unit:"kg",
+    reported_quantity_temperature:"15°C",aircraft_type:"E55P",fuel_quantity_words:"omie cinci sute opt",
+    fuel_temperature:null,receiver_name:null,fueler_name:null,
+    handwritten_entries:[
+      {label:"Livrat la temperatura de / Delivered at Temperature",transcription:"5°",legibility:"clear",interpreted_as:"delivered_volume_temperature"},
+      {label:"Cantitate la 15°C / Quantity at 15°C",transcription:"1226. kg",legibility:"uncertain",interpreted_as:"reported_quantity"},
+      {label:"Signature Pilot / Airline Representative",transcription:"MEL",legibility:"clear",interpreted_as:null},
+      {label:"Certificăm că produsele sus-menționate...",transcription:"CRĂCIUN CLAUDIU",legibility:"clear",interpreted_as:null}
+    ],notes:[]};
+  const paths=["aircraft_registration","aircraft_type","delivery_date","delivered_quantity","fuel_density","reported_quantity","reported_quantity_unit","fuel_quantity_words","meter_start","meter_finish","delivered_volume_temperature"];
+  const regions=paths.map((field_path,i)=>({field_path,page:1,box_2d:[i*30,10,i*30+20,50],
+    transcription:field_path==="delivered_volume_temperature"?"5°":fuelDoc[field_path],
+    visual_clarity:field_path==="reported_quantity_unit"?"slight_uncertainty":"clear",
+    script_type:"handwritten",alternate_readings:field_path==="reported_quantity_unit"?["l"]:[]}));
+  const {handler,call,stored,googlePrompts}=mockBackend({fuelDoc,regions});
+  const form=new FormData();form.append("file",new File([new Uint8Array([255,216,54])],"fuel.jpg",{type:"image/jpeg"}));
+  form.append("document_type","fuel_release");
+  const response=await handler(call("/api/vision/extract","POST",{body:form}));
+  assert.equal(response.status,200);
+  const parsed=await response.json();
+  assert.equal(parsed.fuel_release.reported_quantity,"1226");
+  assert.equal(parsed.fuel_release.receiver_name,"MEL");
+  assert.equal(parsed.fuel_release.fuel_temperature,"5°C");
+  assert.equal(parsed.fuel_release.fueler_name,null,"A generic certification paragraph does not identify a fueler");
+  assert.equal(parsed.fuel_release.handwritten_entries[1].transcription,"1226. kg");
+  assert.equal(parsed.regions.find(r=>r.field_path==="reported_quantity").transcription,"1226.");
+  assert.equal(parsed.normalized_data.fuel.reported_quantity,1226);
+  assert.equal(parsed.normalized_data.fuel.calculated_mass_kg,null);
+  assert.equal(parsed.normalized_data.issues.some(i=>i.field_path==="reported_quantity"),false);
+  assert.equal(parsed.semantic_corrections.find(c=>c.reason==="terminal_integer_punctuation").original,"1226.");
+  assert.equal(parsed.semantic_corrections.filter(c=>c.reason==="structured_handwriting_recovery").length,2);
+  assert.equal(parsed.confidence_arbitration.decisions.length,0);
+  assert.ok(parsed.validation_warnings.some(w=>w.includes("reported_quantity_unit")));
+  const approve=(document,manual_confirmations=["reported_quantity_unit"])=>handler(call("/api/vision/approve","POST",{
+    headers:{...authHeaders,"Content-Type":"application/json"},
+    body:JSON.stringify({extraction_id:parsed.extraction_id,document_type:"fuel_release",document,confirmed:true,manual_confirmations})
+  }));
+  const stale=await approve({...parsed.fuel_release,receiver_name:"OTHER"});
+  assert.equal(stale.status,409);
+  assert.match((await stale.json()).detail,/Recovered source reading changed/);
+  const approved=await approve(parsed.fuel_release);
+  assert.equal(approved.status,200);
+  const saved=stored.get(parsed.extraction_id);
+  assert.equal(saved.reviewed_data.reported_quantity,"1226");
+  assert.equal(saved.reviewed_data.receiver_name,"MEL");
+  assert.equal(saved.review_metadata.normalization.approved.fuel.reported_mass_kg,1226);
+  assert.equal(googlePrompts.length,1);
+});
