@@ -233,8 +233,10 @@
     const warnings=Array.isArray(result.validation_warnings)?result.validation_warnings:[];
     const externalChecks=Array.isArray(result.external_checks?.checks)?result.external_checks.checks:[];
     const normalizedData=result.normalized_data||null;
+    const fleetAssessment=result.fleet_assessment||null;
     const normalizationIssues=Array.isArray(normalizedData?.issues)?normalizedData.issues:[];
     const paths=fieldsFor(doc,type,profile);
+    if(fleetAssessment?.status==="needs_review"&&!paths.includes("aircraft_registration"))paths.push("aircraft_registration");
     // Currency is critical for financial inventory even when a receipt did not
     // print it. Surface missing currency for correction rather than burying it.
     if(normalizationIssues.some(issue=>issue.field_path==="currency")&&!paths.includes("currency"))
@@ -261,6 +263,12 @@
         entry.level="yellow";
         entry.signal="external_identity_needs_confirmation";
         entry.reason="Entity identity needs double-check. Compare the document with the public sources.";
+      }
+      if(path==="aircraft_registration"&&fleetAssessment?.status==="corrected"&&!normalizationIssue&&!check&&
+        !warnings.some(w=>String(w).includes("aircraft_registration")||/aircraft registration/i.test(String(w)))){
+        entry.level="green";entry.signal="fleet_corroboration";
+        entry.reason="Automatically resolved against the fleet: "+fleetAssessment.original+" → "+fleetAssessment.value+
+          ". Unique one-character match corroborated by aircraft type "+fleetAssessment.observed_type+".";
       }
       originalDecisions.set(path,{...entry});
       return [path,applyMathematicalPromotion(entry,promotedPaths.has(path),normalizationIssue,check)];
@@ -541,6 +549,30 @@
       detail.className=missing?"ramp-field-detail ramp-missing":"ramp-field-detail";
       onlinePanel.replaceChildren();
       onlinePanel.hidden=true;
+      if(path==="aircraft_registration"&&fleetAssessment&&["needs_review","corrected"].includes(fleetAssessment.status)){
+        onlinePanel.hidden=false;
+        onlinePanel.append(create("p","ramp-online-status","Billy · Fleet Intelligence"));
+        if(fleetAssessment.status==="corrected"){
+          onlinePanel.append(create("p","ramp-online-description","Automatically resolved: "+fleetAssessment.original+" → "+fleetAssessment.value+" · "+fleetAssessment.observed_type));
+        }else{
+          onlinePanel.append(create("p","ramp-online-description","Select the aircraft supported by the document. An external aircraft can be confirmed using the manual editor."));
+          const picker=create("select","ramp-field-input");
+          picker.setAttribute("aria-label","Fleet aircraft");
+          const placeholder=create("option","","Select aircraft");placeholder.value="";picker.append(placeholder);
+          for(const aircraft of fleetAssessment.fleet||[]){
+            const option=create("option","",aircraft.registration+" · "+aircraft.type);option.value=aircraft.registration;picker.append(option);
+          }
+          picker.value=fleetAssessment.suggested_registration||"";
+          const selectButton=create("button","ramp-confirm","Confirm aircraft");selectButton.type="button";selectButton.disabled=!picker.value;
+          picker.addEventListener("change",()=>{selectButton.disabled=!picker.value;});
+          selectButton.addEventListener("click",()=>{
+            if(selected!==path||!picker.value)return;
+            saveValue(path,picker.value);humanReviewed.add(path);
+            state.set(path,{level:"blue",reason:"Aircraft selected and verified by operator."});nextAttention(path);
+          });
+          onlinePanel.append(picker,selectButton);
+        }
+      }
       const publicCheck=externalChecks.find(item=>item.field_path===path);
       if(publicCheck){
         onlinePanel.hidden=false;
@@ -654,6 +686,10 @@
       }
       const path=selected;
       const value=editMode?fieldInput.value.trim():String(valueAt(doc,path)??"").trim();
+      if(path==="aircraft_registration"&&fleetAssessment?.status==="needs_review"&&!editMode){
+        reason.hidden=false;reason.textContent="Select a fleet aircraft above, or use Edit to explicitly verify an external registration.";
+        return;
+      }
       if(!value){feedback.textContent="Enter a value using Edit, or mark it Not on document.";return;}
       if(path==="flight_number"&&/^YR[-\s]?[A-Z]{3}$/i.test(value.normalize("NFKC").replace(/[\u2010-\u2015]/g,"-"))){
         reason.hidden=false;
