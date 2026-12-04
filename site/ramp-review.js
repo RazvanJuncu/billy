@@ -655,6 +655,11 @@
       const path=selected;
       const value=editMode?fieldInput.value.trim():String(valueAt(doc,path)??"").trim();
       if(!value){feedback.textContent="Enter a value using Edit, or mark it Not on document.";return;}
+      if(path==="flight_number"&&/^YR[-\s]?[A-Z]{3}$/i.test(value.normalize("NFKC").replace(/[\u2010-\u2015]/g,"-"))){
+        reason.hidden=false;
+        reason.textContent="This is an aircraft registration, not a flight number. Enter the actual flight number, or choose Not on document.";
+        return;
+      }
       // A fuel delivery date must be a real calendar date, not just a
       // confirmed transcription, when normalization could not resolve it.
       if(type==="fuel_release"&&path==="delivery_date"&&(
