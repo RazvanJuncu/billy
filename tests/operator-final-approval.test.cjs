@@ -63,3 +63,15 @@ test("One approval action retains confirmation, corrections and audit claims",()
   assert.match(backend,/state:"approved",reviewed_data:checked/);
   assert.match(backend,/approved_at:new Date\(\)\.toISOString\(\)/);
 });
+
+test("Fuel date approval requires calendar normalization and never a second model call",()=>{
+  const begin=backend.indexOf("const approvedNormalized=normalizeDocument(checked,data.document_type");
+  const end=backend.indexOf("const reviewMetadata={",begin);
+  const code=backend.slice(begin,end);
+  assert.match(code,/data\.document_type==="fuel_release"&&checked\.delivery_date&&/);
+  assert.match(code,/approvedNormalized\.issues\.some\(i=>i\.field_path==="delivery_date"\)/);
+  assert.match(code,/YYYY-MM-DD format before approval/);
+  assert.match(code,/romanianRegistrationInFlight\(checked\.flight_number\)/);
+  assert.match(ramp,/Confirm the actual calendar date in YYYY-MM-DD format/);
+  assert.match(ramp,/date\.getUTCDate\(\)!==\+match\[3\]/);
+});
