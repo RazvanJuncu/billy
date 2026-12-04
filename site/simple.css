@@ -1194,8 +1194,7 @@ body[data-billy-screen="uploaded"] #simpleUploaded .billy-hub-symbol{
 #simpleUploaded .billy-doc-family .simple-document-name{flex:1;min-width:0}
 #simpleUploaded .billy-doc-family .simple-document-status{font-size:11px!important;flex:none}
 #simpleUploaded .billy-doc-family .billy-service-icon{width:18px!important;height:18px!important;flex:none}
-#simpleUploaded .billy-doc-family .simple-document-delete{flex:0 0 34px;min-width:34px!important;width:34px;height:34px;min-height:34px!important;margin:0 3px!important;padding:0!important;border:0!important;border-radius:7px!important;background:transparent!important;color:#acb1b5!important}
-#simpleUploaded .billy-doc-family .simple-document-delete:hover,#simpleUploaded .billy-doc-family .simple-document-delete:focus-visible{background:#383c40!important;color:#fff!important}
+/* Delete controls deliberately inherit the standalone archive button style. */
 #simpleUploaded .billy-doc-family-children{display:flex;flex-direction:column;gap:0;margin:0!important;padding:0 0 0 31px!important;border:0!important}
 #simpleUploaded .billy-doc-family-child{position:relative;gap:0!important}
 #simpleUploaded .billy-doc-family-child .simple-document-item{font-size:12px!important;min-height:52px!important;padding:10px 12px!important}
@@ -1505,3 +1504,45 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 .billy-processing-popover .billy-background-detail select{min-width:0;width:100%;font-size:12px;padding:8px;border-radius:7px;background:#303236;color:#eee}
 .billy-processing-popover .billy-background-detail .simple-subline{font-size:11px;margin:0}
 .billy-processing-popover{max-height:min(480px,65vh)}
+
+/* Nested archive: one continuous document surface, with a separate delete
+   column. Keep the existing record rows and ownership-bound delete handlers. */
+#simpleUploaded{
+  --billy-archive-delete-width:45px;
+  --billy-archive-delete-gap:5px;
+}
+#simpleUploaded .simple-document-delete{
+  flex:0 0 var(--billy-archive-delete-width);
+  width:var(--billy-archive-delete-width);
+  min-width:var(--billy-archive-delete-width)!important;
+}
+#simpleUploaded .billy-doc-family:has(.simple-document-delete){
+  position:relative;isolation:isolate;
+  background:transparent!important;padding:0!important;
+  gap:var(--billy-archive-delete-gap)!important;
+}
+#simpleUploaded .billy-doc-family:has(.simple-document-delete)::before{
+  content:"";position:absolute;z-index:-1;pointer-events:none;
+  inset:0 calc(var(--billy-archive-delete-width) + var(--billy-archive-delete-gap)) 0 0;
+  background:#191b1d;border-radius:12px;
+}
+#simpleUploaded .billy-doc-family:has(.simple-document-delete) .simple-document-row{
+  align-items:stretch;gap:var(--billy-archive-delete-gap)!important;
+}
+#simpleUploaded .billy-doc-family:has(.simple-document-delete) .billy-doc-family-children{
+  gap:var(--billy-archive-delete-gap);
+}
+#simpleUploaded .billy-doc-family:has(.simple-document-delete) .simple-document-delete{
+  align-self:stretch;
+}
+#simpleUploaded .billy-doc-family:has(.simple-document-delete) .billy-doc-family-parent>.simple-document-item,
+#simpleUploaded .billy-doc-family:has(.simple-document-delete) .billy-doc-family-child>.simple-document-item,
+#simpleUploaded .billy-doc-family:has(.simple-document-delete) .billy-doc-family-missing{
+  margin-right:calc(var(--billy-archive-delete-width) + var(--billy-archive-delete-gap));
+}
+#simpleUploaded .billy-doc-family:has(.simple-document-delete) .billy-doc-family-parent .simple-document-item{
+  padding-left:14px!important;
+}
+#simpleUploaded .billy-doc-family:has(.simple-document-delete) .billy-doc-nested-connector{
+  top:-5px;
+}
