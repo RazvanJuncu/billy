@@ -354,7 +354,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
   assert.match(html,/documents-hub\.js\?v=1\.5\.4/);
-  assert.match(sw,/billydpi-orbit-v154-confidence-arbitration/);
+  assert.match(sw,/billydpi-orbit-v155-jar-texture/);
 });
 
 
@@ -387,5 +387,5 @@ test("Work status clears the full orbit sweep on desktop and mobile",()=>{
   }
   assert.match(loader,/--billy-work-status-gap:22px/);
   assert.match(loader,/top:calc\(50% \+ var\(--billy-work-orbit-below\) \+ var\(--billy-work-status-gap\)\)/);
-  assert.match(html,/preloader\.css\?v=1\.3\.1/);
+  assert.match(html,/preloader\.css\?v=1\.4\.0/);
 });
