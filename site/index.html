@@ -31,7 +31,7 @@
   <link rel="stylesheet" href="./intelligence-assistant.css?v=0.5.1">
   <link rel="stylesheet" href="./multi-documents.css?v=1.0.0">
   <link rel="stylesheet" href="./quickscan.css?v=1">
-  <link rel="stylesheet" href="./preloader.css?v=1.2.0">
+  <link rel="stylesheet" href="./preloader.css?v=1.3.0">
   <link rel="stylesheet" href="./snap.css?v=0.1.0">
   <link rel="stylesheet" href="./scanner-enhance.css?v=1">
   <script src="./perspective.js?v=0.4.1" defer></script>
@@ -47,7 +47,7 @@
   <script src="./background-intelligence.js?v=1.1.1" defer></script>
   <script src="./pdf-separation.js?v=1.2.1" defer></script>
   <script src="./performance-diagnostics.js?v=1.1.0" defer></script>
-  <script src="./app.js?v=0.9.12" defer></script>
+  <script src="./app.js?v=0.9.13" defer></script>
   <script src="./workspace.js?v=0.4.1" defer></script>
   <script src="./account-config.js?v=0.6.1" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" defer></script>
@@ -71,7 +71,7 @@
   <script src="./piggy-persona.js?v=1.0.2" defer></script>
   <script src="./intelligence-assistant.js?v=0.5.1" defer></script>
   <script src="./piggybank-stroll.js?v=1.1.0" defer></script>
-  <script src="./preloader.js?v=1.2.0" defer></script>
+  <script src="./preloader.js?v=1.3.0" defer></script>
   <script>
     // All phones and tablets open the same Billy in one-button mode.
     // Do not store the reveal state: reloading always restores the simple home.
@@ -101,11 +101,12 @@
     <span class="billy-splash-name" aria-hidden="true">BillyDPI</span>
   </div>
 </div>
-<div class="billy-work-loader" id="billyWorkLoader" hidden role="status" aria-label="Processing document">
+<div class="billy-work-loader" id="billyWorkLoader" hidden role="status" aria-live="polite" aria-atomic="true">
   <svg class="billy-loader-symbol" viewBox="0 0 292 274" aria-hidden="true">
       <circle class="billy-bottom-circle" cx="146" cy="206" r="95"/>
       <g class="billy-orbit"><circle class="billy-top-circle" cx="146" cy="18" r="63"/></g>
     </svg>
+  <p class="billy-work-status">Processing document…</p>
 </div>
 <section class="auth-gate" id="authGate" aria-label="BillyDPI account access">
   <div class="auth-layout">
