@@ -262,3 +262,39 @@ test("Clear same-page invoice dates resolve date order with chronology, never wa
   const impossible={issue_date:"24/11/2026",due_date:"09/10/2026"};
   assert.equal(c.convert(impossible,"invoice","handling_invoice",regions.map(r=>({...r,transcription:impossible[r.field_path]}))).fields.due_date.status,"ambiguous");
 });
+
+test("Space separated numeric dates resolve only when order and century are safe",()=>{
+  const c=normalizer();
+  for(const raw of ["27 11 26","27 11 2026","27   11 26"])
+    assert.equal(c.date(raw).value,"2026-11-27");
+  for(const raw of ["03 04 26","11 27 26","27 11 99"])
+    assert.equal(c.date(raw).status,"ambiguous");
+  assert.equal(c.date("31 02 26").status,"invalid");
+  const doc={delivery_date:"27 11 26",aircraft_registration:"YR WNT",delivered_quantity:"2100",quantity_unit:"Litres",meter_start:"87819506",meter_finish:"87821606"};
+  const n=c.convert(doc,"fuel_release","fuel_release");
+  assert.equal(n.values.delivery_date,"2026-11-27");
+  assert.equal(n.fields.delivery_date.raw,"27 11 26");
+  assert.equal(n.values.aircraft_registration,"YR-WNT");
+  assert.equal(n.fuel.litres,2100);
+  assert.equal(n.issues.some(x=>x.field_path==="delivery_date"),false);
+});
+test("Redundant Romanian registration in Flight is safely cleared, conflicts never guessed",()=>{
+  const ctx={};
+  const a=edge.indexOf("function canonicalRegistration("),b=edge.indexOf("// A handling line",a);
+  vm.runInNewContext(edge.slice(a,b)+"\nthis.reconcile=reconcileFlightRegistration;this.flight=canonicalFlight;",ctx);
+  const doc={aircraft_registration:"YR WNT",flight_number:"YR-WNT"};
+  const audit=ctx.reconcile(doc);
+  assert.equal(doc.flight_number,null);
+  assert.equal(doc.aircraft_registration,"YR WNT");
+  assert.equal(audit[0].original,"YR-WNT");
+  assert.equal(audit[0].matched_registration,"YR-WNT");
+  for(const other of [{aircraft_registration:null,flight_number:"YR WNT"},{aircraft_registration:"YR-WHO",flight_number:"YR WNT"},{aircraft_registration:"YR-WNT",flight_number:"MYJ844"}]){
+    const before=JSON.stringify(other);
+    assert.equal(ctx.reconcile(other).length,0);
+    assert.equal(JSON.stringify(other),before);
+  }
+  assert.equal(ctx.flight("YR WNT").status,"ambiguous");
+  assert.equal(ctx.flight("MYJ844").value,"MYJ844");
+  assert.match(edge,/const semanticCorrections=reconcileFlightRegistration\(fields\)/);
+  assert.match(edge,/semantic_corrections:semanticCorrections/);
+});
