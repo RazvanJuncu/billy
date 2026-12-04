@@ -195,7 +195,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(node\.__billyParentId\?"Receipt":node\.__billyDocument\.service\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.0\.1/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.1\.0/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -222,8 +222,8 @@ test("Uploaded Documents defaults to a visual hub with no recent documents",()=>
   assert.match(index,/mode:"Home",aircraft:null/);
   assert.match(index,/function navigate\(mode,aircraft=null\)/);
   assert.match(index,/function back\(\)/);
-  assert.match(index,/function start\(list\)/);
-  assert.match(flow,/BillyDocumentsIndex\?\.start\?\.\(list\)/);
+  assert.match(index,/function start\(list,preserveView=false\)/);
+  assert.match(flow,/BillyDocumentsIndex\?\.start\?\.\(list,preserveView\)/);
   assert.match(flow,/BillyDocumentsIndex\?\.back\?\.\(\)/);
   assert.match(hub,/const views=\["All","Aircraft","Services","Airports","Vendors","Flights"\]/);
   assert.match(hub,/billy-hub-circle/);
@@ -354,7 +354,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
   assert.match(html,/documents-hub\.js\?v=1\.5\.4/);
-  assert.match(sw,/billydpi-orbit-v156-peripheral-texture/);
+  assert.match(sw,/billydpi-orbit-v157-monthly-archive/);
 });
 
 
@@ -477,4 +477,36 @@ test("Decorative processing tiles accumulate on alternating sides and reset with
   assert.match(css,/mask-image:linear-gradient\(to right/);
   assert.match(css,/mask-image:linear-gradient\(to left/);
   assert.doesNotMatch(css,/transform:scaleY\(-1\)/);
+});
+
+test("Archive months use approved dates, valid calendar days and Bucharest upload fallback",()=>{
+  const vm=require("node:vm"),context={window:{},Date,Map,Set,Intl};
+  vm.runInNewContext(read("site/documents-index.js"),context);
+  const api=context.window.BillyDocumentsIndex;
+  const row=(d={},state="approved",meta={})=>({state,document_type:"invoice",created_at:"2026-11-30T22:30:00Z",reviewed_data:d,review_metadata:meta});
+  assert.equal(api.archiveDate(row({issue_date:"2026-10-30"})),"2026-10-30");
+  assert.equal(api.archiveDate(row({issue_date:"2026-02-30"})),"2026-12-01");
+  assert.equal(api.archiveDate(row({issue_date:"2026-10-30"},"extracted")),"2026-12-01");
+  assert.equal(api.archiveDate(row({issue_date:"2026-10-30"},"approved",{normalization:{approved:{fields:{issue_date:{status:"ambiguous"}}}}})),"2026-12-01");
+  assert.equal(api.archiveDate({...row({issue_date:"2026-10-30",delivery_date:"2026-11-01"}),document_type:"fuel_release"}),"2026-11-01");
+  const parent={__billyRecordId:"p",__billyDocument:api.info(row({issue_date:"2026-10-30"}))};
+  const child={__billyRecordId:"c",__billyParentId:"p",__billyDocument:api.info(row({issue_date:"2026-12-01"}))};
+  const newest={__billyRecordId:"n",__billyDocument:api.info(row({issue_date:"2026-12-02"}))};
+  const families=api.groupFamilies([parent,child,newest]);
+  const months=api.groupMonths(families);
+  assert.equal(months.map(m=>m.key).join(","),"2026-12,2026-10");
+  assert.equal(months[1].count,2);
+  assert.equal(months[1].items[0].children[0],child);
+  assert.equal(api.groupMonths(families,false)[0].key,"2026-10");
+  assert.equal(api.monthLabel("2026-12"),"December 2026");
+});
+test("Archive retains category groups, lazy month rendering and cumulative pagination",()=>{
+  const index=read("site/documents-index.js"),flow=read("site/simple.js");
+  assert.match(index,/monthSections\(content,groups.get\(key\),groupId\)/);
+  assert.match(index,/MONTH_PAGE_SIZE=30/);
+  assert.match(index,/if\(expanded\)renderItems\(\)/);
+  assert.match(index,/group.key===current/);
+  assert.match(index,/\[\.\.\.state.records,\.\.\.incoming\]/);
+  assert.match(flow,/renderUploaded\(result.next_offset,true\)/);
+  assert.match(flow,/end\(list,append\)/);
 });

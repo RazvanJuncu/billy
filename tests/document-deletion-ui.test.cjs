@@ -128,7 +128,7 @@ test("Cloud Delete is shown only for the author and refreshes records after succ
   assert.ok(app.calls.some(c=>typeof c==="object"&&c.method==="POST"&&c.url.endsWith("/api/vision/delete")));
 });
 
-test("Cloud history offers older-page navigation for documents beyond the newest 50",async()=>{
+test("Cloud history appends older pages without replacing the newest 50",async()=>{
   const userId="11111111-1111-4111-8111-111111111111";
   const records=Array.from({length:55},(_,i)=>({
     id:String(i).padStart(8,"0")+"-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -141,13 +141,12 @@ test("Cloud history offers older-page navigation for documents beyond the newest
   let navigation=app.element("simpleDocumentsList").children.find(el=>
     el.className==="simple-documents-pagination");
   assert.ok(navigation);
-  assert.equal(navigation.children[0].textContent,"Older records");
+  assert.equal(navigation.children[0].textContent,"Load older records");
   navigation.children[0].click();
   for(let i=0;i<30;i++)await new Promise(resolve=>setImmediate(resolve));
   navigation=app.element("simpleDocumentsList").children.find(el=>
     el.className==="simple-documents-pagination");
-  assert.ok(navigation);
-  assert.equal(navigation.children[0].textContent,"Newer records");
+  assert.equal(navigation,undefined);
   assert.equal(app.element("simpleDocumentsList").children.filter(c=>
-    c.className==="simple-document-row").length,5);
+    c.className==="simple-document-row").length,55);
 });
