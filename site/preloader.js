@@ -34,7 +34,15 @@
       if(!textureRunning||!activeWork.has("ai")||tileCount>=64)return;
       const tile=document.createElement("span");
       tile.className="billy-work-tile";
-      tileBanks[tileCount%2].append(tile);
+      // A coprime stride visits all 32 distinct slots in each bank, spreading
+      // new tiles across the full height rather than growing a stack.
+      const side=tileCount%2;
+      const slot=(Math.floor(tileCount/2)*13+(side?19:5))%32;
+      tile.style.setProperty("--tile-column",String(slot%4+1));
+      tile.style.setProperty("--tile-row",String(Math.floor(slot/4)+1));
+      tile.style.setProperty("--tile-mobile-column",String(slot%2+1));
+      tile.style.setProperty("--tile-mobile-row",String(Math.floor(slot/2)+1));
+      tileBanks[side].append(tile);
       tileCount++;
       if(tileCount<64)textureTimer=window.setTimeout(revealTile,1000);
     }
