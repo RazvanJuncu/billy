@@ -49,7 +49,10 @@ test("Pages build stamps matching HTML, release manifest and cache revision",()=
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"release.json"))).build,build);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"release.json"))).minimum_vision,67);
     assert.ok(fs.readFileSync(path.join(dir,"index.html"),"utf8").includes('content="'+build+'"'));
-    assert.ok(fs.readFileSync(path.join(dir,"sw.js"),"utf8").includes("v160-airport-intelligence-"+sha));
+    const sourceCache=get("site/sw.js").match(/const CACHE = "(billydpi-orbit-v\d+[^"]*)";/);
+    assert.ok(sourceCache,"Source service worker must declare its release cache");
+    const stampedCache=fs.readFileSync(path.join(dir,"sw.js"),"utf8").match(/const CACHE = "([^"]+)";/);
+    assert.equal(stampedCache?.[1],sourceCache[1]+"-"+sha);
     assert.throws(()=>stampRelease(dir,"invalid"));
     assert.throws(()=>stampRelease(dir,sha));
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
