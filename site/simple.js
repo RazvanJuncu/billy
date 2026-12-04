@@ -344,8 +344,9 @@
         button.className="simple-document-item";
         const name=document.createElement("span");
         name.className="simple-document-name";
-        const date=new Date(record.created_at);
-        const when=Number.isNaN(date.valueOf())?"":date.toLocaleDateString();
+        const archiveDay=window.BillyDocumentsIndex?.archiveDate?.(record);
+        const date=archiveDay?new Date(archiveDay+"T00:00:00Z"):new Date(record.created_at);
+        const when=Number.isNaN(date.valueOf())?"":date.toLocaleDateString(undefined,archiveDay?{timeZone:"UTC"}:undefined);
         name.textContent=window.BillyDocumentsIndex?.label(record)||
           ((record.document_type==="fuel_release"?"Fuel Release":"Invoice")+" · "+when);
         if(record.parent_document_id)button.classList.add("billy-nested-child");
