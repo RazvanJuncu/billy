@@ -315,7 +315,7 @@
     const title=document.createElement("strong");
     title.className="simple-document-name";
     title.textContent="Team cloud records";
-    list.appendChild(title);
+    if(!append)list.appendChild(title);
     try{
       const headers=await window.BillyAccounts.sessionHeaders();
       const reply=await fetch(api+"/api/vision/records?offset="+offset,{headers,cache:"no-store"});
@@ -413,7 +413,12 @@
         navigation.appendChild(older);
       }
       if(navigation.children.length)list.appendChild(navigation);
-      window.BillyDocumentsIndex?.end(list,append);
+      if(window.BillyDocumentsIndex)window.BillyDocumentsIndex.end(list,append);
+      else if(append){
+        const target=$("simpleDocumentsList");
+        const previous=[...target.children].filter(node=>node.className!=="simple-documents-pagination");
+        target.replaceChildren(...previous,...list.children);
+      }
       // Fetch all approved unassigned root records independently of archive pagination.
       void window.BillyOrganizer?.load?.();
     }catch(error){
