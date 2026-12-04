@@ -4941,6 +4941,15 @@ function piggyAnalyticsCards(cards,proofs,roots,links,today){
     missing_values:result.excluded_unpriced,
     unverified_card:result.unknown_card,without_card:result.without_card};
 }
+// Report-only equivalence: unify typographic quote variants, case and whitespace.
+ // Do not fuzzy-match names, remove legal suffixes, or modify source records.
+function piggyVendorLabel(value){
+  return String(value||"").normalize("NFKC").replace(/[‘’‚‛`´ʼ]/gu,"'")
+    .replace(/[“”„‟]/gu,'"').replace(/\s+/gu," ").trim();
+}
+function piggyVendorKey(value){
+  return piggyVendorLabel(value).toLocaleUpperCase("ro-RO");
+}
 function piggyDimension(row,dimension){
   const missing={
     vendor:"Unassigned",category:"Uncategorized",airport:"Unknown airport",
@@ -4962,7 +4971,7 @@ function piggySelect(rows,plan,start=plan.start_date,end=plan.end_date){
     if(plan.aircraft&&row.aircraft!==plan.aircraft)return false;
     if(plan.flight_number&&row.flight_number!==plan.flight_number)return false;
     if(plan.airport&&!String(row.airport||"").toUpperCase().includes(plan.airport))return false;
-    if(plan.vendor&&!String(row.vendor||"").toLowerCase().includes(plan.vendor.toLowerCase()))return false;
+    if(plan.vendor&&!piggyVendorKey(row.vendor).includes(piggyVendorKey(plan.vendor)))return false;
     if(plan.category&&row.category!==plan.category)return false;
     if(start){
       if(!row.date){undated++;return false;}
@@ -4986,8 +4995,10 @@ function piggySummarize(rows,plan){
       categories:new Map(),points:new Map()});
     const bucket=buckets.get(code);
     bucket.total_minor+=row.amount_minor;bucket.count++;
-    const key=piggyDimension(row,plan.group_by);
-    const item=bucket.categories.get(key)||{label:key,total_minor:0,count:0};
+    const label=piggyDimension(row,plan.group_by);
+    const key=plan.group_by==="vendor"?piggyVendorKey(label):label;
+    const item=bucket.categories.get(key)||{
+      label:plan.group_by==="vendor"?piggyVendorLabel(label):label,total_minor:0,count:0};
     item.total_minor+=row.amount_minor;item.count++;
     bucket.categories.set(key,item);
     if(row.date){
