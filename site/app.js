@@ -327,6 +327,42 @@ function renderResult() {
   window.BillyReview.render(state.result, state.api, () => window.BillyAccounts.sessionHeaders(), state.file);
 }
 
+const processingStageLabels=Object.freeze({
+  preparing:"Preparing document…",
+  categorizing:"Categorizing document…",
+  extracting:"Extracting information…",
+  checking:"Checking extracted information…",
+  saving:"Saving document…"
+});
+// The server sends only confirmed milestones. No guessed timer, percent,
+// extra extraction call, or automatic retry when the stream is interrupted.
+async function readExtractionResponse(response,onStage=()=>{}){
+  if(!response.headers.get("content-type")?.includes("text/event-stream"))
+    return {ok:response.ok,body:await response.json(),status:response.status};
+  if(!response.body)throw Error("Processing stream unavailable.");
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let buffer="",result=null;
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      buffer+=done?decoder.decode():decoder.decode(value,{stream:true});
+      // SSE events may be divided across arbitrary network chunks.
+      let boundary;
+      while((boundary=buffer.indexOf("\n\n"))>=0){
+        const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
+        const data=frame.split("\n").filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n");
+        if(!data)continue;
+        const event=JSON.parse(data);
+        if(event.type==="stage"&&Object.hasOwn(processingStageLabels,event.stage))onStage(processingStageLabels[event.stage]);
+        if(event.type==="result"&&Number.isInteger(event.status)&&event.body&&typeof event.body==="object")
+          result={ok:event.status>=200&&event.status<300,body:event.body,status:event.status};
+      }
+      if(done)break;
+    }
+  }finally{reader.releaseLock();}
+  if(!result)throw Error("Processing connection ended before a result was received. Check uploaded documents before retrying.");
+  return result;
+}
 async function scanInvoice() {
   if (!state.file || state.busy || state.nestedWait) return;
   if(state.failedReviewFile===state.file&&state.result?.extraction_id){
@@ -390,6 +426,8 @@ async function scanInvoice() {
   // reading state. Do not layer the generic orbit loader behind that overlay.
   const nestedHandoff=Boolean(window.BillyNested?.isHandoff?.(state.file));
   if(!nestedHandoff)window.BillyLoader?.startWork("ai","Processing document");
+  const showProcessingStage=label=>{if(!nestedHandoff)window.BillyLoader?.setWorkStatus?.("ai",label);};
+  showProcessingStage("Preparing document…");
   setStage(2);
   updateScanButton();
   showNotification("BillyDPI Vision is extracting structured data. Excel will not be modified.");
@@ -421,12 +459,18 @@ async function scanInvoice() {
     }
     const headers = await window.BillyAccounts.sessionHeaders();
     headersReady = performance.now();
-    const response = await fetch(state.api + "/api/vision/extract", { method: "POST", body: form, headers });
+    showProcessingStage("Uploading document…");
+    const response = await fetch(state.api + "/api/vision/extract", { method: "POST", body: form,
+      headers:nestedHandoff?headers:{...headers,Accept:"text/event-stream"} });
     apiReturned = performance.now();
-    const responseBody = await response.json();
+    const streamed=response.headers.get("content-type")?.includes("text/event-stream");
+    if(!streamed)showProcessingStage("Processing document…");
+    const result = await readExtractionResponse(response,showProcessingStage);
+    if(streamed)apiReturned=performance.now(); // Measure the full request, not the first progress event.
+    const responseBody = result.body;
     jsonParsed = performance.now();
     serverTiming = responseBody?.processing_timing || null;
-    if (!response.ok) throw new Error(responseBody.detail || ("HTTP " + response.status));
+    if (!result.ok) throw new Error(responseBody.detail || ("HTTP " + result.status));
     if (responseBody.classification_required) {
       outcome = "classification";
       if (state.file !== currentFile) return;
@@ -481,6 +525,7 @@ async function scanInvoice() {
     $("documentType").value = responseBody.document_type;
     state.page = 0;
     state.tab = "document";
+    showProcessingStage("Preparing review…");
     try{renderResult();state.failedReviewFile=null;}
     catch(error){state.failedReviewFile=currentFile;throw error;}
     if (state.file !== currentFile) return;
