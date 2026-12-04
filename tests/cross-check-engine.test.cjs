@@ -162,15 +162,15 @@ test("Unit correction requires competing kg reading, explicit mass label and loc
     density_temperature:"15 °C",reported_quantity:"1226",reported_quantity_unit:"L",reported_quantity_temperature:"15 °C",
     handwritten_entries:[{label:"Mass at 15°C",transcription:"1226 L",interpreted_as:"reported_quantity",legibility:"clear"}]};
   const regions=["delivered_quantity","quantity_unit","fuel_density","delivered_volume_temperature","density_temperature","reported_quantity","reported_quantity_temperature"]
-    .map(field_path=>({field_path,transcription:doc[field_path],visual_clarity:"clear",alternate_readings:[]}));
-  regions.push({field_path:"reported_quantity_unit",transcription:"L",visual_clarity:"slight_uncertainty",alternate_readings:["kg"]});
+    .map((field_path,i)=>({field_path,transcription:doc[field_path],visual_clarity:"clear",alternate_readings:[],page:1,script_type:"handwritten",box_2d:[i*30,10,i*30+20,50]}));
+  regions.push({field_path:"reported_quantity_unit",transcription:"L",visual_clarity:"slight_uncertainty",alternate_readings:["kg"],page:1,script_type:"handwritten",box_2d:[240,10,260,50]});
   const valid=structuredClone(doc);
   assert.equal(correct(valid,regions).reason,"fuel_unit_corroboration");
   assert.equal(valid.reported_quantity_unit,"kg");
   assert.equal(valid.handwritten_entries[0].transcription,"1226 L");
   for(const [changes,source] of [[{density_temperature:"5 °C"},regions],[{fuel_density:"0.813"},regions],
     [{handwritten_entries:[{label:"Volume at 15°C",interpreted_as:"reported_quantity"}]},regions],
-    [{},regions.map(r=>({...r,visual_clarity:"clear"}))],[{},[]],[{reported_quantity:"1300"},regions]]){
+    [{},regions.map(r=>({...r,visual_clarity:"clear"}))],[{},[]],[{reported_quantity:"1300"},regions],[{},regions.map(r=>({...r,box_2d:[10,10,20,20]}))]]){
     const sample={...structuredClone(doc),...changes};
     assert.equal(correct(sample,source),null);
     assert.equal(sample.reported_quantity_unit,"L");
