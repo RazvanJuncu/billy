@@ -72,36 +72,43 @@
 .billy-work-loader .billy-loader-symbol{width:65px;height:61px}
 .billy-work-texture{
   position:absolute;z-index:0;pointer-events:none;overflow:hidden;
-  /* Texture is both behind the foreground and below its status line. */
-  top:calc(50% + var(--billy-work-orbit-below) + var(--billy-work-status-gap) + 52px);
-  bottom:max(18px,env(safe-area-inset-bottom));left:clamp(12px,4vw,48px);right:clamp(12px,4vw,48px);
+  /* Full-height peripheral texture behind the foreground, not a bottom stack. */
+  top:max(16px,env(safe-area-inset-top));bottom:max(16px,env(safe-area-inset-bottom));
+  left:clamp(8px,2vw,28px);right:clamp(8px,2vw,28px);
   display:flex;justify-content:space-between;align-items:stretch;
   opacity:1;transition:opacity 180ms ease;
 }
 .billy-work-texture[hidden]{display:none!important}
 .billy-work-tile-bank{
-  width:min(26vw,264px);min-width:0;overflow:hidden;
+  width:min(26vw,288px);min-width:0;overflow:hidden;
   display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
-  grid-auto-rows:clamp(32px,5vw,58px);gap:5px;align-content:start;
-  /* Fill from the bottom without moving previously revealed tiles. */
-  transform:scaleY(-1);
+  grid-template-rows:repeat(8,minmax(0,1fr));gap:5px;
+  align-items:center;
+}
+.billy-work-tile-bank-left{
+  mask-image:linear-gradient(to right,#000 0%,#000 64%,transparent 100%);
+}
+.billy-work-tile-bank-right{
+  mask-image:linear-gradient(to left,#000 0%,#000 64%,transparent 100%);
 }
 .billy-work-tile{
   display:block;border-radius:10px;background:#1b1d1f;opacity:0;
+  grid-column:var(--tile-column);grid-row:var(--tile-row);
+  width:100%;height:min(100%,73px);
   animation:billy-tile-appear 420ms cubic-bezier(.2,.7,.25,1) both;
 }
 .billy-work-tile:nth-child(3n){background:#202224}
 .billy-work-tile:nth-child(5n){background:#17191b}
 @keyframes billy-tile-appear{
-  from{opacity:0;transform:translateY(-5px) scale(.92)}
+  from{opacity:0;transform:scale(.94)}
   to{opacity:1;transform:translateY(0) scale(1)}
 }
 .billy-work-loader>.billy-loader-symbol,.billy-work-status{z-index:1}
 .billy-work-loader>.billy-loader-symbol{position:relative}
 .billy-work-loader.is-settling .billy-work-texture{opacity:0}
 @media(max-width:600px){
-  .billy-work-tile-bank{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:clamp(23px,7vw,34px);gap:4px}
-  .billy-work-tile{border-radius:8px}
+  .billy-work-tile-bank{width:24vw;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(16,minmax(0,1fr));gap:4px}
+  .billy-work-tile{border-radius:8px;height:min(100%,42px);grid-column:var(--tile-mobile-column);grid-row:var(--tile-mobile-row)}
 }
 @media(max-height:360px),(prefers-reduced-motion:reduce){
   .billy-work-texture{display:none!important}
