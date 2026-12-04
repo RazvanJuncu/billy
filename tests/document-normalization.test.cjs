@@ -159,8 +159,12 @@ test("Fuel quantities convert with explicit units, but mass requires density",()
     quantity_unit:"Litres",delivery_date:"2026-11-10",fuel_density:"0,800 kg/L"};
   const normalized=c.convert(fuel,"fuel_release","fuel_release");
   assert.equal(normalized.fuel.litres,1500);
-  assert.equal(normalized.fuel.kilograms,1200);
-  assert.equal(normalized.fuel.metric_tonnes,1.2);
+  assert.equal(normalized.fuel.kilograms,null);
+  assert.equal(normalized.fuel.calculated_mass_kg,1200);
+  assert.equal(normalized.fuel.calculated_mass_status,"unverified_reference_basis");
+  const compatible=c.convert({...fuel,delivered_volume_temperature:"15 °C",density_temperature:"15 °C",reported_quantity_temperature:"15 °C"},"fuel_release","fuel_release");
+  assert.equal(compatible.fuel.kilograms,1200);
+  assert.equal(compatible.fuel.metric_tonnes,1.2);
   const noDensity=c.convert({...fuel,fuel_density:"0,800"},"fuel_release","fuel_release");
   assert.equal(noDensity.fuel.litres,1500);
   assert.equal(noDensity.fuel.kilograms,null);
