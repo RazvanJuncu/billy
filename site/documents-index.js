@@ -321,6 +321,7 @@
     }
     const foldSearch=v=>String(v??"").normalize("NFKD").replace(/\p{M}/gu,"").toLocaleLowerCase();
     const needle=foldSearch(state.query.trim());
+    const searchedAirport=airportCatalog()?.resolve(state.query.trim())?.airport;
     const searchInput=state.host.querySelector(".billy-doc-search");
     if(searchInput)searchInput.placeholder=state.navigation?"Search loaded documents…":"Search documents…";
     const filtered=families.filter(family=>{
@@ -328,6 +329,7 @@
       if(!needle)return true;
       return nodes.some(node=>{
         const d=node.__billyDocument;if(!d)return false;
+        if(searchedAirport&&d.airportIdentity?.id===searchedAirport.id)return true;
         return foldSearch([d.title,d.aircraft,d.service,d.airport,d.vendor,d.amount,d.status,d.search,d.archiveDate,monthLabel(monthKey(d.archiveDate))].join(" ")).includes(needle);
       });
     }).sort((a,b)=>state.descending?
