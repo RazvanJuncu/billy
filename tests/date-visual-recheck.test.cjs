@@ -139,3 +139,10 @@ test("same printed date can resolve; different, ambiguous and conflicting result
   assert.equal(ctx.verify(source,match,["Cross-check discrepancy: issue_date"],{issues:[]},{checks:[]},plan).length,0);
   assert.equal(ctx.verify(source,match,[],{issues:[{field_path:"issue_date"}]},{checks:[]},plan).length,0);
 });
+
+test("Clear matching space-separated fuel date needs no extra visual model request",()=>{
+  const doc={delivery_date:"27 11 26"};
+  const regions=[{...evidence("27 11 26","clear")[0],field_path:"delivery_date",script_type:"handwritten",alternate_readings:[]}];
+  assert.equal(context.request(doc,regions).length,0);
+  assert.equal(vm.runInNewContext('canonicalDate("27 11 26").value',context),"2026-11-27");
+});
