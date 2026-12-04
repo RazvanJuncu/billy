@@ -58,7 +58,7 @@
     ["Back for another round, {name}?","You've come to the right place."],
     ["Make yourself at home.","The paperwork can sit with us."],
     ["Less typing. More living.","Let's get something done."],
-    ["Your admin co-pilot is here.","Where shall we start?"],
+    ["Your paperwork co-pilot is here.","You fly. I'll handle the paperwork."],
     ["You bring the receipts.","Billy brings the order."],
     ["Hello, paperwork enthusiast.","Just kidding. We know."],
     ["Everything in its place.","Well, that's the plan."],
