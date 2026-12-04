@@ -12,7 +12,7 @@ const backend=read("supabase/functions/billy-vision/index.ts");
 const sw=read("site/sw.js");
 test("Ramp UI scripts and reverse verifier are valid JavaScript",()=>{
   assert.doesNotThrow(()=>new vm.Script(ramp,{filename:"ramp-review.js"}));
-  assert.doesNotThrow(()=>new vm.Script(backend,{filename:"billy-vision/index.ts"}));
+  assert.doesNotThrow(()=>new vm.Script(read("supabase/functions/billy-vision/airport-intelligence.js")+backend.replace('import "./airport-intelligence.js";',""),{filename:"billy-vision/index.ts"}));
   assert.match(html,/ramp-review\.css\?v=/);
   assert.match(html,/ramp-review\.js\?v=/);
   assert.ok(html.indexOf("vision-review.js")<html.indexOf("ramp-review.js"));
