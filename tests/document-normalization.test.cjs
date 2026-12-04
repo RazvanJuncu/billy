@@ -9,7 +9,7 @@ function normalizer(){
   const b=edge.indexOf("function validate(doc,type",a);
   assert.ok(a>0&&b>a,"Normalization engine block exists");
   const sandbox={};
-  vm.runInNewContext(edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;",sandbox);
+  vm.runInNewContext(edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;this.sameDay=fuelSameDayDate;this.words=fuelWords;",sandbox);
   return sandbox;
 }
 const parsed=n=>normalizer().number(n);
@@ -343,4 +343,34 @@ test("Fleet identity needs both a unique one-letter match and independently read
   const missingEvidence={...structured,aircraft_registration:"YR-DDH"};
   assert.equal(ctx.fleet(missingEvidence,region("YR-DDH"),true).status,"needs_review");
   assert.equal(Object.keys(ctx.types).length,7);
+});
+
+test("Same-day fuel date resolution requires matching clear localized evidence and never invents a date",()=>{
+  const n=normalizer(),raw="04 12 26",day="2026-12-04";
+  const evidence=[{field_path:"delivery_date",page:1,box_2d:[314,822,333,932],visual_clarity:"clear",transcription:raw,alternate_readings:[]}];
+  assert.equal(n.sameDay(raw,evidence,day).value,day);
+  assert.equal(n.sameDay(raw,evidence,"2026-04-12").value,"2026-04-12");
+  assert.equal(n.sameDay(raw,evidence,"2026-12-05"),null);
+  assert.equal(n.sameDay(raw,[],day),null);
+  assert.equal(n.sameDay(raw,[{...evidence[0],visual_clarity:"slight_uncertainty"}],day),null);
+  assert.equal(n.sameDay(raw,[{...evidence[0],alternate_readings:["04 12 25"]}],day),null);
+  assert.equal(n.sameDay("04 12 25",evidence,day),null);
+  assert.equal(n.sameDay(raw,evidence,"2026-02-30"),null);
+  assert.equal(n.date(raw).status,"ambiguous","Generic dates do not use wall clock");
+});
+test("Romanian split tens normalize without changing the source text",()=>{
+  const n=normalizer(),raw="sapte sute cinci zeci litri";
+  assert.equal(n.words(raw).value,750);
+  assert.equal(n.words(raw).unit,"L");
+  assert.equal(n.words("cincizeci litri").value,50);
+  assert.equal(n.words("șase zeci și doi litri").value,62);
+  assert.equal(n.words("omie cinci sute opt").value,1508);
+  assert.equal(n.words("cinci zeci zeci litri"),null);
+  assert.equal(n.words("sapte sute cinci zeci kg litri"),null);
+  const a=n.convert({fuel_quantity_words:raw,delivered_quantity:"750",quantity_unit:"L"},"fuel_release","fuel_release");
+  assert.equal(a.fields.fuel_quantity_words.raw,raw);
+  assert.equal(a.values.fuel_quantity_words,750);
+  assert.equal(a.issues.some(i=>i.field_path==="fuel_quantity_words"),false);
+  const b=n.convert({fuel_quantity_words:raw,delivered_quantity:"760",quantity_unit:"L"},"fuel_release","fuel_release");
+  assert.equal(b.issues.some(i=>i.field_path==="fuel_quantity_words"),true);
 });
