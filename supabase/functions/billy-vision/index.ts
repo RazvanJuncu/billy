@@ -2482,12 +2482,12 @@ async function extract(req,principal,authMs=0,backgroundJobId=null){
   const validationStarted=(typeof performance==="undefined"?Date.now():performance.now());
   const crossContext={evidence:crossEvidence};
   const warnings=validate(fields,type,regions,profile,crossContext);
+  warnings.push(...reviewVerificationWarnings(reviewPlan));
+  const normalized=normalizeDocument(fields,type,profile,regions);
   if(fleetAssessment?.status==="corrected"){
     // Only the localized visual-uncertainty warning is resolved by the fleet proof.
     for(let i=warnings.length-1;i>=0;i--)if(/^Needs verification: aircraft_registration has slight uncertainty source evidence/.test(warnings[i]))warnings.splice(i,1);
   }
-  warnings.push(...reviewVerificationWarnings(reviewPlan));
-  const normalized=normalizeDocument(fields,type,profile,regions);
   if(fleetAssessment?.status==="needs_review"){
     const message="Aircraft registration needs fleet verification. Select the matching aircraft or explicitly verify an external registration.";
     warnings.push("Needs verification: aircraft_registration — "+message);
