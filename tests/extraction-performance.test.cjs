@@ -63,7 +63,7 @@ test("Frontend captures timings on every response, including manual-classificati
   assert.match(app,/review_ms:/);
   assert.match(app,/total_ms:/);
   assert.match(html,/performance-diagnostics\.js\?v=1\.1\.0/);
-  assert.match(html,/app\.js\?v=0\.9\.13/);
+  assert.match(html,/app\.js\?v=0\.9\.14/);
   assert.ok(html.indexOf("performance-diagnostics.js")<html.indexOf("app.js"));
   assert.match(sw,/performance-diagnostics\.js/);
 });
@@ -174,12 +174,12 @@ test("Selector is opt-in, keeps workers on Standard, and preserves quality setti
 });
 
 
-test("Hydrogen is explicit, allowlisted, isolated from background jobs and audited",()=>{
-  assert.match(app,/extractionModel: "flash"/);
+test("Hydrogen is the interactive default, allowlisted, isolated from background jobs and audited",()=>{
+  assert.match(app,/extractionModel: "hydrogen"/);
   assert.match(app,/if\(state\.extractionModel==="hydrogen"\)form\.append\("extraction_model",state\.extractionModel\)/);
   assert.match(app,/control\.checked\?"priority":"standard"/);
   assert.match(html,/class="billy-tier-toggle"[^>]*>\s*<span>Standard<\/span><input id="simpleInferenceTier" type="checkbox" role="switch"/);
-  assert.match(html,/id="simpleExtractionModel"[^>]*>.*<option value="hydrogen">4 Hydrogen/);
+  assert.match(html,/id="simpleExtractionModel"[^>]*>.*<option value="hydrogen" selected>4 Hydrogen/);
   assert.match(server,/if\(selectedModel!==null&&!\["flash","hydrogen"\]\.includes\(selectedModel\)\)/);
   assert.match(server,/const extractionModel=backgroundJobId\?MODEL:selectedModel==="hydrogen"\?"gemini-4-hydrogen":MODEL/);
   assert.match(server,/models\/"\+extractionModel\+":generateContent"/);
@@ -261,8 +261,8 @@ test("Adaptive classification accepts only explicit simple supported image profi
     assert.equal(bypass.t.calls.classifier_lite_calls,undefined);
   }
 });
-test("Adaptive stays experimental, Standard-only, and never handles attached-child classification",()=>{
-  assert.match(app,/classificationMode: "flash"/);
+test("Adaptive is the interactive default, Standard-only, and never handles attached-child classification",()=>{
+  assert.match(app,/classificationMode: "adaptive"/);
   assert.match(app,/state\.classificationMode==="adaptive"&&state\.inferenceTier==="standard"/);
   assert.match(html,/id="simpleClassificationMode"/);
   assert.match(server,/timing\.classificationMode=!backgroundJobId&&!form\.has\("parent_document_id"\)&&timing\.serviceTier==="standard"/);
