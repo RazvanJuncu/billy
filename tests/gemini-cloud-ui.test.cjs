@@ -970,3 +970,55 @@ test("Oversized declared multipart upload is refused before body parsing or stre
   assert.equal(googlePrompts.length,0);
   assert.equal(stored.size,0);
 });
+
+
+test("Fuel Release 2.0 automatically resolves corroborated unit and revalidates proof on approval",async()=>{
+  // Synthetic certificate with explicit compatible measurement conditions.
+  // This is NOT a claim about the temperature basis of the real Eurospeed scan.
+  const fuelDoc={release_number:"TEST-FUEL-2",supplier_name:"EUROSPEED",operator_name:"MY JET",
+    airport:"BBU",aircraft_registration:"YR-DDN",flight_number:null,delivery_date:"25 11 26",
+    fuel_type:"Jet A1",requested_quantity:null,delivered_quantity:"1508",quantity_unit:"L",
+    truck_identifier:null,fueler_name:null,receiver_name:null,meter_start:"87803870",meter_finish:"87805378",
+    fuel_density:"0.813 kg/L",density_temperature:"15 °C",fuel_temperature:"5 °C",
+    delivered_volume_temperature:"15 °C",reported_quantity:"1226",reported_quantity_unit:"L",
+    reported_quantity_temperature:"15 °C",aircraft_type:"E55P",batch_number:"26-R7.246",
+    departure_airport:"BBU",destination:"MILANO",fuel_quantity_words:"o mie cinci sute opt litri",
+    handwritten_entries:[{label:"Mass at 15°C",transcription:"1226 L",interpreted_as:"reported_quantity",legibility:"clear"},
+      {label:"Tip avion / Aircraft Type",transcription:"E55P",interpreted_as:"aircraft_type",legibility:"clear"}],notes:[]};
+  const paths=["delivered_quantity","quantity_unit","fuel_density","delivered_volume_temperature","density_temperature","reported_quantity","reported_quantity_temperature","fuel_quantity_words","aircraft_registration","delivery_date"];
+  const regions=paths.map((field_path,i)=>({field_path,page:1,box_2d:[i*30,10,i*30+20,50],
+    transcription:fuelDoc[field_path],visual_clarity:"clear",script_type:"handwritten",alternate_readings:[],visual_reason:null}));
+  regions.push({field_path:"reported_quantity_unit",page:1,box_2d:[330,10,350,50],
+    transcription:"L",visual_clarity:"slight_uncertainty",script_type:"handwritten",alternate_readings:["kg"],visual_reason:"Unit glyph unclear"});
+  const {handler,call,stored,googlePrompts}=mockBackend({fuelDoc,regions});
+  const form=new FormData();
+  form.append("file",new File([new Uint8Array([255,216,51])],"fuel.jpg",{type:"image/jpeg"}));
+  form.append("document_type","fuel_release");
+  const response=await handler(call("/api/vision/extract","POST",{body:form}));
+  assert.equal(response.status,200);
+  const parsed=await response.json();
+  assert.equal(parsed.fuel_release.reported_quantity_unit,"kg");
+  assert.equal(parsed.fuel_release.handwritten_entries[0].transcription,"1226 L");
+  assert.equal(parsed.regions.find(r=>r.field_path==="reported_quantity_unit").transcription,"L");
+  assert.equal(parsed.normalized_data.fuel.reported_mass_kg,1226);
+  assert.equal(parsed.normalized_data.fuel.written_quantity,1508);
+  assert.equal(parsed.normalized_data.issues.length,0);
+  assert.equal(parsed.semantic_corrections.find(c=>c.reason==="fuel_unit_corroboration").original,"L");
+  assert.equal(parsed.validation_warnings.some(w=>w.includes("reported_quantity_unit")),false);
+  assert.equal(googlePrompts.length,1);
+  const submit=document=>handler(call("/api/vision/approve","POST",{
+    headers:{...authHeaders,"Content-Type":"application/json"},
+    body:JSON.stringify({extraction_id:parsed.extraction_id,document_type:"fuel_release",document,confirmed:true,manual_confirmations:[]})
+  }));
+  const stale=await submit({...parsed.fuel_release,density_temperature:"5 °C"});
+  assert.equal(stale.status,409);
+  assert.match((await stale.json()).detail,/Fuel unit corroboration changed/);
+  assert.equal(stored.get(parsed.extraction_id).state,"extracted");
+  const approved=await submit(parsed.fuel_release);
+  assert.equal(approved.status,200);
+  const saved=stored.get(parsed.extraction_id);
+  assert.equal(saved.reviewed_data.reported_quantity_unit,"kg");
+  assert.equal(saved.review_metadata.extraction_profile_version,"2.0");
+  assert.equal(saved.review_metadata.normalization.approved.fuel.reported_mass_kg,1226);
+  assert.equal(googlePrompts.length,1);
+});
