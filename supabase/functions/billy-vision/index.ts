@@ -632,20 +632,29 @@ function fuelMeasurementProof(doc,regions=[]){
   const vt=canonicalFuelTemperature(doc.delivered_volume_temperature).value;
   const dt=canonicalFuelTemperature(doc.density_temperature).value;
   const rt=canonicalFuelTemperature(doc.reported_quantity_temperature).value;
-  const sameBasis=vt!==null&&dt!==null&&rt!==null&&Math.abs(vt-dt)<.001&&Math.abs(vt-rt)<.001;
+  const calculationBasis=vt!==null&&dt!==null&&Math.abs(vt-dt)<.001;
+  const sameBasis=calculationBasis&&rt!==null&&Math.abs(vt-rt)<.001;
   const product=volume!==null&&density!==null&&volume>=0?volume*density:null;
   const tolerance=product===null?null:Math.max(.5,Math.abs(volume)*.0005+.5);
   const numericMatch=product!==null&&reported!==null&&reported>=0&&Math.abs(product-reported)<=tolerance;
   const words=fuelWords(doc.fuel_quantity_words);
   // Only corroborate a unit from independently localized, clear numeric and
   // reference-temperature readings, and an explicitly competing kg reading.
+  const localized=r=>Number.isInteger(r.page)&&r.page>0&&Array.isArray(r.box_2d)&&r.box_2d.length===4&&
+    r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1]&&
+    ["printed","handwritten","mixed"].includes(r.script_type);
   const source=(path,parse,expected)=>{
     const rows=regions.filter(r=>r.field_path===path);
-    return rows.length>0&&rows.every(r=>r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&parse(r.transcription)===expected);
+    return rows.length>0&&rows.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&parse(r.transcription)===expected);
   };
+  const numericPaths=["delivered_quantity","fuel_density","reported_quantity"];
+  const distinctNumericSources=numericPaths.every((path,i)=>numericPaths.slice(i+1).every(other=>
+    !regions.filter(r=>r.field_path===path&&localized(r)).some(a=>regions.filter(r=>r.field_path===other&&localized(r)).some(b=>
+      a.page===b.page&&Math.max(a.box_2d[0],b.box_2d[0])<Math.min(a.box_2d[2],b.box_2d[2])&&
+      Math.max(a.box_2d[1],b.box_2d[1])<Math.min(a.box_2d[3],b.box_2d[3])))));
   const unitRows=regions.filter(r=>r.field_path==="reported_quantity_unit");
   const unitAmbiguous=unitRows.length>0&&unitRows.every(r=>
-    ["slight_uncertainty","ambiguous"].includes(r.visual_clarity)&&
+    localized(r)&&["slight_uncertainty","ambiguous"].includes(r.visual_clarity)&&
     [null,"L","kg"].includes(canonicalUnit(r.transcription).value)&&
     (r.alternate_readings||[]).some(a=>canonicalUnit(a).value==="kg")&&
     (r.alternate_readings||[]).every(a=>["L","kg"].includes(canonicalUnit(a).value)));
@@ -653,11 +662,11 @@ function fuelMeasurementProof(doc,regions=[]){
     const label=String(r.label||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
     return /\b(?:mass|masa|weight|greutate)\b/.test(label)&&!/\b(?:volume|volum|litri|litres|liters)\b/.test(label)&&r.interpreted_as==="reported_quantity";
   });
-  const canCorrect=reportedUnit!=="kg"&&sameBasis&&numericMatch&&explicitMass&&unitAmbiguous&&
+  const canCorrect=reportedUnit!=="kg"&&sameBasis&&numericMatch&&explicitMass&&unitAmbiguous&&distinctNumericSources&&
     source("delivered_quantity",v=>canonicalNumber(v).value,volume)&&source("quantity_unit",v=>canonicalUnit(v).value,"L")&&
     source("fuel_density",v=>canonicalDensity(v).value,density)&&source("reported_quantity",v=>canonicalNumber(v).value,reported)&&
     [["delivered_volume_temperature",vt],["density_temperature",dt],["reported_quantity_temperature",rt]].every(([p,v])=>source(p,x=>canonicalFuelTemperature(x).value,v));
-  return {volume,density,reported,reportedUnit,sameBasis,product,tolerance,numericMatch,words,canCorrect};
+  return {volume,density,reported,reportedUnit,calculationBasis,sameBasis,product,tolerance,numericMatch,words,canCorrect};
 }
 function reconcileFuelUnit(doc,regions){
   const proof=fuelMeasurementProof(doc,regions);
@@ -991,10 +1000,12 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
     fuel.delivered_volume_temperature_c=values.delivered_volume_temperature??null;
     fuel.temperature_c=values.fuel_temperature??null;
     fuel.calculated_mass_kg=proof.product;
-    fuel.calculated_mass_status=proof.product===null?"unavailable":proof.sameBasis?"compatible_reference_basis":"unverified_reference_basis";
+    fuel.calculated_mass_status=proof.product===null?"unavailable":proof.calculationBasis?"compatible_reference_basis":"unverified_reference_basis";
     fuel.reported_mass_kg=proof.reportedUnit==="kg"?proof.reported:null;
     fuel.written_quantity=proof.words?.value??null;
-    if(fuel.litres!==null){fuel.kilograms=fuel.reported_mass_kg??(proof.sameBasis?proof.product:null);fuel.metric_tonnes=fuel.kilograms===null?null:fuel.kilograms/1000;}
+    // A reference quantity is retained separately; inventory mass uses only
+    // a compatible calculation, and never hides a conflicting reported mass.
+    if(fuel.litres!==null){fuel.kilograms=proof.calculationBasis&&!(proof.sameBasis&&proof.reportedUnit==="kg"&&proof.reported!==null&&!proof.numericMatch)?proof.product:null;fuel.metric_tonnes=fuel.kilograms===null?null:fuel.kilograms/1000;}
     if(proof.reported!==null&&!proof.reportedUnit)issue("reported_quantity_unit","unit_missing","Reference quantity has no verified unit.");
     // A unitless density is not usable for conversion, but its literal numeric
     // value can suggest a possible unit error. This is a review flag, not proof.
@@ -1180,6 +1191,10 @@ function mathematicalConfidence(doc,type,profile,regions,warnings,normalized,rep
   const parse=(path,raw)=>{
     if(path==="currency")return canonicalCurrency(raw).value;
     if(path==="quantity_unit")return canonicalUnit(raw).value;
+    if(path==="fuel_quantity_words"){
+      const words=fuelWords(raw);
+      return words&&(!words.unit||words.unit===canonicalUnit(doc.quantity_unit).value)?words.value:null;
+    }
     if(path==="meter_start"||path==="meter_finish")return parseMeter(raw);
     if(path==="delivered_quantity"){
       const text=String(raw??"").trim();
@@ -1272,6 +1287,8 @@ function mathematicalConfidence(doc,type,profile,regions,warnings,normalized,rep
     propose("delivered_quantity",["meter_finish","meter_start"],"fuel_meter_arithmetic",v=>v[0]-v[1],"meter","quantity_unit");
     propose("meter_finish",["meter_start","delivered_quantity"],"fuel_meter_arithmetic",v=>v[0]+v[1],"meter","quantity_unit");
     propose("meter_start",["meter_finish","delivered_quantity"],"fuel_meter_arithmetic",v=>v[0]-v[1],"meter","quantity_unit");
+    propose("fuel_quantity_words",["delivered_quantity"],"fuel_written_quantity",v=>v[0],"meter","quantity_unit");
+    propose("delivered_quantity",["fuel_quantity_words"],"fuel_written_quantity",v=>v[0],"meter","quantity_unit");
     return promotions;
   }
   if(type!=="invoice"||!supportedCurrency||["generic_document","supplier_statement","payment_slip"].includes(profile))return promotions;
