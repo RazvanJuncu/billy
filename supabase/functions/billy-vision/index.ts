@@ -996,7 +996,16 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
     fuel.written_quantity=proof.words?.value??null;
     if(fuel.litres!==null){fuel.kilograms=fuel.reported_mass_kg??(proof.sameBasis?proof.product:null);fuel.metric_tonnes=fuel.kilograms===null?null:fuel.kilograms/1000;}
     if(proof.reported!==null&&!proof.reportedUnit)issue("reported_quantity_unit","unit_missing","Reference quantity has no verified unit.");
-    if(proof.numericMatch&&proof.reportedUnit==="L")issue("reported_quantity_unit","possible_mass_unit","Reference quantity numerically resembles mass; verify the printed unit. Do not assume compatible reference temperatures.");
+    // A unitless density is not usable for conversion, but its literal numeric
+    // value can suggest a possible unit error. This is a review flag, not proof.
+    const rawDensity=canonicalNumber(document.fuel_density).value;
+    const tentative=proof.volume!==null&&rawDensity!==null&&rawDensity>0&&rawDensity<=2?
+      proof.volume*rawDensity:null;
+    const possibleMass=proof.numericMatch||(tentative!==null&&proof.reported!==null&&Math.abs(tentative-proof.reported)<=Math.max(.5,Math.abs(proof.volume)*.0005+.5));
+    if(possibleMass&&proof.reportedUnit==="L")issue("reported_quantity_unit","possible_mass_unit","Reference quantity numerically resembles mass; verify the printed unit. Do not assume compatible reference temperatures.");
+    if(proof.words?.unit&&proof.words.unit!==unit)issue("fuel_quantity_words","unit_mismatch","Written quantity unit differs from the delivered quantity unit.");
+    fuel.written_quantity_status=proof.words&&proof.volume!==null&&(!proof.words.unit||proof.words.unit===unit)?
+      (proof.words.value===proof.volume?"consistent":"conflict"):"inconclusive";
   }
   if(currency===null&&Object.keys(amounts).length)
     issue("currency","currency_missing","Amounts cannot be inventoried in a currency without a verified ISO code.");
@@ -2970,6 +2979,10 @@ async function approve(req,principal){
     approvedNormalized.issues.some(i=>i.field_path==="delivery_date"))
     return error("Enter the verified delivery date in YYYY-MM-DD format before approval.",409);
   const originalFuelUnit=(source.review_metadata?.semantic_corrections||[]).find(c=>c.reason==="fuel_unit_corroboration");
+  if(data.document_type==="fuel_release"){
+    const unresolvedFuelIssue=approvedNormalized.issues.find(i=>["reported_quantity_unit","fuel_density","fuel_quantity_words","reported_quantity","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(i.field_path)&&!operatorVerified.has(i.field_path));
+    if(unresolvedFuelIssue)return error("Verify fuel measurement before approval: "+unresolvedFuelIssue.field_path+".",409);
+  }
   if(originalFuelUnit&&!operatorVerified.has("reported_quantity_unit")){
     const proofDoc={...checked,reported_quantity_unit:originalFuelUnit.original};
     if(checked.reported_quantity_unit!=="kg"||!fuelMeasurementProof(proofDoc,source.regions_data||[]).canCorrect)
