@@ -72,6 +72,7 @@ test("Fuel date approval requires calendar normalization and never a second mode
   assert.match(code,/approvedNormalized\.issues\.some\(i=>i\.field_path==="delivery_date"\)/);
   assert.match(code,/YYYY-MM-DD format before approval/);
   assert.match(code,/romanianRegistrationInFlight\(checked\.flight_number\)/);
-  assert.match(ramp,/Confirm the actual calendar date in YYYY-MM-DD format/);
+  assert.match(ramp,/Select a valid calendar date before confirming/);
+  assert.match(ramp,/fieldInput.type="date"/);
   assert.match(ramp,/date\.getUTCDate\(\)!==\+match\[3\]/);
 });
