@@ -9,6 +9,37 @@
   const reducedMotion=window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches??false;
   const activeWork=new Map();
   const workStatus=work.querySelector(".billy-work-status");
+  // Decorative elapsed-time texture only; never use field counts or signal
+  // extraction progress. Bound the DOM and stop independently of the loader.
+  const texture=work.querySelector(".billy-work-texture");
+  const tileBanks=texture?Array.from(texture.querySelectorAll(".billy-work-tile-bank")):[];
+  let textureTimer=0,tileCount=0,textureRunning=false;
+  function stopFieldTexture(clear=false){
+    textureRunning=false;
+    window.clearTimeout(textureTimer);
+    textureTimer=0;
+    if(clear&&texture){
+      texture.hidden=true;
+      for(const bank of tileBanks)bank.replaceChildren();
+      tileCount=0;
+    }
+  }
+  function startFieldTexture(){
+    if(reducedMotion||!texture||tileBanks.length!==2||textureRunning)return;
+    stopFieldTexture(true);
+    textureRunning=true;
+    texture.hidden=false;
+    function revealTile(){
+      textureTimer=0;
+      if(!textureRunning||!activeWork.has("ai")||tileCount>=64)return;
+      const tile=document.createElement("span");
+      tile.className="billy-work-tile";
+      tileBanks[tileCount%2].append(tile);
+      tileCount++;
+      if(tileCount<64)textureTimer=window.setTimeout(revealTile,1000);
+    }
+    textureTimer=window.setTimeout(revealTile,650);
+  }
   function showWorkStatus(label){
     const text=label||"Processing document…";
     if(workStatus&&workStatus.textContent!==text)workStatus.textContent=text;
@@ -80,19 +111,24 @@
     if(!activeWork.size){
       cancelWorkFinish();
       work.classList.remove("is-settling");
+      stopFieldTexture(true);
       work.hidden=false;
     }
+    const newScan=key==="ai"&&!activeWork.has(key);
     activeWork.delete(key);activeWork.set(key,label);
+    if(newScan)startFieldTexture();
     showWorkStatus(label);
     document.body.setAttribute("aria-busy","true");
   }
   function endWork(key){
     activeWork.delete(key);
+    if(key==="ai")stopFieldTexture(activeWork.size>0);
     if(activeWork.size){showWorkStatus([...activeWork.values()].at(-1));return;}
     if(work.hidden)return;
     cancelWorkFinish=settleAtTop(work,()=>{
       if(activeWork.size)return;
       work.hidden=true;
+      stopFieldTexture(true);
       document.body.removeAttribute("aria-busy");
     });
   }
