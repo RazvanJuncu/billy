@@ -70,6 +70,42 @@
   --billy-work-status-gap:22px;
 }
 .billy-work-loader .billy-loader-symbol{width:65px;height:61px}
+.billy-work-texture{
+  position:absolute;z-index:0;pointer-events:none;overflow:hidden;
+  /* Texture is both behind the foreground and below its status line. */
+  top:calc(50% + var(--billy-work-orbit-below) + var(--billy-work-status-gap) + 52px);
+  bottom:max(18px,env(safe-area-inset-bottom));left:clamp(12px,4vw,48px);right:clamp(12px,4vw,48px);
+  display:flex;justify-content:space-between;align-items:stretch;
+  opacity:1;transition:opacity 180ms ease;
+}
+.billy-work-texture[hidden]{display:none!important}
+.billy-work-tile-bank{
+  width:min(26vw,264px);min-width:0;overflow:hidden;
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  grid-auto-rows:clamp(32px,5vw,58px);gap:5px;align-content:start;
+  /* Fill from the bottom without moving previously revealed tiles. */
+  transform:scaleY(-1);
+}
+.billy-work-tile{
+  display:block;border-radius:10px;background:#1b1d1f;opacity:0;
+  animation:billy-tile-appear 420ms cubic-bezier(.2,.7,.25,1) both;
+}
+.billy-work-tile:nth-child(3n){background:#202224}
+.billy-work-tile:nth-child(5n){background:#17191b}
+@keyframes billy-tile-appear{
+  from{opacity:0;transform:translateY(-5px) scale(.92)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+.billy-work-loader>.billy-loader-symbol,.billy-work-status{z-index:1}
+.billy-work-loader>.billy-loader-symbol{position:relative}
+.billy-work-loader.is-settling .billy-work-texture{opacity:0}
+@media(max-width:600px){
+  .billy-work-tile-bank{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:clamp(23px,7vw,34px);gap:4px}
+  .billy-work-tile{border-radius:8px}
+}
+@media(max-height:360px),(prefers-reduced-motion:reduce){
+  .billy-work-texture{display:none!important}
+}
 .billy-work-status{
   position:absolute;top:calc(50% + var(--billy-work-orbit-below) + var(--billy-work-status-gap));left:20px;right:20px;
   margin:0;text-align:center;color:#a6a9ad;font-size:13px;font-weight:450;
