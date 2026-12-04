@@ -298,3 +298,31 @@ test("Redundant Romanian registration in Flight is safely cleared, conflicts nev
   assert.match(edge,/const semanticCorrections=reconcileFlightRegistration\(fields\)/);
   assert.match(edge,/semantic_corrections:semanticCorrections/);
 });
+
+
+test("Fleet identity needs both a unique one-letter match and independently read type",()=>{
+  const a=edge.indexOf("function canonicalRegistration("),b=edge.indexOf("// A handling line",a);
+  const ctx={};vm.runInNewContext(edge.slice(a,b)+"\nthis.fleet=fleetIdentity;this.types=FLEET_TYPES;",ctx);
+  const doc=(reg,type)=>({aircraft_registration:reg,flight_number:null,handwritten_entries:type?
+    [{label:"Tip avion / Aircraft Type",transcription:type,legibility:"clear"}]:[]});
+  const region=(reg,clarity="clear",alternate_readings=[])=>[{field_path:"aircraft_registration",transcription:reg,visual_clarity:clarity,alternate_readings}];
+  for(const clarity of ["clear","slight_uncertainty"]){
+    const value=doc("YR DDH","E55P");
+    assert.equal(ctx.fleet(value,region("YR-DDH",clarity,["YR-DDN"]),true).status,"corrected");
+    assert.equal(value.aircraft_registration,"YR-DDN");
+  }
+  for(const [reg,type,clarity,alts] of [["YR-DDH",null,"clear",[]],["YR-DDH","C56X","clear",[]],
+    ["YR-DDH","E55P","ambiguous",[]],["YR-DDH","E55P","clear",["YR-DSR"]],
+    ["YR-AAA","E55P","clear",[]],["YR-DDN","C56X","clear",[]]]){
+    const value=doc(reg,type);
+    assert.equal(ctx.fleet(value,region(reg,clarity,alts),true).status,"needs_review");
+    assert.equal(value.aircraft_registration,reg);
+  }
+  const exact=doc("YR DDN","E55P");
+  assert.equal(ctx.fleet(exact,[],true).status,"matched");
+  const noCrop=doc("YR-DDH","E55P");
+  assert.equal(ctx.fleet(noCrop,[],true).status,"needs_review");
+  const conflict=doc("YR-DDH","E55P");conflict.flight_number="YR-WNT";
+  assert.equal(ctx.fleet(conflict,region("YR-DDH"),true).status,"needs_review");
+  assert.equal(Object.keys(ctx.types).length,7);
+});
