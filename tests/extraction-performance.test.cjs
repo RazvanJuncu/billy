@@ -269,3 +269,31 @@ test("Adaptive stays experimental, Standard-only, and never handles attached-chi
   assert.match(server,/if\(timing\.liteSawMultiple&&c\.multiple_documents_visible\)/);
   assert.match(server,/if\(e\?\.priorityRejected\|\|timing\.liteSawMultiple\)throw e/);
 });
+
+
+test("Progress reader handles split SSE frames, unknown stages and legacy JSON",async()=>{
+  const a=app.indexOf("const processingStageLabels="),b=app.indexOf("async function scanInvoice()",a);
+  const ctx={TextDecoder};vm.runInNewContext(app.slice(a,b)+"\nthis.read=readExtractionResponse;",ctx);
+  const encode=new TextEncoder();
+  const frames=[
+    'data: {"type":"stage","stage":"categorizing"}\n\n',
+    'data: {"type":"stage","stage":"unknown"}\n\n',
+    'data: {"type":"stage","stage":"extracting"}\n\n',
+    'data: {"type":"result","status":200,"body":{"invoice":{"invoice_number":"A"},"processing_timing":{"server_total_ms":123}}}\n\n'
+  ].join("");
+  const stream=new ReadableStream({start(controller){
+    for(let i=0;i<frames.length;i+=7)controller.enqueue(encode.encode(frames.slice(i,i+7)));
+    controller.close();
+  }});
+  const stages=[];
+  const result=await ctx.read(new Response(stream,{headers:{"Content-Type":"text/event-stream"}}),stage=>stages.push(stage));
+  assert.deepEqual(stages,["Categorizing document…","Extracting information…"]);
+  assert.equal(result.ok,true);assert.equal(result.body.invoice.invoice_number,"A");
+  const legacy=await ctx.read(new Response('{"detail":"Invalid file"}',{status:400,headers:{"Content-Type":"application/json"}}));
+  assert.equal(legacy.ok,false);assert.equal(legacy.status,400);
+  const incomplete=new Response('data: {"type":"stage","stage":"saving"}\n\n',{headers:{"Content-Type":"text/event-stream"}});
+  await assert.rejects(ctx.read(incomplete),/before a result/);
+  assert.match(html,/class="billy-work-status"/);
+  assert.match(server,/if\(override===null&&requestedType==="auto"\)onStage\("categorizing"\)/);
+  assert.match(app,/if\(streamed\)apiReturned=performance\.now\(\)/);
+});
