@@ -273,3 +273,21 @@ test("Follow-up endpoint bypasses unnecessary LLM calls while retaining access c
  assert.match(edge,/const principal=await trusted\(req\)/);
  assert.match(edge,/organization_id:"eq\."\+principal\.organization_id/);
 });
+
+test("Vendor grouping combines quote and case variants without merging distinct companies",()=>{
+ const a="S.N. 'AEROPORTUL MIHAIL KOGALNICEANU CONSTANTA' SA";
+ const b="S.N. `AEROPORTUL MIHAIL KOGALNICEANU CONSTANTA` SA";
+ const data=source([row("a","RON",178066,{vendor:a}),row("b","RON",178066,{vendor:b}),
+   row("c","RON",1000,{vendor:a.replace(/ SA$/," SRL")}),
+   row("d","EUR",2000,{vendor:a.toLowerCase()})]);
+ const result=scope.report(data,plan(),"2026-11-17");
+ const ron=result.groups.find(g=>g.currency==="RON");
+ assert.equal(ron.breakdown.length,2);
+ assert.equal(ron.breakdown[0].total_minor,356132);
+ assert.equal(ron.breakdown[0].count,2);
+ assert.equal(ron.total_minor,357132);
+ assert.equal(result.groups.find(g=>g.currency==="EUR").total_minor,2000);
+ const filtered=scope.report(data,plan({vendor:a}),"2026-11-17");
+ assert.equal(filtered.groups.find(g=>g.currency==="RON").total_minor,356132);
+ assert.equal(data.rows[1].vendor,b,"Source vendor must remain intact");
+});
