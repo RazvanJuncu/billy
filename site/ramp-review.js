@@ -122,6 +122,7 @@
   };
   // Confidence Engine v1: risk flags, NOT a statistically calibrated
   // probability. Green means no active flag, not guaranteed correctness.
+  const canonicalArbitrationUnit=raw=>/^(?:kg|kilograms?|kilogrammes?)$/i.test(String(raw??"").trim())?"kg":null;
   function warningTargetsField(line,path){
     const targeted=line.match(/^Needs verification:\s*([a-z_]+(?:\[\d+\]\.[a-z_]+)?)\s+(?:has |—)/i);
     if(targeted)return targeted[1].toLowerCase()===path.toLowerCase();
@@ -239,7 +240,7 @@
   }
   function invalidateMathematicalPromotions(state,originalDecisions){
     for(const [path,entry] of state){
-      if(["mathematical_corroboration","unit_corroboration"].includes(entry.signal)&&entry.level==="green")
+      if(["mathematical_corroboration","unit_corroboration","unit_reading_corroboration"].includes(entry.signal)&&entry.level==="green")
         state.set(path,{...originalDecisions.get(path)});
     }
   }
@@ -256,6 +257,7 @@
     const normalizedData=result.normalized_data||null;
     const fleetAssessment=result.fleet_assessment||null;
     const fuelUnitCorrection=(result.semantic_corrections||[]).find(c=>c.reason==="fuel_unit_corroboration");
+    const arbitration=new Map((result.confidence_arbitration?.decisions||[]).map(d=>[d.field_path,d]));
     const normalizationIssues=Array.isArray(normalizedData?.issues)?normalizedData.issues.filter(issue=>issue.requires_review!==false):[];
     const paths=fieldsFor(doc,type,profile);
     if(fleetAssessment?.status==="needs_review"&&!paths.includes("aircraft_registration"))paths.push("aircraft_registration");
@@ -301,6 +303,9 @@
       originalDecisions.set(path,{...entry});
       if(path==="reported_quantity_unit"&&fuelUnitCorrection&&!normalizationIssue&&!check&&!warnings.some(w=>String(w).includes(path)))
         return [path,{level:"green",signal:"unit_corroboration",reason:"Automatically resolved by compatible fuel measurement evidence."}];
+      const decision=arbitration.get(path);
+      if(decision?.signal==="unit_reading_corroboration"&&canonicalArbitrationUnit(valueAt(doc,path))===decision.value&&entry.level==="yellow"&&!normalizationIssue&&!check&&!warnings.some(w=>warningTargetsField(String(w),path)))
+        return [path,{level:"green",signal:decision.signal,reason:"The visual kg reading is corroborated by the meter, written quantity and numerical mass pattern. Physical conversion remains unverified."}];
       return [path,applyMathematicalPromotion(entry,promotedPaths.has(path),normalizationIssue,check)];
     }));
     // Snapshot the initial AI decisions; operator verification is the final review step.
