@@ -720,10 +720,23 @@ function corroborateReportedMassUnit(doc,regions){
     operands.push(...evidence.map(r=>({path,...r})));
   }
   const unitRows=rows("reported_quantity_unit");
+  const competingLitres=unitRows.some(r=>(r.alternate_readings||[]).some(a=>canonicalUnit(a).value==="L"));
+  // A competing litre reading can be rejected only with an independently
+  // established common measurement basis: at that basis the volume is v,
+  // not m, while the mass calculation agrees with m.
+  const measurement=fuelMeasurementProof(doc,regions);
+  const referenceProof=competingLitres&&measurement.sameBasis&&measurement.numericMatch&&density.status==="ok"&&
+    Math.abs(v-m)>tolerance&&["quantity_unit","delivered_volume_temperature","density_temperature","reported_quantity_temperature"].every(path=>{
+      const parse=path==="quantity_unit"?canonicalUnit:canonicalFuelTemperature;
+      const target=parse(doc[path]).value;
+      const evidence=rows(path);
+      return target!==null&&evidence.length>0&&evidence.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&parse(r.transcription).value===target);
+    });
+  if(competingLitres&&!referenceProof)return null;
   if(!unitRows.length||!unitRows.some(r=>r.visual_clarity==="slight_uncertainty")||
     !unitRows.every(r=>localized(r)&&["clear","slight_uncertainty"].includes(r.visual_clarity)&&
       canonicalUnit(r.transcription).value==="kg"&&Array.isArray(r.alternate_readings)&&
-      r.alternate_readings.every(a=>canonicalUnit(a).value==="kg")))return null;
+      r.alternate_readings.every(a=>canonicalUnit(a).value==="kg"||(referenceProof&&canonicalUnit(a).value==="L"))))return null;
   operands.push(...unitRows.map(r=>({path:"reported_quantity_unit",...r})));
   // A repeated crop is not an independent reading.
   for(let i=0;i<operands.length;i++)for(let j=i+1;j<operands.length;j++){
@@ -746,7 +759,7 @@ function corroborateReportedMassUnit(doc,regions){
   return {field_path:"reported_quantity_unit",value:"kg",signal:"unit_reading_corroboration",
     rule:"fuel_mass_reading_convergence",support:["visual_kg_reading","distinct_numeric_crops","meter_arithmetic","written_quantity","numerical_mass_pattern"],
     numerical_pattern:{volume:v,density_reading:d,reported_quantity:m,product:expected,difference:Math.abs(expected-m),tolerance},
-    density_unit_explicit:density.status==="ok",physical_conversion_certified:false};
+    density_unit_explicit:density.status==="ok",competing_litre_reading:competingLitres,reference_basis_corroborated:Boolean(referenceProof),physical_conversion_certified:false};
 }
 function confidenceArbitration(doc,type,regions,warnings,normalized,report){
   const decisions=[];
@@ -759,11 +772,64 @@ function confidenceArbitration(doc,type,regions,warnings,normalized,report){
       decisions.push(proposal);
     }
   }
-  return {version:"1.0",decisions};
+  return {version:"1.1",decisions};
 }
 function clearArbitratedWarnings(warnings,arbitration){
   if(arbitration.decisions.some(d=>d.rule==="fuel_mass_reading_convergence"))
     for(let i=warnings.length-1;i>=0;i--)if(/^Needs verification: reported_quantity_unit has slight uncertainty source evidence/.test(warnings[i]))warnings.splice(i,1);
+}
+// Recover only literal readings from narrowly identified fuel-form labels.
+// Do not fill missing values by borrowing a prior scan or inventing a role.
+function reconcileFuelReadings(doc,regions){
+  const corrections=[];
+  const rawRows=doc.handwritten_entries||[];
+  const labelKey=value=>String(value??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+  const labeled=(pattern)=>rawRows.map((row,index)=>({row,index})).filter(({row})=>pattern.test(labelKey(row.label)));
+  const fill=(path,candidates,parse)=>{
+    if(doc[path]!=null&&String(doc[path]).trim()!=="")return;
+    if(!candidates.length||candidates.some(({row})=>row.legibility!=="clear"||(row.interpreted_as&&row.interpreted_as!==path)))return;
+    const values=candidates.map(({row})=>parse(row.transcription));
+    if(!values[0]||values.some(v=>v!==values[0]))return;
+    const related=regions.filter(r=>r.field_path===path);
+    if(related.some(r=>r.visual_clarity!=="clear"||(r.alternate_readings||[]).length||parse(r.transcription)!==values[0]))return;
+    doc[path]=values[0];
+    corrections.push({field_path:path,original:null,value:values[0],reason:"structured_handwriting_recovery",source_rows:candidates.map(({index})=>index)});
+  };
+  const literalName=raw=>{
+    const v=String(raw??"").trim();
+    return /^[\p{L}][\p{L}\p{M} .'\-]{1,79}$/u.test(v)&&!/^(?:unknown|illegible|signature|signed|n\/a|none)$/i.test(v)?v:null;
+  };
+  fill("receiver_name",labeled(/^(?:signature pilot\s*\/\s*airline representative|pilot\s*\/\s*airline representative|receiver name|name of receiver|nume(?:le)? primitor(?:ului)?(?:\s*\/\s*receiver name)?)$/),literalName);
+  fill("fueler_name",labeled(/^(?:fuell?er name|name of fuell?er|fuell?er signature|signature of fuell?er|nume(?:le)? operator(?:ului)?(?:\s*\/\s*fuell?er name)?)$/),literalName);
+  // A certification paragraph alone does not establish who actually fuelled the aircraft.
+  if(!doc.fuel_temperature){
+    const candidates=labeled(/^(?:livrat la temperatura de(?:\s*\/\s*delivered at temperature)?|delivered at temperature|fuel temperature|temperatura carburantului(?:\s*\/\s*fuel temperature)?)$/);
+    const parse=raw=>{
+      const s=String(raw??"").trim(),direct=canonicalFuelTemperature(s);
+      if(direct.status==="ok")return s;
+      const m=s.match(/^([+-]?\d+(?:[.,]\d+)?)\s*°$/);
+      const volume=String(doc.delivered_volume_temperature??"").trim();
+      const v=volume.match(/^([+-]?\d+(?:[.,]\d+)?)\s*°?\s*([CF])$/i);
+      // The exact same delivery-temperature reading already has a structured
+      // scale; never infer Celsius from a naked degree sign alone.
+      return m&&v&&canonicalFuelTemperature(volume).status==="ok"&&Number(m[1].replace(",","."))===Number(v[1].replace(",","."))?volume:null;
+    };
+    fill("fuel_temperature",candidates.map(({row,index})=>({row:{...row,interpreted_as:row.interpreted_as==="delivered_volume_temperature"?null:row.interpreted_as},index})),parse);
+  }
+  // Restrict punctuation recovery to an integer measurement with a clear crop.
+  // Never apply it to financial totals, incomplete decimals or identifiers.
+  const raw=String(doc.reported_quantity??"").trim();
+  if(/^\d+\.$/.test(raw)){
+    const value=raw.slice(0,-1);
+    const valid=canonicalNumber(value).status==="ok";
+    const source=regions.filter(r=>r.field_path==="reported_quantity");
+    const equivalent=v=>[value,raw].includes(String(v??"").trim());
+    if(valid&&source.length&&source.every(r=>r.visual_clarity==="clear"&&equivalent(r.transcription)&&(r.alternate_readings||[]).every(equivalent))){
+      doc.reported_quantity=value;
+      corrections.push({field_path:"reported_quantity",original:raw,value,reason:"terminal_integer_punctuation"});
+    }
+  }
+  return corrections;
 }
 function reconcileFuelUnit(doc,regions){
   const proof=fuelMeasurementProof(doc,regions);
@@ -2775,6 +2841,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   }
   onStage("checking");
   const semanticCorrections=reconcileFlightRegistration(fields);
+  if(type==="fuel_release")semanticCorrections.push(...reconcileFuelReadings(fields,regions));
   const fuelUnitCorrection=type==="fuel_release"?reconcileFuelUnit(fields,regions):null;
   if(fuelUnitCorrection)semanticCorrections.push(fuelUnitCorrection);
   const fleetAssessment=fleetIdentity(fields,regions,true);
@@ -3122,6 +3189,15 @@ async function approve(req,principal){
   if(data.document_type==="fuel_release"&&checked.delivery_date&&
     approvedNormalized.issues.some(i=>i.field_path==="delivery_date"))
     return error("Enter the verified delivery date in YYYY-MM-DD format before approval.",409);
+  // Re-evaluate the exact extraction evidence if a recovered field is retained
+  // without manual confirmation. Never trust a client-supplied correction.
+  for(const correction of source.review_metadata?.semantic_corrections||[]){
+    if(!["terminal_integer_punctuation","structured_handwriting_recovery"].includes(correction.reason)||operatorVerified.has(correction.field_path))continue;
+    const proofDoc={...checked,[correction.field_path]:correction.original,handwritten_entries:source.extracted_data?.handwritten_entries||[]};
+    const proof=reconcileFuelReadings(proofDoc,source.regions_data||[]).find(p=>p.field_path===correction.field_path&&p.reason===correction.reason);
+    if(!proof||proof.value!==checked[correction.field_path])
+      return error("Recovered source reading changed. Verify "+correction.field_path+" before approval.",409);
+  }
   const originalFuelUnit=(source.review_metadata?.semantic_corrections||[]).find(c=>c.reason==="fuel_unit_corroboration");
   if(data.document_type==="fuel_release"){
     const unresolvedFuelIssue=approvedNormalized.issues.find(i=>i.requires_review!==false&&["reported_quantity_unit","fuel_density","fuel_quantity_words","reported_quantity","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(i.field_path)&&!operatorVerified.has(i.field_path));
