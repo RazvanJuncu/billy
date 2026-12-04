@@ -39,7 +39,7 @@
     return svg;
   }
   const modes=["All","Aircraft","Services","Airports","Vendors","Flights"];
-  const state={mode:"Home",aircraft:null,flightAircraft:"",query:"",descending:true,records:[],host:null,list:null,navigation:null,opened:new Set(),flightOptions:null};
+  const state={mode:"Home",aircraft:null,flightAircraft:"",query:"",descending:true,records:[],host:null,list:null,navigation:null,opened:new Set(),monthOpened:new Map(),monthLimits:new Map(),flightOptions:null};
   const el=(tag,cls,content)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(content!==undefined)n.textContent=content;return n;};
   const text=value=>typeof value==="string"?value.trim():"";
   const value=(data,...paths)=>{for(const p of paths){const v=data?.[p];if(text(v))return text(v);}return "";};
@@ -53,6 +53,48 @@
     const stamp=Date.parse(match[1]+"T00:00:00Z");
     return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===match[1]?match[1]:"";
   };
+  // Approved document dates are authoritative; ambiguous/unapproved dates use upload day.
+  const archiveDay=stamp=>{
+    if(!Number.isFinite(stamp))return "";
+    const parts=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Bucharest",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(stamp);
+    const part=key=>parts.find(p=>p.type===key)?.value||"";
+    return part("year")+"-"+part("month")+"-"+part("day");
+  };
+  const archiveDate=record=>{
+    if(record.state==="approved"&&record.reviewed_data){
+      const d=record.reviewed_data,m=record.review_metadata||{};
+      const normalized=m.normalization?.approved||{};
+      const keys=record.document_type==="fuel_release"?["delivery_date"]:["issue_date","service_date","receipt_date","delivery_date"];
+      for(const key of keys){
+        const field=normalized.fields?.[key];
+        if(field&&field.status!=="ok")continue;
+        if(normalized.issues?.some(i=>i.field_path===key&&i.requires_review!==false))continue;
+        const day=isoFlightDate(value(normalized.values,key)||value(d,key));
+        if(day)return day;
+      }
+    }
+    return archiveDay(Date.parse(record.created_at||""));
+  };
+  const monthKey=day=>day?day.slice(0,7):"__undated__";
+  function groupMonths(families,descending=true){
+    const groups=new Map();
+    for(const family of families){
+      const key=monthKey(family.root.__billyDocument.archiveDate);
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(family);
+    }
+    return [...groups.entries()].sort(([a],[b])=>a===b?0:a==="__undated__"?1:b==="__undated__"?-1:
+      descending?b.localeCompare(a):a.localeCompare(b)).map(([key,items])=>({
+        key,items:items.slice().sort((a,b)=>{
+          const first=a.root.__billyDocument,second=b.root.__billyDocument;
+          const byDay=(first.archiveDate||"").localeCompare(second.archiveDate||"")||first.date-second.date;
+          return descending?-byDay:byDay;
+        }),
+        count:items.reduce((sum,f)=>sum+1+f.children.length,0)
+      }));
+  }
+  const monthLabel=key=>key==="__undated__"?"Unknown date":
+    new Intl.DateTimeFormat("en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(key+"-01T00:00:00Z"));
   const flightContext=(record,d,m,norm,aircraft)=>{
     const ctx=m.flight_context||record.flight_context||{};
     const linked=m.flight_link||{};
@@ -95,7 +137,7 @@
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
       flight.number,flight.date,flight.from,flight.to,readVendor].join(" ");
     return {aircraft:aircraft||"Unassigned",service,airport:airport.toUpperCase()||"Unassigned",
-      vendor:vendor||"Unassigned",title,date:Number.isFinite(date)?date:0,
+      vendor:vendor||"Unassigned",title,date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
       amount:amount?(amount+" "+currency).trim():"",status:record.state==="approved"?"Approved":"Incomplete",search,flight};
   };
   function tag(node,record){
@@ -106,7 +148,7 @@
     node.__billyParentId=record.parent_document_id||null;
     if(button)button.prepend(serviceIcon(node.__billyParentId?"Receipt":node.__billyDocument.service));
   }
-  function session(node,item){node.dataset.docEntry="1";node.__billyDocument={aircraft:"Unassigned",service:"Unassigned",airport:"Unassigned",vendor:"Unassigned",title:item.file.name,date:Date.now(),status:"Session",amount:"",flight:{key:"",number:"",date:"",from:"",to:"",aircraft:"Unassigned"}};}
+  function session(node,item){node.dataset.docEntry="1";node.__billyDocument={aircraft:"Unassigned",service:"Unassigned",airport:"Unassigned",vendor:"Unassigned",title:item.file.name,date:Date.now(),archiveDate:archiveDay(Date.now()),status:"Session",amount:"",flight:{key:"",number:"",date:"",from:"",to:"",aircraft:"Unassigned"}};}
   function label(record){return info(record).title;}
   function install(list){
     state.list=list;
@@ -204,6 +246,41 @@
     shell.append(nested);
     return decorateDuplicate(shell,root);
   }
+  const MONTH_PAGE_SIZE=30;
+  function monthSections(container,families,scope){
+    const current=monthKey(archiveDay(Date.now()));
+    for(const group of groupMonths(families,state.descending)){
+      const id=scope+"|"+group.key,searching=Boolean(state.query.trim());
+      const expanded=searching|| (state.monthOpened.has(id)?state.monthOpened.get(id):group.key===current);
+      const section=el("section","billy-doc-group billy-doc-month");
+      const header=el("button","billy-doc-group-title");header.type="button";
+      header.setAttribute("aria-expanded",String(expanded));
+      const count=el("span","billy-doc-count",String(group.count));
+      count.title=group.count+" loaded document"+(group.count===1?"":"s")+", including attachments";
+      header.append(el("span","",monthLabel(group.key)),count,el("span","billy-doc-chevron","›"));
+      const content=el("div","billy-doc-group-content");content.hidden=!expanded;
+      const renderItems=()=>{
+        content.replaceChildren();
+        const limit=searching?MONTH_PAGE_SIZE:state.monthLimits.get(id)||MONTH_PAGE_SIZE;
+        const visible=Math.min(group.items.length,state.monthLimits.get(id)||limit);
+        group.items.slice(0,visible).forEach(f=>content.append(familyCard(f)));
+        if(visible<group.items.length){
+          const more=el("button","simple-secondary-action","Show "+Math.min(MONTH_PAGE_SIZE,group.items.length-visible)+" more");
+          more.type="button";
+          more.addEventListener("click",()=>{state.monthLimits.set(id,visible+MONTH_PAGE_SIZE);renderItems();});
+          content.append(more);
+        }
+      };
+      if(expanded)renderItems();
+      header.addEventListener("click",()=>{
+        const open=content.hidden;
+        state.monthOpened.set(id,open);content.hidden=!open;
+        header.setAttribute("aria-expanded",String(open));
+        if(open)renderItems();else content.replaceChildren();
+      });
+      section.append(header,content);container.append(section);
+    }
+  }
   function refresh(){
     const list=state.list;if(!list||!list.isConnected)return;
     const tabs=state.host.querySelectorAll("[data-mode]");
@@ -293,7 +370,7 @@
           header.append(name,count,chevron);
         }
         const content=el("div","billy-doc-group-content");content.hidden=!expanded;
-        groups.get(key).forEach(family=>content.append(familyCard(family)));
+        monthSections(content,groups.get(key),groupId);
         header.addEventListener("click",()=>{
           const open=content.hidden;content.hidden=!open;
           if(open)state.opened.add(groupId);else state.opened.delete(groupId);
@@ -301,19 +378,23 @@
         });
         section.append(header,content);fragment.append(section);
       });
-    }else matching.forEach(family=>fragment.append(familyCard(family)));
+    }else if(state.mode==="All")monthSections(fragment,matching,"all");
+    else matching.forEach(family=>fragment.append(familyCard(family)));
     const empty=el("p","billy-doc-no-results",state.query?"No matches.":"No documents in this view.");
     empty.hidden=matching.length>0;fragment.append(empty);
     list.replaceChildren(fragment);
     if(state.navigation)list.append(state.navigation);
     window.BillyDocumentsHub?.render(state,navigate);
   }
-  function end(list){
-    install(list);
+  function end(list,append=false){
+    if(!append)install(list);
     const nav=list.querySelector(".simple-documents-pagination");
     state.navigation=nav||null;
-    state.records=[...list.querySelectorAll('[data-doc-entry="1"]')];
-    // The archive is paged by the cloud API; search and grouping operate on this page.
+    const incoming=[...list.querySelectorAll('[data-doc-entry="1"]')];
+    const records=append?[...state.records,...incoming]:incoming;
+    const unique=new Map();
+    for(const node of records)unique.set(node.__billyRecordId||node,node);
+    state.records=[...unique.values()];
     refresh();
   }
   function navigate(mode,aircraft=null){
@@ -321,7 +402,7 @@
     state.aircraft=state.mode==="Aircraft"?aircraft:null;
     state.flightAircraft="";
     state.query="";
-    state.opened.clear();
+    state.opened.clear();state.monthOpened.clear();state.monthLimits.clear();
     const search=state.host?.querySelector(".billy-doc-search");
     if(search)search.value="";
     refresh();
@@ -334,7 +415,7 @@
     else navigate("Home");
     return true;
   }
-  function start(list){
+  function start(list,preserveView=false){
     // Do not repopulate a newly cleared archive with DOM nodes from its last
     // visit while the fresh cloud request is still in flight.
     state.records=[];
@@ -342,7 +423,7 @@
     state.flightOptions=null;
     // Opening the archive always starts at the hub, not the last drill-down.
     install(list);
-    navigate("Home");
+    if(preserveView)refresh();else navigate("Home");
   }
   function refreshOrganization(id,overrides){
     for(const row of state.records){
@@ -377,5 +458,5 @@
     refresh();
   }
   window.BillyDocumentsIndex={tag,session,label,end,info,registration,navigate,back,start,serviceIcon,
-    groupFamilies,refresh,refreshOrganization,rememberVendorAlias};
+    groupFamilies,groupMonths,archiveDate,monthLabel,refresh,refreshOrganization,rememberVendorAlias};
 })();
