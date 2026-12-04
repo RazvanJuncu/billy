@@ -119,3 +119,18 @@ test("Async loader supports pdfmake 0.2 internal VFS registration and downloads 
   await window.PiggyPDFExport.download(result,"Card spending");
   assert.equal(calls.length,2,"Reusing the loaded engine");
 });
+
+ test("Every Piggy report carries the official BillyDPI vector brand",()=>{
+  const brand=read("site/billydpi-logo.svg");
+  for(const report of [legacy,{understood:true,analytics:true,blocked:true,language:"en",plan:{},notes:[]}]){
+    const header=doc(report,"Brand test").content[0];
+    const mark=header.columns[0].svg;
+    assert.match(mark,/viewBox="0 0 292 274"/);
+    for(const shape of brand.matchAll(/<ellipse[^>]*?cx="([^"]+)" cy="([^"]+)" rx="([^"]+)" ry="([^"]+)"/g)){
+      assert.ok(mark.includes('cx="'+shape[1]+'" cy="'+shape[2]+'" rx="'+shape[3]+'" ry="'+shape[4]+'"'));
+    }
+    assert.match(mark,/fill="#111a1e"/);
+    assert.match(flatten(header),/BillyDPI/);
+    assert.match(flatten(header),/PIGGYBANK/);
+  }
+});
