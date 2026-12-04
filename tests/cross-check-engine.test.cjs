@@ -202,3 +202,48 @@ test("Confidence arbitration refuses competing units, wrong digits, overlapping 
   }
   assert.equal(run(doc,regions,["Needs verification: reported_quantity has invalid digits."]).length,0);
 });
+
+
+test("Competing litre reading is resolved only on explicit compatible reference conditions",()=>{
+  const arbitrate=vm.runInNewContext("confidenceArbitration",ctx);
+  const doc={fuel_type:"Jet A1",delivered_quantity:"1508",quantity_unit:"L",fuel_density:"0.813 kg/L",
+    meter_start:"87803870",meter_finish:"87805378",reported_quantity:"1226",reported_quantity_unit:"kg",
+    fuel_quantity_words:"o mie cinci sute opt",handwritten_entries:[],
+    density_temperature:"15°C",delivered_volume_temperature:"15°C",reported_quantity_temperature:"15°C"};
+  const paths=["delivered_quantity","fuel_density","meter_start","meter_finish","reported_quantity","reported_quantity_unit","fuel_quantity_words","quantity_unit","density_temperature","delivered_volume_temperature","reported_quantity_temperature"];
+  const regions=paths.map((field_path,i)=>({field_path,transcription:doc[field_path],page:1,box_2d:[i*30,10,i*30+20,50],
+    script_type:"handwritten",visual_clarity:field_path==="reported_quantity_unit"?"slight_uncertainty":"clear",alternate_readings:field_path==="reported_quantity_unit"?["l"]:[]}));
+  const run=(d,r=regions)=>arbitrate(d,"fuel_release",r,[],ctx.normalize(d,"fuel_release","fuel_release",r),ctx.run(d,"fuel_release","fuel_release")).decisions;
+  assert.equal(run(doc).length,1);
+  assert.equal(run(doc)[0].reference_basis_corroborated,true);
+  assert.equal(run(doc)[0].competing_litre_reading,true);
+  for(const changed of [{density_temperature:null},{delivered_volume_temperature:"5°C"},{fuel_density:"0.813"},{reported_quantity:"1508"}])
+    assert.equal(run({...doc,...changed}).length,0);
+  assert.equal(run(doc,regions.filter(r=>r.field_path!=="density_temperature")).length,0);
+});
+
+test("Fuel reading recovery does not erase competing digits, overwrite existing values or infer a role",()=>{
+  const recover=vm.runInNewContext("reconcileFuelReadings",ctx);
+  const doc={reported_quantity:"1226.",receiver_name:null,fueler_name:null,fuel_temperature:null,
+    handwritten_entries:[
+      {label:"Receiver name",transcription:"MEL",legibility:"clear",interpreted_as:"receiver_name"},
+      {label:"Fueler name",transcription:"CLAUDIU",legibility:"clear",interpreted_as:null},
+      {label:"Fuel temperature",transcription:"5°C",legibility:"clear",interpreted_as:null}]};
+  const crop={field_path:"reported_quantity",transcription:"1226.",visual_clarity:"clear",alternate_readings:[]};
+  const sample=structuredClone(doc);
+  assert.equal(recover(sample,[crop]).length,4);
+  assert.equal(sample.reported_quantity,"1226");
+  assert.equal(sample.receiver_name,"MEL");
+  assert.equal(sample.fueler_name,"CLAUDIU");
+  assert.equal(sample.fuel_temperature,"5°C");
+  const conflict={...structuredClone(doc),receiver_name:"EXISTING"};
+  recover(conflict,[{...crop,alternate_readings:["1228."]}]);
+  assert.equal(conflict.reported_quantity,"1226.");
+  assert.equal(conflict.receiver_name,"EXISTING");
+  for(const raw of ["12.26.","1226,","1226..","-1226.","1226.5"]){
+    const value={reported_quantity:raw,handwritten_entries:[]};
+    assert.equal(recover(value,[{...crop,transcription:raw}]).length,0);
+  }
+  const naked={fuel_temperature:null,handwritten_entries:[{label:"Fuel temperature",transcription:"5°",legibility:"clear"}]};
+  assert.equal(recover(naked,[]).length,0);
+});
