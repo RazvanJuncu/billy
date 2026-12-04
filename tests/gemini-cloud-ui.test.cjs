@@ -373,7 +373,14 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
   assert.ok(prediction.validation_warnings.some(w=>w.includes("Needs verification: meter_start")));
   const source=stored.get(prediction.extraction_id);
   assert.equal(source.extracted_data.meter_finish,"4303226");
-  const reviewed={...prediction.fuel_release,meter_finish:"4303225"};
+  const unresolvedDate=await handler(call("/api/vision/approve","POST",{
+    headers:{...authHeaders,"Content-Type":"application/json"},
+    body:JSON.stringify({extraction_id:prediction.extraction_id,document_type:"fuel_release",document:prediction.fuel_release,confirmed:true})
+  }));
+  assert.equal(unresolvedDate.status,409,"An ambiguous fuel date must not pass approval");
+  assert.match((await unresolvedDate.json()).detail,/YYYY-MM-DD/);
+  assert.equal(source.state,"extracted");
+  const reviewed={...prediction.fuel_release,meter_finish:"4303225",delivery_date:"2024-04-13"};
   const approval=await handler(call("/api/vision/approve","POST",{
     headers:{...authHeaders,"Content-Type":"application/json"},
     body:JSON.stringify({extraction_id:prediction.extraction_id,document_type:"fuel_release",document:reviewed,confirmed:true})
@@ -382,6 +389,8 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
   assert.ok((await approval.json()).validation_warnings.some(w=>w.includes("Meter mismatch")));
   assert.equal(source.extracted_data.meter_finish,"4303226");
   assert.equal(source.reviewed_data.meter_finish,"4303225");
+  assert.equal(source.extracted_data.delivery_date,"04-13-24");
+  assert.equal(source.review_metadata.normalization.approved.values.delivery_date,"2024-04-13");
   const records=await handler(call("/api/vision/records"));
   const record=(await records.json()).records[0];
   assert.equal(record.extracted_data.meter_finish,"4303226");
@@ -742,9 +751,11 @@ test("Fuel Releases retain raw handwritten labels and text, adding English meani
   const approved=await handler(call("/api/vision/approve","POST",{
     headers:{...authHeaders,"Content-Type":"application/json"},
     body:JSON.stringify({extraction_id:parsed.extraction_id,document_type:"fuel_release",
-      document:parsed.fuel_release,confirmed:true})
+      document:{...parsed.fuel_release,delivery_date:"2026-11-08"},confirmed:true})
   }));
   assert.equal(approved.status,200);
+  assert.equal(stored.get(parsed.extraction_id).extracted_data.delivery_date,"08/11/2026");
+  assert.equal(stored.get(parsed.extraction_id).review_metadata.normalization.approved.values.delivery_date,"2026-11-08");
   assert.equal(stored.get(parsed.extraction_id).reviewed_data.handwritten_entries[0].english_translation,
     "Light aircraft");
 });
