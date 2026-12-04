@@ -204,9 +204,9 @@ test("Adaptive classification accepts only explicit simple supported image profi
     usageMetadata:{serviceTier:"standard",promptTokenCount:200,candidatesTokenCount:40}});
   async function run(first,{mode="adaptive",mime="image/jpeg",force=false,tier="standard",strong=valid}={}){
     const requests=[];
-    const context={MODEL:"gemini-3.8-flash",PROFILE_NAMES:["handling_invoice","payment_slip","unknown"],
-      CATEGORIES:["handling","unknown"],NON_EXPENSE_PROFILES:["payment_slip"],
-      FORCED_CATEGORY:{handling_invoice:"handling"},CLASSIFIER_PROMPT:"classify",CLASSIFIER_SCHEMA:{type:"object"},
+    const context={MODEL:"gemini-3.8-flash",PROFILE_NAMES:["fuel_release","handling_invoice","payment_slip","unknown"],
+      CATEGORIES:["fuel","handling","unknown"],NON_EXPENSE_PROFILES:["payment_slip"],
+      FORCED_CATEGORY:{fuel_release:"fuel",handling_invoice:"handling"},CLASSIFIER_PROMPT:"classify",CLASSIFIER_SCHEMA:{type:"object"},
       b64:()=>"base64",providerKey:()=>"test-key",AbortSignal:{timeout:ms=>ms},
       console:{warn(){}},clarifyNestedLayout:async()=>({boxes:[],primary_profile:null}),
       fetch:async(url,options)=>{
@@ -229,6 +229,15 @@ test("Adaptive classification accepts only explicit simple supported image profi
   assert.equal(fast.c.classifier_model,"gemini-3.5-flash-lite");
   assert.equal(fast.t.calls.classifier_lite_accepted,1);
   assert.equal(fast.t.inference.responses[0].model,"gemini-3.5-flash-lite");
+  const fuel={...valid,profile:"fuel_release",expense_category:"fuel",reason:"Single fuel delivery certificate"};
+  const fuelFast=await run(answer(fuel),{strong:fuel});
+  assert.equal(fuelFast.requests.length,1);
+  assert.equal(fuelFast.c.profile,"fuel_release");
+  assert.equal(fuelFast.t.calls.classifier_lite_accepted,1);
+  const fuelNested=await run(answer({...fuel,multiple_documents_visible:true,nested_documents:[box]}),{strong:{...fuel,multiple_documents_visible:true,nested_documents:[box]}});
+  assert.equal(fuelNested.c.multiple_documents_visible,true);
+  assert.equal(fuelNested.requests.length,2);
+  assert.equal(fuelNested.c.classifier_model,"gemini-3.8-flash");
   for(const first of [
     answer({...valid,status:"ambiguous"}),answer({...valid,expense_category:"unknown"}),
     answer({...valid,profile:"payment_slip",expense_category:"unknown"}),
