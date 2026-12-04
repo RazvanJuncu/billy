@@ -120,3 +120,59 @@ test("backend audit, minimal client decision and stale promotion protection are 
   assert.match(edge,/loadCrossCheckAudit\(principal,source.id\)/);
   assert.doesNotMatch(edge,/review_metadata:\{[^}]*promotions/);
 });
+
+
+test("Fuel Intelligence compares explicit compatible measurements and written quantities",()=>{
+  const doc={meter_start:"87803870",meter_finish:"87805378",delivered_quantity:"1508",quantity_unit:"L",
+    fuel_density:"0,813 kg/L",delivered_volume_temperature:"15 °C",density_temperature:"15 °C",
+    reported_quantity:"1226",reported_quantity_unit:"kg",reported_quantity_temperature:"15 °C",
+    fuel_temperature:"5 °C",fuel_quantity_words:"o mie cinci sute opt litri",handwritten_entries:[]};
+  const report=ctx.run(doc,"fuel_release","fuel_release");
+  assert.equal(byId(report,"fuel_meter_arithmetic").status,"consistent");
+  assert.equal(byId(report,"fuel_volume_density_mass").status,"rounding");
+  assert.equal(byId(report,"fuel_written_quantity").status,"consistent");
+  assert.equal(report.warnings.length,0);
+  const normalized=ctx.normalize(doc,"fuel_release","fuel_release");
+  assert.equal(normalized.fuel.reported_mass_kg,1226);
+  assert.ok(Math.abs(normalized.fuel.calculated_mass_kg-1226.004)<1e-8);
+  assert.equal(normalized.fuel.calculated_mass_status,"compatible_reference_basis");
+  assert.equal(normalized.fuel.written_quantity,1508);
+  assert.equal(byId(ctx.run({...doc,reported_quantity_temperature:"5 °C"},"fuel_release","fuel_release"),"fuel_volume_density_mass").status,"inconclusive");
+  assert.equal(byId(ctx.run({...doc,reported_quantity:"1400"},"fuel_release","fuel_release"),"fuel_volume_density_mass").status,"conflict");
+  assert.equal(byId(ctx.run({...doc,fuel_quantity_words:"one thousand five hundred nine litres"},"fuel_release","fuel_release"),"fuel_written_quantity").status,"conflict");
+  const questionable=ctx.normalize({...doc,reported_quantity_unit:"L",fuel_density:"0,813",delivered_volume_temperature:null,density_temperature:null},"fuel_release","fuel_release");
+  assert.equal(questionable.fuel.reported_unit,"L");
+  assert.equal(questionable.fuel.reported_mass_kg,null);
+  assert.equal(questionable.fuel.calculated_mass_kg,null);
+  assert.ok(questionable.issues.some(i=>i.field_path==="reported_quantity_unit"&&i.code==="possible_mass_unit"));
+});
+test("Fuel word grammar is strict in Romanian and English",()=>{
+  const parse=vm.runInNewContext("fuelWords",ctx);
+  for(const raw of ["omie cinci sute opt","o mie cinci sute opt litri","one thousand five hundred and eight litres"]){
+    assert.equal(parse(raw).value,1508,raw);
+  }
+  assert.equal(parse("două mii una sută litri").value,2100);
+  for(const raw of ["one two three","two thousand thousand","some litres","cinci sute opt kg litri","one hundred six seven"]){
+    assert.equal(parse(raw),null,raw);
+  }
+});
+test("Unit correction requires competing kg reading, explicit mass label and localized compatible measurements",()=>{
+  const correct=vm.runInNewContext("reconcileFuelUnit",ctx);
+  const doc={delivered_quantity:"1508",quantity_unit:"L",fuel_density:"0.813 kg/L",delivered_volume_temperature:"15 °C",
+    density_temperature:"15 °C",reported_quantity:"1226",reported_quantity_unit:"L",reported_quantity_temperature:"15 °C",
+    handwritten_entries:[{label:"Mass at 15°C",transcription:"1226 L",interpreted_as:"reported_quantity",legibility:"clear"}]};
+  const regions=["delivered_quantity","quantity_unit","fuel_density","delivered_volume_temperature","density_temperature","reported_quantity","reported_quantity_temperature"]
+    .map(field_path=>({field_path,transcription:doc[field_path],visual_clarity:"clear",alternate_readings:[]}));
+  regions.push({field_path:"reported_quantity_unit",transcription:"L",visual_clarity:"slight_uncertainty",alternate_readings:["kg"]});
+  const valid=structuredClone(doc);
+  assert.equal(correct(valid,regions).reason,"fuel_unit_corroboration");
+  assert.equal(valid.reported_quantity_unit,"kg");
+  assert.equal(valid.handwritten_entries[0].transcription,"1226 L");
+  for(const [changes,source] of [[{density_temperature:"5 °C"},regions],[{fuel_density:"0.813"},regions],
+    [{handwritten_entries:[{label:"Volume at 15°C",interpreted_as:"reported_quantity"}]},regions],
+    [{},regions.map(r=>({...r,visual_clarity:"clear"}))],[{},[]],[{reported_quantity:"1300"},regions]]){
+    const sample={...structuredClone(doc),...changes};
+    assert.equal(correct(sample,source),null);
+    assert.equal(sample.reported_quantity_unit,"L");
+  }
+});
