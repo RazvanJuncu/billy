@@ -96,9 +96,11 @@ test("The visible interface is monochrome, borderless and has no gradient",()=>{
 test("One new greeting per refresh, without cycling, mixing named and playful copy",()=>{
   const accounts=read("site/accounts.js");
   const matches=flow.match(/\["[^"\n]+",\s*"[^"\n]+"\]/g)||[];
-  assert.equal(matches.length,15);
+  assert.equal(matches.length,45);
+  assert.equal(new Set(matches).size,matches.length);
+  assert.ok(matches.every(pair=>!/[\u2013\u2014]/.test(pair)));
   const named=matches.filter(x=>x.includes("{name}"));
-  assert.ok(named.length>=3 && named.length<15);
+  assert.ok(named.length>=3 && named.length<matches.length);
   assert.match(flow,/Look who's back, back again/);
   assert.match(flow,/localStorage\.getItem/);
   assert.match(flow,/localStorage\.setItem/);
