@@ -372,5 +372,5 @@ test("Romanian split tens normalize without changing the source text",()=>{
   assert.equal(a.values.fuel_quantity_words,750);
   assert.equal(a.issues.some(i=>i.field_path==="fuel_quantity_words"),false);
   const b=n.convert({fuel_quantity_words:raw,delivered_quantity:"760",quantity_unit:"L"},"fuel_release","fuel_release");
-  assert.equal(b.issues.some(i=>i.field_path==="fuel_quantity_words"),true);
+  assert.equal(b.fuel.written_quantity_status,"conflict");
 });
