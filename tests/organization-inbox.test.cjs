@@ -14,7 +14,7 @@ function analyzer(){
   const end=edge.indexOf("async function organizationInbox(",start);
   assert.ok(start>0&&end>start);
   const context={Set,String,Array,Math};
-  vm.runInNewContext(edge.slice(start,end)+"\nthis.missing=organizationMissing;",context);
+  vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(start,end)+"\nthis.missing=organizationMissing;",context);
   return context.missing;
 }
 const root=(profile="handling_invoice",doc={},overrides={})=>({
@@ -27,7 +27,7 @@ test("BCM, BBU and BEG resolve from verified IATA codes without changing approve
   const start=edge.indexOf("const ORGANIZATION_FLEET=");
   const end=edge.indexOf("async function organizationInbox(",start);
   const ctx={};
-  vm.runInNewContext(edge.slice(start,end)+
+  vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(start,end)+
     "\nthis.resolveAirport=airportResolution;this.virtualAirport=withResolvedAirport;this.missing=organizationMissing;",ctx);
   for(const [iata,icao] of [["BCM","LRBC"],["BBU","LRBS"],["BEG","LYBE"]]){
     const row=root("fuel_release",{supplier_name:"Ordinary fueler",airport:iata,airport_icao:null,
@@ -43,7 +43,7 @@ test("Verified Bacau airport operator name can identify LRBC from billing detail
   const first=edge.indexOf("const ORGANIZATION_FLEET=");
   const last=edge.indexOf("async function organizationInbox(",first);
   const ctx={};
-  vm.runInNewContext(edge.slice(first,last)+"\nthis.airport=airportResolution;this.missing=organizationMissing;",ctx);
+  vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(first,last)+"\nthis.airport=airportResolution;this.missing=organizationMissing;",ctx);
   const row=root("handling_invoice",{aircraft_registration:"YR-DDN",airport_icao:null,
     supplier_name:"R. A. Aeroportul International “George Enescu” Bacau"});
   const outcome=ctx.airport(row);
@@ -59,7 +59,7 @@ test("Conflicting printed ICAO and Bacau provider always goes to attention",()=>
   const first=edge.indexOf("const ORGANIZATION_FLEET=");
   const last=edge.indexOf("async function organizationInbox(",first);
   const ctx={};
-  vm.runInNewContext(edge.slice(first,last)+"\nthis.airport=airportResolution;this.missing=organizationMissing;",ctx);
+  vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(first,last)+"\nthis.airport=airportResolution;this.missing=organizationMissing;",ctx);
   const row=root("handling_invoice",{aircraft_registration:"YR-DDN",airport_icao:"LOWW",
     supplier_name:"R. A. Aeroportul International “George Enescu” Bacau"});
   assert.equal(ctx.airport(row).status,"conflict");
