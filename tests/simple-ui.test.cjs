@@ -354,7 +354,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
   assert.match(html,/documents-hub\.js\?v=1\.5\.4/);
-  assert.match(sw,/billydpi-orbit-v149-processing-status/);
+  assert.match(sw,/billydpi-orbit-v150-loader-clearance/);
 });
 
 
@@ -367,4 +367,25 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
   assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.9/);
+});
+
+
+test("Work status clears the full orbit sweep on desktop and mobile",()=>{
+  const loader=read("site/preloader.css");
+  const work=html.slice(html.indexOf('id="billyWorkLoader"'),html.indexOf('id="authGate"'));
+  const box=work.match(/viewBox="0 0 (\d+) (\d+)"/);
+  const pivot=work.match(/class="billy-bottom-circle" cx="\d+" cy="(\d+)"/);
+  const orbit=work.match(/class="billy-top-circle" cx="\d+" cy="(\d+)" r="(\d+)"/);
+  const below=Number(pivot[1])+Math.abs(Number(pivot[1])-Number(orbit[1]))+Number(orbit[2])-Number(box[2])/2;
+  const clearances=[...loader.matchAll(/--billy-work-orbit-below:(\d+)px/g)].map(m=>Number(m[1]));
+  const sizes=[...loader.matchAll(/\.billy-work-loader \.billy-loader-symbol\{width:(\d+)px;height:(\d+)px\}/g)];
+  assert.equal(clearances.length,2);
+  assert.equal(sizes.length,2);
+  for(let i=0;i<sizes.length;i++){
+    const scale=Math.min(Number(sizes[i][1])/Number(box[1]),Number(sizes[i][2])/Number(box[2]));
+    assert.ok(clearances[i]>=below*scale,"Reserve the entire rotating circle envelope");
+  }
+  assert.match(loader,/--billy-work-status-gap:22px/);
+  assert.match(loader,/top:calc\(50% \+ var\(--billy-work-orbit-below\) \+ var\(--billy-work-status-gap\)\)/);
+  assert.match(html,/preloader\.css\?v=1\.3\.1/);
 });
