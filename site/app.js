@@ -16,8 +16,8 @@ const state = {
   tab: "document",
   lastProcessingTiming: null,
   inferenceTier: "standard",
-  extractionModel: "flash",
-  classificationMode: "flash"
+  extractionModel: "hydrogen",
+  classificationMode: "adaptive"
 };
 
 function showNotification(message, error = false) {
