@@ -655,6 +655,20 @@
       const path=selected;
       const value=editMode?fieldInput.value.trim():String(valueAt(doc,path)??"").trim();
       if(!value){feedback.textContent="Enter a value using Edit, or mark it Not on document.";return;}
+      // A fuel delivery date must be a real calendar date, not just a
+      // confirmed transcription, when normalization could not resolve it.
+      if(type==="fuel_release"&&path==="delivery_date"&&(
+        normalizationIssues.some(issue=>issue.field_path===path)||editMode)){
+        const match=value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const date=match?new Date(Date.UTC(+match[1],+match[2]-1,+match[3])):null;
+        if(!date||+match[1]<1900||+match[1]>2100||
+          date.getUTCFullYear()!==+match[1]||date.getUTCMonth()+1!==+match[2]||date.getUTCDate()!==+match[3]){
+          if(!editMode)setEditMode(true);
+          reason.hidden=false;
+          reason.textContent="Confirm the actual calendar date in YYYY-MM-DD format (e.g. 2026-11-27).";
+          return;
+        }
+      }
       const before=valueAt(doc,path);
       const current=state.get(path);
       const changed=value!==String(before??"");
