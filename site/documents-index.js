@@ -96,9 +96,10 @@
   const monthLabel=key=>key==="__undated__"?"Unknown date":
     new Intl.DateTimeFormat("en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(key+"-01T00:00:00Z"));
   const airportCatalog=()=>globalThis.BillyAirportIntelligence;
+  const cleanAirportName=raw=>airportCatalog()?.sanitizeName?.(raw)??String(raw??"").replace(/[\u2013\u2014]/g,"-");
   const routeCode=raw=>{
     const a=airportCatalog()?.resolve(raw);
-    return a?.status==="resolved"?(a.airport.icao||a.airport.iata||a.airport.key):String(raw||"").toUpperCase();
+    return a?.status==="resolved"?(a.airport.icao||a.airport.iata||a.airport.key):cleanAirportName(raw).toUpperCase();
   };
   const flightContext=(record,d,m,norm,aircraft)=>{
     const ctx=m.flight_context||record.flight_context||{};
@@ -131,9 +132,10 @@
     const airport=text(overrides.airport)||value(norm,"airport_icao")||value(d,"airport_icao","airport");
     const result=record.airport_resolution;
     const local=airportCatalog()?.record(record);
-    const identity=result?.status==="resolved"?(result.airport||airportCatalog()?.resolve(result.key||result.icao)?.airport):result?null:local?.airport;
+    const rawIdentity=result?.status==="resolved"?(result.airport||airportCatalog()?.resolve(result.key||result.icao)?.airport):result?null:local?.airport;
+    const identity=rawIdentity?{...rawIdentity,name:cleanAirportName(rawIdentity.name)}:null;
     const airportStatus=result?.status||local?.status||"";
-    const airportKey=identity?.key||(airportStatus==="conflict"||airportStatus==="ambiguous"||airportStatus==="needs_review"?"Airport needs review":airport.toUpperCase()||"Unassigned");
+    const airportKey=identity?.key||(airportStatus==="conflict"||airportStatus==="ambiguous"||airportStatus==="needs_review"?"Airport needs review":cleanAirportName(airport).toUpperCase()||"Unassigned");
     const readVendor=value(d,"supplier_name","property_name","operator_name");
     const vendor=text(overrides.vendor)||
       (record.organization_missing_fields?.includes("vendor")?"":readVendor);
