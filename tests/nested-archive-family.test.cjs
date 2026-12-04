@@ -158,7 +158,7 @@ test("Nested archive reserves a shared external delete column without changing r
 
 test("Duplicate speech sits above Piggy with a discreet tail",()=>{
   assert.match(css,/#simpleUploaded \.billy-duplicate-speech\{[^}]*transform:translateY\(-13px\)/);
-  assert.match(css,/#simpleUploaded \.billy-duplicate-speech::after\{[^}]*left:11px;bottom:-4px;[^}]*width:9px;height:6px/);
-  assert.match(css,/#simpleUploaded \.billy-duplicate-speech::after\{[^}]*clip-path:polygon\(0 0,100% 0,30% 100%\)/);
+  assert.match(css,/#simpleUploaded \.billy-duplicate-speech::after\{[^}]*left:-5px;bottom:1px;[^}]*width:13px;height:8px/);
+  assert.match(css,/#simpleUploaded \.billy-duplicate-speech::after\{[^}]*clip-path:polygon\(100% 0,100% 75%,0 100%\)/);
   assert.match(css,/@media\(max-width:1250px\)\{[\s\S]*?#simpleUploaded \.billy-duplicate-speech\{[^}]*transform:translateY\(-6px\)/);
 });
