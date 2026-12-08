@@ -1,9 +1,3 @@
 # Dedicated password recovery
-In the Supabase Auth Reset password email template use:
-
-```html
-<h2>Reset your Billy password</h2>
-<p><a href="{{ .SiteURL }}/reset-password.html#type=recovery&amp;token_hash={{ .TokenHash }}">Choose a new password</a></p>
-<p>If you did not request this, ignore this email.</p>
-```
-The token stays in the URL fragment (not in the HTTP request), is removed immediately, and is verified only when the user submits a new password. No existing browser session is adopted; no recovery session or password is persisted. Keep the Supabase Site URL set to https://billy-dpi.pages.dev (no trailing slash). No auth or database security setting needs weakening. Request a fresh email after template deployment.
+The default Supabase reset email works without custom SMTP or template edits.
+Add the exact redirect URL https://billy-dpi.pages.dev/reset-password.html to Supabase Auth URL Configuration, retaining the existing homepage URL. The two reset request entrypoints pass this address as redirectTo. Supabase verifies the email link and redirects with an implicit recovery session. The dedicated page accepts only recovery fragments and establishes the provided session via Supabase setSession using an isolated nonpersistent client. Tokens are removed from the URL immediately. The page also supports a token_hash for future custom templates, but no custom template is required. No existing browser session is adopted; no recovery session or password is persisted. Request a fresh reset email after deployment. No auth or database security setting needs weakening.

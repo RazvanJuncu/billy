@@ -46,7 +46,7 @@
     const owner=user.id,email=user.email;
     passwordBusy=true;$("accountResetPassword").disabled=true;$("savePassword").disabled=true;
     try{
-      const {error}=await client.auth.resetPasswordForEmail(email,{redirectTo:"https://billy-dpi.pages.dev/"});
+      const {error}=await client.auth.resetPasswordForEmail(email,{redirectTo:"https://billy-dpi.pages.dev/reset-password.html"});
       if(error)throw error;
       if(user?.id===owner&&!recoveryPending){closePasswordForm(false);passwordStatus("Check your email for a new password reset link.");}
     }catch(error){if(user?.id===owner&&!recoveryPending)passwordStatus(fmtError(error),true);}
@@ -264,7 +264,7 @@
         }));
       }else if(mode==="forgot"){
         ({error}=await client.auth.resetPasswordForEmail(email,{
-          redirectTo:location.origin+location.pathname
+          redirectTo:"https://billy-dpi.pages.dev/reset-password.html"
         }));
       }else{
         if(!recoveryPending||!recoveryUser)throw Error("Open a new password reset link first.");

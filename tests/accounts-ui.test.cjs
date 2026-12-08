@@ -164,7 +164,7 @@ test("Password controls are masked by default and current-password verification 
   assert.match(accounts,/verified\?\.user\?\.id!==owner/);
   assert.match(accounts,/next!==\$\("confirmPassword"\)\.value/);
   assert.match(accounts,/maskPassword\(id,true\)/);
-  assert.match(accounts,/resetPasswordForEmail\(email,\{redirectTo:"https:\/\/billy-dpi\.pages\.dev\/"\}\)/);
+  assert.match(accounts,/resetPasswordForEmail\(email,\{redirectTo:"https:\/\/billy-dpi\.pages\.dev\/reset-password\.html"\}\)/);
 });
 test("Dedicated recovery page verifies the one-time token before setting a new password, with no current password or persisted session",async()=>{
   const vm=require("node:vm"),source=get("site/reset-password.js");
@@ -183,4 +183,25 @@ test("Dedicated recovery page verifies the one-time token before setting a new p
   assert.equal(node("resetForm").hidden,true);
   assert.equal(node("resetNew").value,"");
   assert.match(get("site/sw.js"),/reset-password/);
+});
+test("Default Supabase email uses the isolated implicit recovery session; ordinary sessions and expired links cannot update passwords",async()=>{
+  const vm=require("node:vm"),source=get("site/reset-password.js");
+  async function run(hash,{expired=false}={}){
+    const nodes=new Map(),calls=[];
+    const node=id=>{if(!nodes.has(id))nodes.set(id,{hidden:true,value:"",textContent:"",classList:{toggle(){}},addEventListener(k,v){this[k]=v;}});return nodes.get(id);};
+    const client={auth:{
+      setSession:async args=>{calls.push("setSession");assert.equal(args.access_token,"test-access");assert.equal(args.refresh_token,"test-refresh");return expired?{error:{message:"expired"}}:{data:{session:{access_token:"verified"}}};},
+      updateUser:async args=>{calls.push("update");assert.equal(args.password,"new-password-123");return {};},
+      signOut:async()=>{calls.push("signout");}
+    }};
+    const window={BILLY_AUTH_CONFIG:{url:"https://test.supabase.co",publishableKey:"publishable"},supabase:{createClient:(u,k,options)=>{assert.equal(options.auth.persistSession,false);assert.equal(options.auth.detectSessionInUrl,false);return client;}}};
+    vm.runInNewContext(source,{window,document:{getElementById:node},location:{hash,pathname:"/reset-password.html"},history:{replaceState(){calls.push("clean-url");}},URLSearchParams});
+    if(!node("resetForm").hidden){node("resetNew").value=node("resetConfirm").value="new-password-123";await node("resetForm").submit({preventDefault(){}});}
+    return calls;
+  }
+  assert.deepEqual(await run("#type=recovery&access_token=test-access&refresh_token=test-refresh"),["clean-url","setSession","update","signout"]);
+  assert.deepEqual(await run("#type=recovery&access_token=test-access&refresh_token=test-refresh",{expired:true}),["clean-url","setSession"]);
+  assert.deepEqual(await run("#type=signup&access_token=test-access&refresh_token=test-refresh"),["clean-url"]);
+  assert.deepEqual(await run(""),[]);
+  assert.equal((accounts.match(/redirectTo:"https:\/\/billy-dpi\.pages\.dev\/reset-password\.html"/g)||[]).length,2);
 });
