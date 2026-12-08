@@ -229,3 +229,12 @@ test("rollout is fail-closed and owner-only testing does not change crew account
   assert.equal(intakeAllowed("all",operator),true);
   assert.equal(await createIntakeRollout({database:async()=>{throw Error("missing");}})(owner),"off");
 });
+
+test("HQ pending count includes queued and running documents and excludes completed batches",()=>{
+  const script=fs.readFileSync(path.join(__dirname,"../site/hq-pending.js"),"utf8");
+  const source=script.slice(script.indexOf("  function queueSummary("),script.indexOf("  function render(jobs,more)"));
+  const summarize=vm.runInNewContext(source+"\n;queueSummary",{});
+  const result=summarize(["queued","running","ready","failed","done","split"].map(status=>({status})));
+  assert.equal(result.active.length,4);assert.equal(result.working,2);
+  assert.equal(result.review,1);assert.equal(result.attention,1);
+});

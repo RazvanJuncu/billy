@@ -80,28 +80,54 @@
     }catch(error){if(scope===currentScope()&&visible())message.textContent=error.message||"Unable to inspect original.";}
     opening=false;control.disabled=false;if(visible())timer=setTimeout(()=>void refresh(),10000);
   }
+  function queueSummary(jobs){
+    const active=jobs.filter(j=>!["done","split"].includes(j.status));
+    return {active,review:active.filter(j=>j.status==="ready").length,
+      working:active.filter(j=>["queued","running"].includes(j.status)).length,
+      attention:active.filter(j=>["needs_type","failed"].includes(j.status)).length};
+  }
   function render(jobs,more){
-    const panel=root();panel.replaceChildren();panel.hidden=false;
-    const pending=jobs.filter(j=>["ready","needs_type","failed"].includes(j.status)).length;
-    const heading=el("h2","Pending documents ("+pending+(more?"+":"")+")","simple-heading");
-    panel.append(heading);
-    if(more)panel.append(el("p","Showing the first 100 submissions.","simple-subline"));
-    if(!jobs.length)panel.append(el("p","No documents awaiting processing or review.","simple-subline"));
-    const statuses={queued:"Queued",running:"Processing",ready:"Ready for review or archive",needs_type:"Needs classification or layout review",failed:"Processing failed"};
-    for(const job of jobs){
-      const row=el("div",null,"simple-document-item");
-      const copy=el("div");copy.append(el("strong",job.filename,"simple-document-name"),el("p",job.nested_parent_id&&job.status==="queued"?"Attachment queued (after parent approval)":statuses[job.status]||job.status,"simple-document-status"));
-      if(job.attention_reason)copy.append(el("p",job.attention_reason,"simple-subline"));
-      const message=el("p",null,"simple-subline");message.setAttribute("role","status");copy.append(message);
+    const panel=root(),summary=queueSummary(jobs);
+    panel.replaceChildren();panel.hidden=false;
+    const header=el("div",null,"hq-queue-header");
+    const title=el("div",null,"hq-queue-title");
+    title.append(el("h2","Pending documents"),el("span",String(summary.active.length)+(more?"+":""),"hq-queue-count"));
+    const refreshButton=button("Refresh",()=>void refresh());
+    refreshButton.className="hq-queue-refresh";refreshButton.setAttribute("aria-label","Refresh pending documents");
+    header.append(title,refreshButton);panel.append(header);
+    if(more)panel.append(el("p","Showing the first 100 submissions.","hq-queue-meta"));
+    if(!summary.active.length){panel.append(el("p","You're all caught up.","hq-queue-empty"));return;}
+    const stats=el("div",null,"hq-queue-stats");
+    for(const [count,label] of [[summary.review,"Ready to review"],[summary.working,"In queue / processing"],[summary.attention,"Needs attention"]]){
+      const group=el("div",null,"hq-queue-stat");
+      group.append(el("strong",String(count)),el("span",label));stats.append(group);
+    }
+    panel.append(stats);
+    const list=el("div",null,"hq-queue-list");
+    const statuses={queued:"Queued",running:"Processing",ready:"Ready for review",needs_type:"Needs attention",failed:"Processing failed"};
+    const rank={ready:0,needs_type:1,failed:1,running:2,queued:3};
+    const sorted=summary.active.slice().sort((a,b)=>(rank[a.status]??4)-(rank[b.status]??4));
+    for(const job of sorted){
+      const row=el("div",null,"hq-queue-item");
+      const copy=el("div",null,"hq-queue-copy");
+      const kind=job.nested_parent_id?"Attachment":job.batch_id?"PDF · pages "+job.page_from+"–"+job.page_to:job.source_mime==="application/pdf"?"PDF":"Document";
+      copy.append(el("strong",job.filename,"hq-queue-filename"));
+      const details=el("div",null,"hq-queue-meta");
+      const state=el("span",job.nested_parent_id&&job.status==="queued"?"Waiting for parent approval":statuses[job.status]||job.status,"hq-queue-state");
+      state.dataset.state=job.status;details.append(state,el("span","·"),el("span",kind));
+      if(job.created_at){const date=new Date(job.created_at);if(!Number.isNaN(date.getTime()))details.append(el("span","·"),el("span",date.toLocaleString(undefined,{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})));}
+      copy.append(details);
+      if(job.attention_reason)copy.append(el("p",job.attention_reason,"hq-queue-meta"));
+      const message=el("p",null,"hq-queue-message");message.setAttribute("role","status");copy.append(message);
       row.append(copy);
       if(job.status==="ready"){
-        const control=button("Open review",()=>void open(job,control,message));row.append(control);
+        const control=button("Review",()=>void open(job,control,message));control.className="hq-queue-action";row.append(control);
       }else if(["needs_type","failed"].includes(job.status)){
-        const control=button("Inspect original",()=>void attention(job,control,message));row.append(control);
+        const control=button("Inspect",()=>void attention(job,control,message));control.className="hq-queue-action";row.append(control);
       }
-      panel.append(row);
+      list.append(row);
     }
-    panel.append(button("Refresh pending documents",()=>void refresh()));
+    panel.append(list);
   }
   async function refresh(){
     clearTimeout(timer);
