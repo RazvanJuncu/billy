@@ -131,6 +131,8 @@ async function connectEngine() {
     state.online = Boolean(payload.configured);
     state.backgroundAttachments=payload.background_attachments===true;
     state.nestedPrefetch=payload.nested_review_prefetch===true;
+    state.hqIntake=payload.hq_intake===true;
+    state.hqReviewer=payload.hq_reviewer===true;
     if (!state.online) state.connectionError = "AI engine credentials are missing from the cloud backend.";
     dot.className = state.online ? "status-dot online" : "status-dot offline";
     label.textContent = state.online ? "AI engine connected" : "Vision server online · API key missing";
@@ -678,7 +680,8 @@ window.addEventListener("billy:account-ready", () => {
 });
 
 function resumeExtraction(file,result){
-  if(state.busy||!state.online||!result?.parent_document_id||!result.extraction_id||!result.source_sha256)return false;
+  const hq=result?.hq_intake===true&&!result.parent_document_id&&state.hqIntake&&state.hqReviewer;
+  if(state.busy||!state.online||(!result?.parent_document_id&&!hq)||!result.extraction_id||!result.source_sha256)return false;
   if(!file?.size||file.size>MAX_FILE_BYTES)return false;
   selectFile(file,true);
   if(state.file!==file)return false;
@@ -686,7 +689,7 @@ function resumeExtraction(file,result){
   $("documentType").value=result.document_type;
   state.page=0;state.tab="document";
   renderResult();
-  window.dispatchEvent(new CustomEvent("billy:ocr-ready",{detail:{model:result.model,classification:result.classification||null}}));
+  window.dispatchEvent(new CustomEvent("billy:ocr-ready",{detail:{model:result.model,classification:result.classification||null,hqIntake:Boolean(hq)}}));
   return true;
 }
 
@@ -718,6 +721,7 @@ window.BillyApp = {
   hasDocument: () => Boolean(state.file),
   supportsBackgroundAttachments:()=>state.online&&state.backgroundAttachments===true,
   supportsNestedPrefetch:()=>state.online&&state.backgroundAttachments===true&&state.nestedPrefetch===true,
+  supportsHQReview:()=>state.online&&state.hqIntake===true&&state.hqReviewer===true,
   resumeExtraction,
   openFile: selectFile,
   acceptFile: handlePhotoOrDocument

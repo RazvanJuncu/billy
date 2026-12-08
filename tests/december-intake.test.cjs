@@ -122,3 +122,25 @@ test("worker retries transient failures and bounds attempts, rejects broken orig
 test("stale worker lease cannot complete the job",async()=>{
   const f=workerFixture({stale:true});const result=await (await f.run()).json();assert.equal(result.updated,false);
 });
+
+test("HQ review access is tenant-scoped and binds extraction to exact intake source",async()=>{
+  const block=backend.split("// BEGIN DECEMBER INTAKE")[1].split("// END DECEMBER INTAKE")[0];
+  const create=vm.runInNewContext(block+"\n;createIntakeReviewAccess",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const job={id:ID,organization_id:A.organization_id,created_by:A.user_id,status:"ready",source_sha256:"a".repeat(64)};
+  const record={id:ID,organization_id:A.organization_id,created_by:A.user_id,state:"extracted",source_sha256:job.source_sha256,review_metadata:{intake_submission_id:ID}};
+  const calls=[];
+  const access=create({database:async(p,m,table,q)=>{calls.push(q);return [table==="billy_intake_jobs"?job:record];}});
+  assert.equal(await access(A,ID),null);assert.equal(calls.length,0);
+  assert.equal((await access(HQ,ID)).record.id,ID);assert.equal(calls[0].organization_id,"eq.team-a");assert.equal(calls[1].created_by,"eq.pilot-a");
+  assert.equal(await access({...HQ,organization_id:B.organization_id},ID),null);
+  record.source_sha256="b".repeat(64);assert.equal(await access(HQ,ID),null);
+  record.source_sha256=job.source_sha256;record.review_metadata={};assert.equal(await access(HQ,ID),null);
+});
+test("HQ UI resumes saved extraction, never triggers scanning; root approvals preserve uploader identity",()=>{
+  const site=p=>fs.readFileSync(path.join(__dirname,"../site",p),"utf8");
+  assert.match(site("hq-pending.js"),/resumeExtraction/);
+  assert.doesNotMatch(site("hq-pending.js"),/\/api\/vision\/extract|scanButton/);
+  assert.match(backend,/approved_by:principal.user_id/);
+  assert.match(backend,/intakeAccess\?intakeAccess.job.created_by:principal.user_id/);
+  assert.match(backend,/if\(intakeAccess\)await finishIntakeArchive/);
+});

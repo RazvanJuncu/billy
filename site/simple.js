@@ -13,6 +13,7 @@
   let resumedBackground=false;
   let approved = false;
   let pendingAutoProcess = false;
+  let resumedHQ=false;
   let reviewAvailable = false;
   let reviewedType = null;
   let reviewedProfile = null;
@@ -203,7 +204,7 @@
       window.BillyWorkspace?.showView("capture");
     }
     announce("");
-    if (next === "uploaded") {renderUploaded();void window.BillyBackground?.refresh?.();}
+    if (next === "uploaded") {renderUploaded();void window.BillyBackground?.refresh?.();void window.BillyHQ?.refresh?.();}
     if (next === "financial") {
       if(previous!=="financial")window.BillyFinancial?.home?.();
       void window.BillyFinancial?.refresh?.();
@@ -254,7 +255,7 @@
   }
 
   function recordFile(file, resume=false) {
-    resumedBackground=resume===true;
+    resumedBackground=resume===true;resumedHQ=false;
     window.BillyNested?.fileLoaded(file);
     window.BillyPdfSeparator?.fileLoaded?.(file);
     activeFile = file;
@@ -467,6 +468,7 @@
 
   function goBack() {
     const now = body.dataset.billyScreen;
+    if(resumedHQ&&(now==="review"||now==="upload")){resumedHQ=false;showScreen("uploaded");return;}
     if(now==="uploaded"&&window.BillyDocumentsIndex?.back?.())return;
     if(now==="financial"&&window.BillyFinancial?.back?.())return;
     // Never return to the obsolete source-panel editor or extraction form.
@@ -578,6 +580,7 @@
     if (event.detail?.file) recordFile(event.detail.file,event.detail.resume===true);
   });
   window.addEventListener("billy:ocr-ready",event => {
+    resumedHQ=event.detail?.hqIntake===true;
     reviewAvailable = true;
     reviewedType = selectedDocumentType();
     reviewedProfile = event.detail?.classification||null;

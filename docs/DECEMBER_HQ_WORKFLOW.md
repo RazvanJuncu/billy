@@ -17,6 +17,13 @@ Decision (8 Dec 2026): Ramp captures and uploads; HQ reviews and approves. Pilot
 - Original bytes remain in service-only staging, not yet in the final private archive. Database/cron draft still needs execution and verification in a development environment.
 - Existing test harness uses VM parsing of index.ts; intake code is inline to retain compatibility. Added five worker tests.
 
+## Increment 3: HQ review and approval (branch only)
+- Ready root jobs can be reopened in the existing Field Jar with the stored original and extraction evidence. No re-extraction is triggered.
+- Server checks current owner/reviewer role, tenant, original uploader, stable intake marker and source hash. Legacy approval remains creator-scoped. The original uploader stays created_by; HQ actor is approved_by.
+- Approved jobs remain visible until the exact source has been linked to the private archive. An interrupted archive can be retried from HQ; staged bytes are cleared only after linkage.
+- The HQ Pending Documents panel is enabled only with the feature flag and an authorized role. Failed/classification/PDF entries are displayed but cannot yet be corrected from this panel. Root upload UI and PDF/nested handling remain outstanding.
+- Other existing operational permissions (organization fixes, financial reconciliation, child documents and deletion) still need review before release.
+
 ## Next implementation gates
 1. Generate and validate migration in a development database. Add a leased claim function and extend the existing authenticated scheduled worker; avoid starvation of attachment jobs. Preserve Hydrogen/adaptive defaults for roots and existing attachment behavior.
 2. Persist results with stable submission ID and original hash. Keep classification ambiguity, multi-page PDF and nested-document cases in HQ, never silently merge or drop pages. Recover after interrupted extraction without duplicating document records. Retain the source until securely archived.

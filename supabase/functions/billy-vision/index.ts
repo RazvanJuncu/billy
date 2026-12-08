@@ -3192,11 +3192,18 @@ async function approve(req,principal){
     absentPaths=checkedAbsentPaths(data.not_on_document,checked,data.document_type);
   }catch{return error("Approved document or absent-field selections are invalid.",400);}
   const owned=await database(principal,"GET","document_records",{
-    "select":"id,document_type,extracted_data,regions_data,translation_metadata,review_metadata,state,parent_document_id",
+    "select":"id,created_by,document_type,extracted_data,regions_data,translation_metadata,review_metadata,state,parent_document_id",
     "id":"eq."+data.extraction_id,"organization_id":"eq."+principal.organization_id,
     "created_by":"eq."+principal.user_id,"limit":"1"
   });
-  const source=owned[0];
+  let source=owned[0],intakeAccess=null;
+  if(!source||source.review_metadata?.intake_submission_id){
+    if(Deno.env.get("BILLY_HQ_INTAKE_ENABLED")==="true"&&canReviewIntake(principal))
+      intakeAccess=await intakeReviewAccess(principal,data.extraction_id);
+    if(intakeAccess)source=intakeAccess.record;
+    else if(source?.review_metadata?.intake_submission_id)
+      return error("Only an authorized HQ reviewer can approve a pending intake document.",403);
+  }
   if(!source)return error("This extraction does not belong to your team and account.",404);
   if(source.document_type!==data.document_type)return error("Document type mismatch.",400);
   if(source.state!=="extracted")return error("This document was already approved.",409);
@@ -3326,7 +3333,7 @@ async function approve(req,principal){
   const updated=await database(principal,"PATCH","document_records",{
     "select":"id",
     "id":"eq."+source.id,"organization_id":"eq."+principal.organization_id,
-    "created_by":"eq."+principal.user_id,"state":"eq.extracted"
+    "created_by":"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),"state":"eq.extracted"
   },{
     state:"approved",reviewed_data:checked,validation_warnings:warnings,
     review_metadata:reviewMetadata,
@@ -4924,7 +4931,7 @@ function archiveId(req){return new URL(req.url).searchParams.get("record_id")||"
 async function archiveRecord(principal,id,owner=false){
   if(!UUID_FORMAT.test(id))return null;
   const rows=await database(principal,"GET","document_records",{
-    select:"id,organization_id,created_by,state,source_sha256,original_storage_key,original_mime,original_bytes",
+    select:"id,organization_id,created_by,state,source_sha256,original_storage_key,original_mime,original_bytes,review_metadata",
     id:"eq."+id,organization_id:"eq."+principal.organization_id,...(owner?{created_by:"eq."+principal.user_id}:{}),limit:"1"
   });
   return rows?.[0]||null;
@@ -4948,10 +4955,23 @@ async function removeOriginalObject(principal,key){
   return response.ok||response.status===404;
 }
 async function uploadOriginal(req,principal){
-  const id=archiveId(req),record=await archiveRecord(principal,id,true);
+  const id=archiveId(req);
+  let record=await archiveRecord(principal,id,true),intakeAccess=null;
+  if(Deno.env.get("BILLY_HQ_INTAKE_ENABLED")==="true"&&canReviewIntake(principal)){
+    intakeAccess=await intakeReviewAccess(principal,id);
+    if(intakeAccess)record=intakeAccess.record;
+  }
   if(!record)return error("Document not found or not owned by your account.",404);
+  if(record.review_metadata?.intake_submission_id&&!intakeAccess)
+    return error("HQ reviewer access required to archive intake.",403);
   if(record.state!=="approved")return error("Approve the document before archiving its original.",409);
-  if(record.original_storage_key)return error("An original is already archived for this document.",409);
+  if(record.original_storage_key){
+    if(intakeAccess){
+      await finishIntakeArchive(principal,intakeAccess.job);
+      return json({stored:true,record_id:id,original_mime:record.original_mime,original_bytes:record.original_bytes});
+    }
+    return error("An original is already archived for this document.",409);
+  }
   const mime=(req.headers.get("content-type")||"").toLowerCase().split(";")[0].trim();
   const ext=ORIGINAL_MIME_EXT[mime];
   if(!ext)return error("Only PDF, JPEG, PNG and WebP originals can be archived.",415);
@@ -4973,7 +4993,7 @@ async function uploadOriginal(req,principal){
   try{
     updated=await database(principal,"PATCH","document_records",{
       select:"id",id:"eq."+id,organization_id:"eq."+principal.organization_id,
-      created_by:"eq."+principal.user_id,state:"eq.approved",original_storage_key:"is.null"
+      created_by:"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),state:"eq.approved",original_storage_key:"is.null"
     },{
       original_storage_key:path,original_mime:mime,original_bytes:bytes.byteLength,
       original_saved_at:new Date().toISOString()
@@ -4986,7 +5006,8 @@ async function uploadOriginal(req,principal){
     await removeOriginalObject(principal,path);
     return error("Original already linked or document changed. Refresh your archive.",409);
   }
-  await completeBackgroundAttachment(principal,id);
+  if(intakeAccess)await finishIntakeArchive(principal,intakeAccess.job);
+  else await completeBackgroundAttachment(principal,id);
   return json({stored:true,record_id:id,original_mime:mime,original_bytes:bytes.byteLength});
 }
 async function downloadOriginal(req,principal){
@@ -5914,6 +5935,58 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json}){
     }
   };
 }
+// Only an HQ role may use a ready root submission, even when it uploaded it.
+function createIntakeReviewAccess({database}){
+  return async function lookup(principal,id){
+    if(!canReviewIntake(principal)||!INTAKE_UUID.test(id||""))return null;
+    const job=(await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,status",
+      id:"eq."+id,organization_id:"eq."+principal.organization_id,status:"eq.ready",limit:"1"}))[0];
+    if(!job||job.status!=="ready"||job.organization_id!==principal.organization_id||job.id!==id)return null;
+    const record=(await database(principal,"GET","document_records",{select:"id,organization_id,created_by,state,parent_document_id,document_type,source_sha256,extracted_data,regions_data,validation_warnings,translation_metadata,review_metadata,model_name,original_storage_key,original_mime,original_bytes",
+      id:"eq."+id,organization_id:"eq."+principal.organization_id,created_by:"eq."+job.created_by,limit:"1"}))[0];
+    if(!record||record.organization_id!==principal.organization_id||record.created_by!==job.created_by||
+       record.id!==id||record.source_sha256!==job.source_sha256||record.parent_document_id||
+       record.review_metadata?.intake_submission_id!==id||!["extracted","approved"].includes(record.state))return null;
+    return {job,record};
+  };
+}
+async function intakeReviewAccess(principal,id){
+  return await createIntakeReviewAccess({database})(principal,id);
+}
+async function finishIntakeArchive(principal,job){
+  await database(principal,"PATCH",INTAKE_TABLE,{id:"eq."+job.id,organization_id:"eq."+principal.organization_id,
+    created_by:"eq."+job.created_by,status:"eq.ready",select:"id"},
+    {status:"done",source_b64:null,updated_at:new Date().toISOString()});
+}
+async function intakeReviewDetail(principal,id){
+  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
+  const access=await intakeReviewAccess(principal,id);
+  if(!access)return error("Pending document unavailable.",404);
+  const {job,record}=access;
+  if(record.state==="approved"&&record.original_storage_key){
+    await finishIntakeArchive(principal,job);
+    return json({done:true});
+  }
+  const bytes=Uint8Array.from(atob(job.source_b64||""),c=>c.charCodeAt(0));
+  if(bytes.length!==job.source_bytes||await sha256(bytes)!==job.source_sha256||
+     mimeOf(job.filename,bytes)!==job.source_mime)return error("Original integrity check failed.",409);
+  const meta=record.review_metadata||{};
+  const crossAudit=await loadCrossCheckAudit(principal,id);
+  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,
+    document_type:record.document_type,classification:meta.classification,model:record.model_name,
+    filename:job.filename,parent_document_id:null,extraction_id:id,source_sha256:record.source_sha256,
+    invoice:record.document_type==="invoice"?record.extracted_data:null,
+    fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
+    validation_warnings:record.validation_warnings,regions:record.regions_data,
+    confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
+    external_checks:meta.external_checks,normalized_data:meta.normalization?.extracted,
+    semantic_corrections:meta.semantic_corrections,fleet_assessment:meta.fleet_assessment,
+    confidence_arbitration:meta.confidence_arbitration,translation:record.translation_metadata,
+    handwriting_training_capture_enabled:false};
+  return json({job_id:id,status:"ready",filename:job.filename,source_mime:job.source_mime,
+    source_b64:job.source_b64,approved:record.state==="approved",result});
+}
+
 // END DECEMBER INTAKE
 
 async function intake(req,principal){
@@ -5943,6 +6016,8 @@ Deno.serve(async req=>{
     if(!principal)return error("Sign in to an approved Billy team first.",401);
     if(suffix==="/api/vision/intake"){
       if(Deno.env.get("BILLY_HQ_INTAKE_ENABLED")!=="true")return error("HQ intake is not enabled.",503);
+      const jobId=new URL(req.url).searchParams.get("job_id");
+      if(jobId!==null&&req.method==="GET")return await intakeReviewDetail(principal,jobId);
       return await intake(req,principal);
     }
     if(suffix==="/api/vision/background")return await backgroundJobs(req,principal);
@@ -5959,6 +6034,7 @@ Deno.serve(async req=>{
       deployment_version:visionDeploymentVersion(),
       requires_review:true,excel_write_enabled:false,
       document_types:["auto","invoice","fuel_release"],profiles:PROFILE_NAMES.filter(p=>p!=="unknown"),categories:CATEGORIES,organization_id:principal.organization_id,
+      hq_intake:Deno.env.get("BILLY_HQ_INTAKE_ENABLED")==="true",hq_reviewer:canReviewIntake(principal),
       nested_review_prefetch:true,background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
     });
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
