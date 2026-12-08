@@ -238,3 +238,18 @@ test("HQ pending count includes queued and running documents and excludes comple
   assert.equal(result.active.length,4);assert.equal(result.working,2);
   assert.equal(result.review,1);assert.equal(result.attention,1);
 });
+
+test("HQ intake and old background attachments share one overflow strip without archive duplicates",()=>{
+  const script=fs.readFileSync(path.join(__dirname,"../site/background-intelligence.js"),"utf8");
+  const source=script.slice(script.indexOf("  function mergeBubbleJobs("),script.indexOf("  const activeJobs="));
+  const merge=vm.runInNewContext(source+"\n;mergeBubbleJobs",{});
+  const result=merge([{id:"a",status:"running",kind:"upload"},{id:"x",status:"running",kind:"upload"}],
+    [{id:"b",status:"queued"}],[{id:"a",status:"ready"},{id:"c",status:"failed"},{id:"d",status:"done"}]);
+  assert.equal(result.length,4);assert.equal(result[0].key,"intake:a");
+  assert.equal(result.filter(j=>j.id==="a").length,1);assert.equal(result.some(j=>j.id==="d"),false);
+  assert.equal(result.some(j=>j.key==="job:b"),true);assert.equal(result.some(j=>j.id==="x"),true);
+  const hq=fs.readFileSync(path.join(__dirname,"../site/hq-pending.js"),"utf8");
+  assert.match(hq,/panel\.replaceChildren\(\);panel\.hidden=true;\n    publish/);
+  assert.match(hq,/snapshotScope===currentScope\(\)/);
+  assert.match(script,/window\.BillyHQ\?\.openBubble/);
+});

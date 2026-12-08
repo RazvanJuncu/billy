@@ -1549,35 +1549,7 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
   top:-5px;
 }
 
-/* HQ review queue: compact, quiet, independent of legacy document cards. */
-#simpleHQPending{margin:14px 0 24px;padding:0;min-width:0}
-#simpleHQPending[hidden]{display:none!important}
-.hq-queue-header,.hq-queue-title,.hq-queue-meta{display:flex;align-items:center;gap:8px;min-width:0}
-.hq-queue-header{justify-content:space-between;margin-bottom:12px}
-.hq-queue-title h2{font-size:21px;letter-spacing:-.04em;font-weight:650;margin:0;color:#f1f1f1}
-.hq-queue-count{font-size:12px;color:#b9bbbd;background:#222426;padding:3px 8px;border-radius:20px;font-variant-numeric:tabular-nums}
-.hq-queue-refresh,.hq-queue-action{border:0;border-radius:8px;background:#282a2d;color:#ededed;font:inherit;font-size:12px;font-weight:600;cursor:pointer;padding:9px 13px;flex-shrink:0}
-.hq-queue-refresh{background:transparent;color:#a6a8aa}
-.hq-queue-action:hover,.hq-queue-refresh:hover{background:#35373a;color:white}
-.hq-queue-action:disabled{opacity:.5;cursor:wait}
-.hq-queue-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
-.hq-queue-stat{display:flex;flex-direction:column;gap:4px;padding:12px;border-radius:9px;background:#151719;min-width:0}
-.hq-queue-stat strong{font-size:21px;font-weight:650;line-height:1;font-variant-numeric:tabular-nums}
-.hq-queue-stat span,.hq-queue-meta,.hq-queue-empty{font-size:12px;color:#a3a6a9}
-.hq-queue-list{display:flex;flex-direction:column;background:#191b1d;border-radius:10px;overflow:hidden}
-.hq-queue-item{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 15px;min-width:0}
-.hq-queue-item+.hq-queue-item{border-top:1px solid #2a2c2e}
-.hq-queue-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
-.hq-queue-filename{font-size:14px;font-weight:550;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hq-queue-meta{flex-wrap:wrap;gap:6px;margin:0;line-height:1.4}
-.hq-queue-state{display:inline-flex;align-items:center;gap:5px}
-.hq-queue-state::before{content:"";width:6px;height:6px;border-radius:50%;background:#85898d}
-.hq-queue-state[data-state="ready"]{color:#8ed2a4}
-.hq-queue-state[data-state="ready"]::before{background:#8ed2a4}
-.hq-queue-state[data-state="running"]::before{background:#b4c9f3}
-.hq-queue-state[data-state="needs_type"],.hq-queue-state[data-state="failed"]{color:#e1b580}
-.hq-queue-state[data-state="needs_type"]::before,.hq-queue-state[data-state="failed"]::before{background:#e1b580}
-.hq-queue-message{margin:0;color:#e1b580;font-size:12px}
-.hq-queue-message:empty{display:none}
-.hq-queue-empty{padding:14px 0;margin:0}
-@media(max-width:720px){.hq-queue-stat{padding:10px 8px}.hq-queue-stat span{font-size:11px}.hq-queue-item{padding:12px;gap:8px}.hq-queue-title h2{font-size:19px}}
+
+/* Ready tasks are stationary; only active processing spins. */
+.billy-processing-bubble[data-status="ready"] .billy-processing-ring{animation:none;border-color:#80bd98}
+.billy-processing-bubble[data-status="ready"]{color:#c7e4d2!important}

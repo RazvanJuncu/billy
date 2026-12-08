@@ -5,7 +5,16 @@
   let jobsSnapshot=[],bubbleHost=null,selectedBubble=null,scopeKey=null;
   const uploads=new Map();
   const profileCategory={fuel_release:"Fuel",fuel_invoice:"Fuel",handling_invoice:"Handling",taxi_receipt:"Taxi",city_tax_receipt:"City Tax",catering_bill:"Catering",hotel_bill:"Hotel",pax_gifts_receipt:"Pax Gifts",parking_receipt:"Parking",crew_expense_receipt:"Crew Expenses",aircraft_supplies_invoice:"Aircraft Supplies",payment_slip:"Receipt",generic_receipt:"Receipt"};
-  const activeJobs=()=>[...uploads.values(),...jobsSnapshot.filter(j=>["queued","running","ready","needs_type","failed"].includes(j.status)).map(j=>({...j,key:"job:"+j.id,kind:"attachment"}))];
+  function mergeBubbleJobs(uploads,attachments,intake){
+    const live=uploads.filter(u=>!intake.some(j=>j.id===u.id));
+    const active=attachments.filter(j=>["queued","running","ready","needs_type","failed"].includes(j.status))
+      .map(j=>({...j,key:"job:"+j.id,kind:"attachment"}));
+    const hq=intake.filter(j=>["queued","running","ready","needs_type","failed"].includes(j.status))
+      .map(j=>({...j,key:"intake:"+j.id,kind:"intake"}));
+    const rank={ready:0,needs_type:1,failed:1,running:2,queued:3};
+    return [...live,...active,...hq].sort((a,b)=>(rank[a.status]??2)-(rank[b.status]??2));
+  }
+  const activeJobs=()=>mergeBubbleJobs([...uploads.values()],jobsSnapshot,window.BillyHQ?.bubbleJobs?.()||[]);
   const $=id=>document.getElementById(id);
   const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;};
   const profiles=["generic_invoice","fuel_release","fuel_invoice","handling_invoice","taxi_receipt",
@@ -38,9 +47,10 @@
   }
   function stageText(item){
     if(item.kind==="upload")return item.status==="failed"?"Original not archived":"Uploading original";
+    if(item.kind==="intake")return window.BillyHQ?.stageText?.(item)||"Pending review";
     return {queued:"Waiting for background extraction",running:"Extracting attachment",ready:"Ready for review",needs_type:"Document type needs confirmation",failed:"Processing needs attention"}[item.status]||"Attachment";
   }
-  function itemLabel(item){return item.kind==="upload"?profileLabel(item.profile):item.profile?profileLabel(item.profile):"Attachment "+item.slot;}
+  function itemLabel(item){if(item.kind==="intake")return item.filename||"Document";return item.kind==="upload"?profileLabel(item.profile):item.profile?profileLabel(item.profile):"Attachment "+item.slot;}
   function renderBubbles(host=bubbleHost){
     if(!host||!host.isConnected)return;
     bubbleHost=host;
@@ -67,7 +77,7 @@
     host.append(strip);
     if(!selectedBubble)return;
     const panel=el("div",null,"billy-processing-popover");panel.setAttribute("role","region");panel.setAttribute("aria-label","Background processing details");
-    const top=el("div",null,"billy-processing-popover-head");top.append(el("strong","Background processing"),button("Close",()=>{releasePreview();selectedBubble=null;renderBubbles(host);void refresh();}));panel.append(top);
+    const top=el("div",null,"billy-processing-popover-head");top.append(el("strong","Pending documents"),button("Close",()=>{releasePreview();selectedBubble=null;renderBubbles(host);void refresh();}));panel.append(top);
     for(const item of selectedBubble==="overflow"?items:items.filter(i=>i.key===selectedBubble)){
       const row=el("div",null,"billy-processing-preview");
       const badge=el("span",null,"billy-processing-preview-icon");badge.append(bubbleIcon(item));
@@ -75,6 +85,14 @@
       if(item.kind==="upload"&&item.name)copy.append(el("span",item.name));
       if(item.parent_label)copy.append(el("span","Parent: "+item.parent_label));
       if(item.created_at){const stamp=new Date(item.created_at);if(!Number.isNaN(stamp.valueOf()))copy.append(el("span",(item.kind==="upload"?"Started ":"Queued ")+stamp.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})));}
+      if(item.kind==="intake"){
+        if(item.attention_reason)copy.append(el("span",item.attention_reason));
+        if(["ready","needs_type","failed"].includes(item.status)){
+          const message=el("p",null,"simple-subline");message.setAttribute("role","status");
+          const control=button(item.status==="ready"?"Open review":"Inspect original",()=>void window.BillyHQ?.openBubble?.(item,control,message));
+          copy.append(control,message);
+        }
+      }
       if(item.status==="failed"&&item.kind==="upload")copy.append(button("Retry upload",()=>void window.BillyOriginals?.retry?.(item.id)));
       if(item.kind==="attachment"&&["ready","needs_type","failed"].includes(item.status)){
         const control=button(item.status==="ready"?"Open review":"Inspect attachment",()=>void openJob(item,control,copy));
@@ -168,6 +186,6 @@
   window.addEventListener("billy:archive-progress",event=>{const d=event.detail;if(!d?.id||!window.BillyAccounts?.active?.())return;if(d.status==="done")uploads.delete(d.id);else uploads.set(d.id,{...d,key:"upload:"+d.id,kind:"upload"});updateBubbles();});
   window.addEventListener("billy:original-archived",()=>{if(visible())void refresh(true);});
   document.addEventListener("visibilitychange",()=>{if(visible())void refresh();});
-  window.BillyBackground={refresh,renderBubbles};
+  window.BillyBackground={refresh,renderBubbles,updateBubbles};
   document.addEventListener("keydown",event=>{if(event.key==="Escape"&&selectedBubble){releasePreview();selectedBubble=null;updateBubbles();void refresh();}});
 })();
