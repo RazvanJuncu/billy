@@ -5916,8 +5916,12 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json}){
 }
 // END DECEMBER INTAKE
 
-const intake=createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes:MAX_BYTES,json,error});
-const runIntakeJob=createIntakeWorker({database,mimeOf,sha256,extract,json});
+async function intake(req,principal){
+  return await createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes:MAX_BYTES,json,error})(req,principal);
+}
+async function runIntakeJob(owner,job){
+  return await createIntakeWorker({database,mimeOf,sha256,extract,json})(owner,job);
+}
 Deno.serve(async req=>{
   if(req.headers.get("Origin") && req.headers.get("Origin")!==ORIGIN)return error("Origin not allowed.",403);
   if(req.method==="OPTIONS")return cors(req);
