@@ -1,5 +1,4 @@
--- DRAFT ONLY: generate and validate a migration in a development database before deployment.
--- This file is intentionally outside supabase/migrations.
+-- Additive root intake, PDF/nested family staging and reversible rollout. Default off.
 -- Root uploads are durable independently of document_records and attachment jobs.
 create table public.billy_intake_jobs (
   id uuid primary key default gen_random_uuid(),

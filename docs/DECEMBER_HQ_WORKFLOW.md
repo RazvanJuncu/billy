@@ -6,8 +6,8 @@ Decision (8 Dec 2026): Ramp captures and uploads; HQ reviews and approves. Pilot
 - POST /api/vision/intake accepts one multipart file and a client-generated UUID submission_id. Retry the same ID with the same bytes. Only HTTP 202 with accepted:true means the original is durably staged.
 - GET /api/vision/intake returns bounded metadata, not original bytes. Operators see their own submissions; owner/reviewer sees the organization's queue.
 - Source is validated by existing MIME and SHA-256 helpers. Staging is service-role-only. No AI or approval is invoked by submission.
-- Draft schema: docs/december-intake-schema.draft.sql. Not a migration and not deployed.
-- Route is disabled unless BILLY_HQ_INTAKE_ENABLED=true. Keep it disabled until migration, worker, HQ review, archival and tests are complete. Existing scan workflow is unchanged.
+- Schema was initially drafted; the applied migration is now supabase/migrations/20261208111051_billy_hq_intake_workflow.sql.
+- Route is disabled unless the service-only database rollout allows the account. Keep it disabled until migration, worker, HQ review, archival and tests are complete. Existing scan workflow is unchanged.
 
 ## Increment 2: leased root processing (branch only)
 - Existing worker authentication protects /api/vision/intake-run. An independent draft cron schedule prevents root processing from starving attachment jobs.
@@ -46,7 +46,7 @@ No production data, role assignments, deployment settings or existing extraction
 - Native single-page PDFs proceed through classification. Multi-page PDFs are grouped with the existing mapping endpoint and a pinned PDF parser. Confirmed single-document PDFs remain unchanged; confirmed separate groups are queued atomically. The full original remains in the split parent and must be retained for audit/reset.
 - PDFs with uncertain boundaries or overlays remain in HQ attention. HQ can view the exact original, retry failed jobs, or classify a confirmed single document; a profile override cannot bypass a multi-document warning.
 - Automatic nested overlay separation and reviewer handling of attached child records still require integration. Keep the feature disabled until that and the real database/Edge smoke tests are complete.
-- Rollback branch: rollback/pre-hq-workflow-2026-12-08 (ead10af08c4e6cac89fe667b724b811c1f0f5438). Disable BILLY_HQ_INTAKE_ENABLED to stop new intake; never delete staged uploads during rollback.
+- Rollback branch: rollback/pre-hq-workflow-2026-12-08 (ead10af08c4e6cac89fe667b724b811c1f0f5438). Set the service-only rollout mode to off to stop new intake; never delete staged uploads during rollback.
 
 ## Increment 6: durable nested attachments
 - Confident overlay geometry on normalized JPEG or bounded PNG is cropped in the worker, with the full source retained. The plan and child files are staged transactionally before primary extraction; no child can run before its parent is approved and archived.
@@ -58,3 +58,6 @@ No production data, role assignments, deployment settings or existing extraction
 - Disable with `update public.billy_intake_rollout set mode='off' where id=1;`. This stops new intake and the root worker, but does not delete staged uploads. Re-enable to resume.
 - Pending intake records are restricted to HQ via the Data API; the legacy direct extraction and approval routes reject operators when intake is enabled for everyone.
 - The all-account rollout must wait for actual separate-account permission verification, including financial allocations and vendor-organization RPCs. Existing owner-only financial actions are intentionally not widened without checking those database rules.
+
+## Database verification (8 Dec 2026)
+Applied additive migration `20261208111051_billy_hq_intake_workflow.sql` to Billy with mode off. Verified worker and legacy cron active; authenticated role cannot read staged payloads or claim jobs. SQL smoke test in a rolled-back transaction checked root claim, nested stage, parent-before-child claim, and atomic PDF groups with source retention; intake table remained empty. This does not constitute a real AI/browser end-to-end test. Owner-only rollout is the next test stage. All-account rollout and destructive reset are separate operations.
