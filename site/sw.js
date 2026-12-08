@@ -12,6 +12,7 @@ self.addEventListener("fetch",event=>{
   if(request.method!=="GET" || new URL(request.url).origin!==self.location.origin) return;
   // Never cache or serve a stale release manifest as a successful update check.
   if(new URL(request.url).pathname.endsWith("/release.json"))return;
+  if(/\/reset-password\.(?:html|js)$/.test(new URL(request.url).pathname)){event.respondWith(fetch(request,{cache:"no-store"}));return;}
   if(request.mode==="navigate") {
     // Keep offline install instructions separate from the application's main shell.
     const fallback = new URL(request.url).pathname.endsWith("/install.html") ? "./install.html" : "./index.html";

@@ -274,7 +274,8 @@ test("Homepage retains a four-zone hierarchy: greeting, Financial, New, Uploaded
   const financialCSS=read("site/financial.css");
   const financialJS=read("site/financial.js");
   const start=home.indexOf('<div class="billy-home-top">');
-  const end=home.indexOf('<a href="./install.html"',start);
+  const end=home.indexOf('<a href="https://billy-dpi.pages.dev/install.html"',start);
+  assert.ok(end>start,"Home install link marks end of the four-zone layout");
   const excerpt=home.slice(start,end);
   const names=["simpleGreetingTitle","billyHomeFinancial","simpleNewDocument","simpleUploadedDocuments"];
   const locations=names.map(id=>excerpt.indexOf('id="'+id+'"'));

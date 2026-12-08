@@ -166,3 +166,21 @@ test("Password controls are masked by default and current-password verification 
   assert.match(accounts,/maskPassword\(id,true\)/);
   assert.match(accounts,/resetPasswordForEmail\(email,\{redirectTo:"https:\/\/billy-dpi\.pages\.dev\/"\}\)/);
 });
+test("Dedicated recovery page verifies the one-time token before setting a new password, with no current password or persisted session",async()=>{
+  const vm=require("node:vm"),source=get("site/reset-password.js");
+  const nodes=new Map();
+  const node=id=>{if(!nodes.has(id))nodes.set(id,{hidden:true,value:"",textContent:"",classList:{toggle(){}},addEventListener(k,v){this[k]=v;}});return nodes.get(id);};
+  const calls=[];
+  const client={auth:{verifyOtp:async args=>{calls.push(args.type);assert.equal(args.token_hash,"test-token");return {data:{session:{access_token:"verified"}}};},updateUser:async args=>{calls.push("update");assert.equal(args.password,"new-password-123");return {};},signOut:async()=>{calls.push("signout");}}};
+  const window={BILLY_AUTH_CONFIG:{url:"https://test.supabase.co",publishableKey:"publishable"},supabase:{createClient:(u,k,options)=>{assert.equal(options.auth.persistSession,false);assert.equal(options.auth.detectSessionInUrl,false);return client;}}};
+  const context={window,document:{getElementById:node},location:{hash:"#type=recovery&token_hash=test-token",pathname:"/reset-password.html"},history:{replaceState(){calls.push("clean-url");}},URLSearchParams};
+  vm.runInNewContext(source,context);assert.equal(node("resetForm").hidden,false);
+  assert.deepEqual(calls,["clean-url"]);
+  node("resetNew").value="new-password-123";node("resetConfirm").value="new-password-123";
+  await node("resetForm").submit({preventDefault(){}});
+  assert.deepEqual(calls,["clean-url","recovery","update","signout"]);
+  assert.equal(node("resetHeading").textContent,"Password updated.");
+  assert.equal(node("resetForm").hidden,true);
+  assert.equal(node("resetNew").value,"");
+  assert.match(get("site/sw.js"),/reset-password/);
+});
