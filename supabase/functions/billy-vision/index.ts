@@ -2402,17 +2402,18 @@ async function finishBackgroundJob(principal,job,changes){
     lease_token:"eq."+job.lease_token,...backgroundScope(principal),select:"id"},
     {...changes,lease_token:null,lease_until:null,updated_at:new Date().toISOString()});
 }
-async function backgroundWorker(req){
+async function backgroundWorker(req,rootIntake=false){
   const token=req.headers.get("X-Billy-Worker")||"";
   if(!/^[a-f0-9-]{72}$/.test(token))return error("Worker authorization required.",401);
   const principal=supabaseEnv();
   const hash=await sha256(new TextEncoder().encode(token));
   const keys=await database(principal,"GET","billy_background_worker_auth",{select:"token_hash",token_hash:"eq."+hash,limit:"1"});
   if(keys.length!==1)return error("Worker authorization required.",401);
-  const rows=await database(principal,"POST","rpc/billy_claim_attachment",{},{}),job=rows[0];
+  if(rootIntake&&await intakeRollout(principal)==="off")return json({processed:false});
+  const rows=await database(principal,"POST",rootIntake?"rpc/billy_claim_intake":"rpc/billy_claim_attachment",{},{}),job=rows[0];
   if(!job)return json({processed:false});
   const owner={...principal,organization_id:job.organization_id,user_id:job.created_by};
-  return await processBackgroundJob(owner,job);
+  return rootIntake?await runIntakeJob(owner,job):await processBackgroundJob(owner,job);
 }
 async function processBackgroundJob(owner,job,interactive=false){
   try{
@@ -2715,7 +2716,7 @@ async function streamExtraction(req,principal,authMs){
     "Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin, Accept","X-Accel-Buffering":"no"
   }});
 }
-async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{},prepared=null){
+async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{},prepared=null,intakeSubmissionId=null){
   const scanDay=assistantDay();
   const timing=prepared?.timing||extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
@@ -2954,7 +2955,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     output_tokens:response.usageMetadata?.candidatesTokenCount??null,
     total_tokens:response.usageMetadata?.totalTokenCount??null
   };
-  const id=backgroundJobId||extractId();
+  const id=intakeSubmissionId||backgroundJobId||extractId();
   onStage("saving");
   const saveStarted=(typeof performance==="undefined"?Date.now():performance.now());
   await database(principal,"POST","document_records",{},{
@@ -2969,7 +2970,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
       inference:timing.snapshot().inference,
-      ...(nestedPrimary?{nested_primary:true}:{})},
+      ...(nestedPrimary?{nested_primary:true}:{}),
+      ...(intakeSubmissionId?{intake_submission_id:intakeSubmissionId}:{})},
     model_name:extractionModel,token_usage:usage
   });
   const auditSaved=await saveCrossCheckAudit(principal,id,"extracted",crossEvidence,crossContext.report);
@@ -3190,17 +3192,25 @@ async function approve(req,principal){
     absentPaths=checkedAbsentPaths(data.not_on_document,checked,data.document_type);
   }catch{return error("Approved document or absent-field selections are invalid.",400);}
   const owned=await database(principal,"GET","document_records",{
-    "select":"id,document_type,extracted_data,regions_data,translation_metadata,review_metadata,state,parent_document_id",
+    "select":"id,created_by,document_type,extracted_data,regions_data,translation_metadata,review_metadata,state,parent_document_id",
     "id":"eq."+data.extraction_id,"organization_id":"eq."+principal.organization_id,
     "created_by":"eq."+principal.user_id,"limit":"1"
   });
-  const source=owned[0];
+  let source=owned[0],intakeAccess=null;
+  if(principal.role==="operator"&&await intakeEnabled(principal))return error("HQ reviewer approval required.",403);
+  if(!source||source.review_metadata?.intake_submission_id){
+    if(canReviewIntake(principal)&&await intakeEnabled(principal))
+      intakeAccess=await intakeReviewAccess(principal,data.extraction_id);
+    if(intakeAccess)source=intakeAccess.record;
+    else if(source?.review_metadata?.intake_submission_id)
+      return error("Only an authorized HQ reviewer can approve a pending intake document.",403);
+  }
   if(!source)return error("This extraction does not belong to your team and account.",404);
   if(source.document_type!==data.document_type)return error("Document type mismatch.",400);
   if(source.state!=="extracted")return error("This document was already approved.",409);
   if(source.parent_document_id){
     const parents=await database(principal,"GET","document_records",{select:"id,original_storage_key",
-      id:"eq."+source.parent_document_id,...backgroundScope(principal),state:"eq.approved",limit:"1"});
+      id:"eq."+source.parent_document_id,...backgroundScope(principal),...(intakeAccess?{created_by:"eq."+intakeAccess.job.created_by}:{}),state:"eq.approved",limit:"1"});
     if(!parents[0]?.original_storage_key)return error("Approve and archive the parent before reviewing its attachment.",409);
   }
   let confirmationClaims;
@@ -3324,7 +3334,7 @@ async function approve(req,principal){
   const updated=await database(principal,"PATCH","document_records",{
     "select":"id",
     "id":"eq."+source.id,"organization_id":"eq."+principal.organization_id,
-    "created_by":"eq."+principal.user_id,"state":"eq.extracted"
+    "created_by":"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),"state":"eq.extracted"
   },{
     state:"approved",reviewed_data:checked,validation_warnings:warnings,
     review_metadata:reviewMetadata,
@@ -4881,7 +4891,7 @@ async function listRecords(principal,req) {
   const offset=Number(raw);
   const rows=await database(principal,"GET","document_records",{
     select:"id,created_by,document_type,state,created_at,approved_at,model_name,source_sha256,extracted_data,reviewed_data,review_metadata,regions_data,validation_warnings,translation_metadata,original_storage_key,original_mime,original_bytes,original_saved_at,parent_document_id,relationship_type",
-    organization_id:"eq."+principal.organization_id,order:"created_at.desc",offset:String(offset),limit:"51"
+    organization_id:"eq."+principal.organization_id,...(principal.role==="operator"?{or:"(state.eq.approved,review_metadata->>intake_submission_id.is.null)"}:{}),order:"created_at.desc",offset:String(offset),limit:"51"
   });
   const page=rows.slice(0,50);
   const hasMore=rows.length>50;
@@ -4922,7 +4932,7 @@ function archiveId(req){return new URL(req.url).searchParams.get("record_id")||"
 async function archiveRecord(principal,id,owner=false){
   if(!UUID_FORMAT.test(id))return null;
   const rows=await database(principal,"GET","document_records",{
-    select:"id,organization_id,created_by,state,source_sha256,original_storage_key,original_mime,original_bytes",
+    select:"id,organization_id,created_by,state,source_sha256,original_storage_key,original_mime,original_bytes,review_metadata",
     id:"eq."+id,organization_id:"eq."+principal.organization_id,...(owner?{created_by:"eq."+principal.user_id}:{}),limit:"1"
   });
   return rows?.[0]||null;
@@ -4946,10 +4956,23 @@ async function removeOriginalObject(principal,key){
   return response.ok||response.status===404;
 }
 async function uploadOriginal(req,principal){
-  const id=archiveId(req),record=await archiveRecord(principal,id,true);
+  const id=archiveId(req);
+  let record=await archiveRecord(principal,id,true),intakeAccess=null;
+  if(["owner","reviewer"].includes(principal.role)&&await intakeEnabled(principal)){
+    intakeAccess=await intakeReviewAccess(principal,id);
+    if(intakeAccess)record=intakeAccess.record;
+  }
   if(!record)return error("Document not found or not owned by your account.",404);
+  if(record.review_metadata?.intake_submission_id&&!intakeAccess)
+    return error("HQ reviewer access required to archive intake.",403);
   if(record.state!=="approved")return error("Approve the document before archiving its original.",409);
-  if(record.original_storage_key)return error("An original is already archived for this document.",409);
+  if(record.original_storage_key){
+    if(intakeAccess){
+      await finishIntakeArchive(principal,intakeAccess.job);
+      return json({stored:true,record_id:id,original_mime:record.original_mime,original_bytes:record.original_bytes});
+    }
+    return error("An original is already archived for this document.",409);
+  }
   const mime=(req.headers.get("content-type")||"").toLowerCase().split(";")[0].trim();
   const ext=ORIGINAL_MIME_EXT[mime];
   if(!ext)return error("Only PDF, JPEG, PNG and WebP originals can be archived.",415);
@@ -4971,7 +4994,7 @@ async function uploadOriginal(req,principal){
   try{
     updated=await database(principal,"PATCH","document_records",{
       select:"id",id:"eq."+id,organization_id:"eq."+principal.organization_id,
-      created_by:"eq."+principal.user_id,state:"eq.approved",original_storage_key:"is.null"
+      created_by:"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),state:"eq.approved",original_storage_key:"is.null"
     },{
       original_storage_key:path,original_mime:mime,original_bytes:bytes.byteLength,
       original_saved_at:new Date().toISOString()
@@ -4984,7 +5007,8 @@ async function uploadOriginal(req,principal){
     await removeOriginalObject(principal,path);
     return error("Original already linked or document changed. Refresh your archive.",409);
   }
-  await completeBackgroundAttachment(principal,id);
+  if(intakeAccess)await finishIntakeArchive(principal,intakeAccess.job);
+  else await completeBackgroundAttachment(principal,id);
   return json({stored:true,record_id:id,original_mime:mime,original_bytes:bytes.byteLength});
 }
 async function downloadOriginal(req,principal){
@@ -5020,6 +5044,8 @@ async function deleteRecord(req,principal){
     return error("Invalid document ID.",400);
   const record=await archiveRecord(principal,id,true);
   if(!record)return error("Document not found or you are not its creator.",404);
+  if(record.review_metadata?.intake_submission_id)
+    return error("Intake records require controlled HQ deletion; use the pilot reset process.",403);
   const attached=await database(principal,"GET","document_records",{
     select:"id",parent_document_id:"eq."+id,
     organization_id:"eq."+principal.organization_id,limit:"1"
@@ -5803,25 +5829,387 @@ async function assistantSource(req,principal){
   return json({record:{...safe,has_original:Boolean(original_storage_key)}});
 }
 
+// BEGIN DECEMBER INTAKE
+// Rollout state is server-only and defaults to legacy. The owner-only stage
+// permits the two-device test without changing other crew accounts.
+function createIntakeRollout({database}){
+  return async function mode(principal){
+    try{
+      const rows=await database(principal,"GET","billy_intake_rollout",{select:"mode",id:"eq.1",limit:"1"});
+      return ["owners","all"].includes(rows?.[0]?.mode)?rows[0].mode:"off";
+    }catch{return "off";}
+  };
+}
+async function intakeRollout(principal){return await createIntakeRollout({database})(principal);}
+function intakeAllowed(mode,principal){return mode==="all"||mode==="owners"&&principal?.role==="owner";}
+async function intakeEnabled(principal){return intakeAllowed(await intakeRollout(principal),principal);}
+
+/* Durable root intake. This endpoint acknowledges a document only after its
+   exact bytes are persisted. It does not run extraction or approve a record. */
+const INTAKE_TABLE="billy_intake_jobs";
+const INTAKE_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INTAKE_PUBLIC_FIELDS="id,filename,source_mime,source_sha256,source_bytes,status,created_at,created_by,attention_reason,batch_id,page_from,page_to,attention_kind,nested_parent_id,nested_slot";
+function canReviewIntake(principal){
+  return principal?.role==="owner"||principal?.role==="reviewer";
+}
+function createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes,json,error}){
+  return async function intake(req,principal){
+    if(!principal?.organization_id||!principal?.user_id||
+      !["owner","reviewer","operator"].includes(principal.role))return error("Approved team membership required.",403);
+    const scope={organization_id:"eq."+principal.organization_id,created_by:"eq."+principal.user_id};
+    if(req.method==="GET"){
+      // Operators can see their own submission status, not the HQ work queue.
+      const listScope=canReviewIntake(principal)?{organization_id:scope.organization_id}:scope;
+      const jobs=await database(principal,"GET",INTAKE_TABLE,{select:INTAKE_PUBLIC_FIELDS,...listScope,
+        status:"not.in.(done,split)",order:"created_at.asc,id.asc",limit:"100"});
+      return json({jobs,can_review:canReviewIntake(principal),has_more:jobs.length===100});
+    }
+    if(req.method!=="POST")return error("Method not allowed.",405);
+    if(!(req.headers.get("content-type")||"").startsWith("multipart/form-data"))
+      return error("Upload a document using multipart form data.",400);
+    if(Number(req.headers.get("content-length")||0)>maxBytes+1024*1024)
+      return error("Document exceeds 10 MiB.",413);
+    let form;
+    try{form=await req.formData();}catch{return error("Incomplete document upload. Retry.",400);}
+    const file=form.get("file"),id=form.get("submission_id");
+    if(typeof id!=="string"||!INTAKE_UUID.test(id))return error("Invalid submission ID.",400);
+    if(!(file instanceof File)||!file.size||file.size>maxBytes)
+      return error("Document must be between 1 byte and 10 MiB.",413);
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    let mime;
+    try{mime=mimeOf(file.name,bytes);}catch(e){return error(e.message,400);}
+    const hash=await sha256(bytes);
+    const submissionId=id.toLowerCase();
+    // Same ID + same bytes is an idempotent retry. Different bytes or another
+    // tenant's ID must not replace the first submission or disclose its data.
+    await database(principal,"POST",INTAKE_TABLE,{on_conflict:"id",select:"id"},{
+      id:submissionId,organization_id:principal.organization_id,created_by:principal.user_id,
+      filename:safeFileName(file.name),source_mime:mime,source_sha256:hash,
+      source_bytes:bytes.byteLength,source_b64:b64(bytes)
+    },"resolution=ignore-duplicates,return=representation");
+    const rows=await database(principal,"GET",INTAKE_TABLE,{select:INTAKE_PUBLIC_FIELDS,id:"eq."+submissionId,...scope,limit:"1"});
+    const job=rows[0];
+    if(!job||job.source_sha256!==hash||job.source_bytes!==bytes.byteLength||job.source_mime!==mime)
+      return error("Submission ID already in use. Start a new submission for a different file.",409);
+    return json({accepted:true,submission_id:job.id,status:job.status},202);
+  };
+}
+
+// The worker can safely process native PDFs without a browser. Page grouping
+// must cover every page, and overlaid papers must not be flattened into totals.
+function createIntakePdfPreflight({loadPdf,mapPdf,sha256,b64,maxBytes,database}){
+  return async function preflight(owner,job,bytes){
+    let pdf;
+    try{pdf=await loadPdf(bytes);}catch{return {kind:"attention",reason:"PDF cannot be opened; HQ must inspect the original."};}
+    const count=pdf.getPageCount();
+    if(!Number.isInteger(count)||count<1||count>30)
+      return {kind:"attention",reason:"PDF exceeds the automatic 30-page grouping limit."};
+    // A server-generated, validated group has already been checked for overlays.
+    if(job.batch_id)return {kind:"single"};
+    if(count===1)return {kind:"single"};
+    const form=new FormData();
+    form.set("file",new File([bytes],job.filename,{type:"application/pdf"}));
+    form.set("page_count",String(count));
+    const reply=await mapPdf(new Request("https://billy.internal/document-map",{method:"POST",body:form}));
+    if(!reply.ok)throw Error("PDF grouping temporarily unavailable.");
+    const map=await reply.json();
+    if(!map.automatic||!Array.isArray(map.groups)||!Array.isArray(map.overlay_pages)||map.overlay_pages.length)
+      return {kind:"attention",reason:"PDF boundaries or overlaid documents need HQ inspection."};
+    // Recheck the partition even though the mapping endpoint validates it.
+    let next=1;
+    for(const group of map.groups){
+      if(!Number.isInteger(group.first_page)||!Number.isInteger(group.last_page)||
+         group.first_page!==next||group.last_page<next||group.last_page>count)
+        return {kind:"attention",reason:"Invalid PDF page partition."};
+      next=group.last_page+1;
+    }
+    if(next!==count+1)return {kind:"attention",reason:"Incomplete PDF page partition."};
+    if(map.groups.length===1)return {kind:"single"};
+    const children=[];let total=0;
+    for(const group of map.groups){
+      const child=await pdf.slice(group.first_page,group.last_page);
+      total+=child.byteLength;
+      if(!child.byteLength||child.byteLength>maxBytes||total>maxBytes*2)
+        return {kind:"attention",reason:"Separated PDF files exceed automatic batch limits."};
+      children.push({filename:job.filename.replace(/\.pdf$/i,"").slice(0,140)+"-pages-"+group.first_page+"-"+group.last_page+".pdf",
+        source_sha256:await sha256(child),source_bytes:child.byteLength,source_b64:b64(child),
+        page_from:group.first_page,page_to:group.last_page});
+    }
+    // This transaction inserts ALL groups or none; it also checks the worker lease.
+    // The full original is retained, independently of the extracted child records.
+    const committed=await database(owner,"POST","rpc/billy_split_intake_pdf",{},
+      {p_job:job.id,p_lease:job.lease_token,p_count:count,p_children:children});
+    return {kind:"split",updated:committed===true};
+  };
+}
+async function loadIntakePdf(bytes){
+  const {PDFDocument}=await import("npm:pdf-lib@1.17.1");
+  const source=await PDFDocument.load(bytes,{ignoreEncryption:false,updateMetadata:false});
+  return {getPageCount:()=>source.getPageCount(),slice:async(first,last)=>{
+    const target=await PDFDocument.create();
+    const pages=await target.copyPages(source,Array.from({length:last-first+1},(_,i)=>first+i-1));
+    for(const page of pages)target.addPage(page);
+    return await target.save({useObjectStreams:false});
+  }};
+}
+
+// Auto-separate confidently localized overlays on normalized JPEG/PNG scans.
+ // Derive exact child pixels from the uploaded bytes; preserve the full image.
+function createIntakeNestedPlanner({boxesFor,validateProfile,cropImage,sha256,b64,maxBytes,database}){
+  return async function stage(owner,job,bytes,classification){
+    if(job.nested_parent_id||job.nested_boxes||classification?.status!=="confident"||
+       !classification.multiple_documents_visible||!["image/jpeg","image/png"].includes(job.source_mime))return null;
+    const boxes=boxesFor(classification.nested_documents,true);
+    if(!boxes.length||boxes.length!==classification.nested_documents?.length)return null;
+    let profile;
+    try{profile=validateProfile(classification.profile,classification.expense_category||"unknown");}catch{return null;}
+    let crops;
+    try{crops=await cropImage(bytes,job.source_mime,boxes);}catch{return null;}
+    if(!Array.isArray(crops)||crops.length!==boxes.length)return null;
+    const children=[];let total=0;
+    for(let i=0;i<crops.length;i++){
+      const child=crops[i];total+=child.byteLength;
+      if(!child.byteLength||child.byteLength>maxBytes||total>maxBytes*2)return null;
+      children.push({filename:job.filename.replace(/\.[^.]+$/,"").slice(0,145)+"-nested-"+(i+1)+".jpg",
+        source_sha256:await sha256(child),source_bytes:child.byteLength,source_b64:b64(child),slot:i+1});
+    }
+    const committed=await database(owner,"POST","rpc/billy_stage_intake_nested",{},
+      {p_job:job.id,p_lease:job.lease_token,p_profile:profile.profile,p_category:profile.expense_category,p_boxes:boxes,p_children:children});
+    return {updated:committed===true};
+  };
+}
+async function cropIntakeImage(bytes,mime,boxes){
+  // jpeg-js is pure JavaScript; limit decoded image size before creating crops.
+  const jpeg=await import("npm:jpeg-js@0.4.4");
+  let source;
+  if(mime==="image/jpeg"){
+    // Reject EXIF-bearing files conservatively: orientation may not match the
+    // classifier's visual coordinate system. Scanner-normalized JPEGs work.
+    for(let offset=2;offset+4<=bytes.length;){
+      if(bytes[offset]!==255)break;
+      const marker=bytes[offset+1];
+      if(marker===218||marker===217)break;
+      const length=(bytes[offset+2]<<8)|bytes[offset+3];
+      if(length<2||offset+2+length>bytes.length)throw Error("Invalid JPEG segment.");
+      if(marker===225&&bytes[offset+4]===69&&bytes[offset+5]===120&&bytes[offset+6]===105&&bytes[offset+7]===102)
+        throw Error("EXIF orientation requires HQ layout inspection.");
+      offset+=2+length;
+    }
+    source=jpeg.decode(bytes,{useTArray:true,formatAsRGBA:true,maxResolutionInMP:12,maxMemoryUsageInMB:96});
+  }else{
+    // PNG dimensions in the IHDR precede decoding; bound allocations.
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const width=view.getUint32(16),height=view.getUint32(20);
+    if(!width||!height||width*height>12000000)throw Error("Image resolution exceeds automatic crop limit.");
+    const {PNG}=await import("npm:pngjs@7.0.0");
+    source=PNG.sync.read(bytes);
+  }
+  const {width:w,height:h,data}=source;
+  if(!w||!h||w*h>12000000||data.length!==w*h*4)throw Error("Unsupported image size.");
+  const output=[];
+  for(const box of boxes){
+    const x=Math.round(box.x1*w/1000),y=Math.round(box.y1*h/1000);
+    const width=Math.min(w-x,Math.round((box.x2-box.x1)*w/1000)),height=Math.min(h-y,Math.round((box.y2-box.y1)*h/1000));
+    if(width<100||height<100)throw Error("Attachment crop too small.");
+    const scale=Math.min(1,2400/Math.max(width,height)),cw=Math.round(width*scale),ch=Math.round(height*scale);
+    const pixels=new Uint8Array(cw*ch*4);
+    for(let row=0;row<ch;row++)for(let col=0;col<cw;col++){
+      const from=((y+Math.floor(row*height/ch))*w+x+Math.floor(col*width/cw))*4,to=(row*cw+col)*4;
+      const alpha=data[from+3]/255;
+      pixels[to]=Math.round(data[from]*alpha+255*(1-alpha));pixels[to+1]=Math.round(data[from+1]*alpha+255*(1-alpha));
+      pixels[to+2]=Math.round(data[from+2]*alpha+255*(1-alpha));pixels[to+3]=255;
+    }
+    output.push(new Uint8Array(jpeg.encode({data:pixels,width:cw,height:ch},94).data));
+  }
+  return output;
+}
+
+// Root intake worker: same extraction pipeline, independent of the browser.
+function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner}){
+  return async function runIntakeJob(owner,job){
+    const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
+    const lease={id:"eq."+job.id,status:"eq.running",lease_token:"eq."+job.lease_token,...scope};
+    async function finish(changes){
+      const updated=await database(owner,"PATCH",INTAKE_TABLE,{...lease,select:"id"},
+        {...changes,lease_token:null,lease_until:null,updated_at:new Date().toISOString()});
+      return json({processed:true,updated:updated.length===1});
+    }
+    try{
+      const members=await database(owner,"GET","organization_memberships",{select:"role",
+        organization_id:scope.organization_id,user_id:scope.created_by,limit:"1"});
+      if(!["owner","reviewer","operator"].includes(members[0]?.role))
+        return await finish({status:"failed",attention_reason:"Uploader no longer has team access."});
+      const bytes=Uint8Array.from(atob(job.source_b64||""),c=>c.charCodeAt(0));
+      if(bytes.length!==job.source_bytes||await sha256(bytes)!==job.source_sha256||
+         mimeOf(job.filename,bytes)!==job.source_mime)
+        return await finish({status:"failed",attention_reason:"Original integrity check failed."});
+      // Recover a committed extraction after an interrupted worker. Never
+      // adopt an unrelated existing record merely because the UUID matches.
+      const existing=(await database(owner,"GET","document_records",{select:"id,state,parent_document_id,source_sha256,review_metadata",
+        id:"eq."+job.id,...scope,limit:"1"}))[0];
+      if(existing){
+        if(existing.source_sha256!==job.source_sha256||(existing.parent_document_id||null)!==(job.nested_parent_id||null)||
+           existing.review_metadata?.intake_submission_id!==job.id||existing.state!=="extracted")
+          return await finish({status:"failed",attention_reason:"Unexpected existing extraction. HQ must inspect."});
+        return await finish({status:"ready",attention_reason:null});
+      }
+      if(job.source_mime==="application/pdf"){
+        const plan=pdfPreflight?await pdfPreflight(owner,job,bytes):{kind:"attention",reason:"PDF preflight unavailable."};
+        if(plan.kind==="split")return json({processed:true,updated:plan.updated});
+        if(plan.kind!=="single")return await finish({status:"needs_type",attention_kind:"layout",attention_reason:plan.reason});
+      }
+      const form=new FormData();
+      form.set("file",new File([bytes],job.filename,{type:job.source_mime}));
+      form.set("document_type","auto");
+      form.set("extraction_model","hydrogen");
+      form.set("classification_mode","adaptive");
+      if(job.profile_override){form.set("profile_override",job.profile_override);form.set("category_override",job.category_override||"unknown");}
+      if(job.nested_boxes){form.set("nested_primary","true");form.set("nested_exclude",JSON.stringify(job.nested_boxes));}
+      if(job.nested_parent_id)form.set("parent_document_id",job.nested_parent_id);
+      // All verification runs server-side; no deferred interactive verifier.
+      const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),
+        owner,0,null,()=>{},null,job.id);
+      if(!response.ok)throw Error("Intake extraction unavailable.");
+      const result=await response.json();
+      if(result.classification_required){
+        if(nestedPlanner&&result.classification?.multiple_documents_visible){
+          const staged=await nestedPlanner(owner,job,bytes,result.classification);
+          if(staged)return json({processed:true,updated:staged.updated});
+        }
+        return await finish({status:"needs_type",attention_kind:result.classification?.multiple_documents_visible?"layout":"classification",classification:result.classification||null,
+          attention_reason:result.classification?.multiple_documents_visible?
+            "Multiple documents detected. HQ must inspect boundaries.":"Document classification needs review."});
+      }
+      if(result.extraction_id!==job.id||result.source_sha256!==job.source_sha256)
+        throw Error("Intake extraction identity mismatch.");
+      return await finish({status:"ready",attention_reason:null});
+    }catch{
+      return await finish({status:job.attempts>=3?"failed":"queued",
+        attention_reason:job.attempts>=3?"Automatic processing failed. HQ must inspect.":null,
+        run_after:new Date(Date.now()+60000).toISOString()});
+    }
+  };
+}
+// Only an HQ role may use a ready root submission, even when it uploaded it.
+function createIntakeReviewAccess({database}){
+  return async function lookup(principal,id){
+    if(!canReviewIntake(principal)||!INTAKE_UUID.test(id||""))return null;
+    const job=(await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,status,nested_parent_id",
+      id:"eq."+id,organization_id:"eq."+principal.organization_id,status:"eq.ready",limit:"1"}))[0];
+    if(!job||job.status!=="ready"||job.organization_id!==principal.organization_id||job.id!==id)return null;
+    const record=(await database(principal,"GET","document_records",{select:"id,organization_id,created_by,state,parent_document_id,document_type,source_sha256,extracted_data,regions_data,validation_warnings,translation_metadata,review_metadata,model_name,original_storage_key,original_mime,original_bytes",
+      id:"eq."+id,organization_id:"eq."+principal.organization_id,created_by:"eq."+job.created_by,limit:"1"}))[0];
+    if(!record||record.organization_id!==principal.organization_id||record.created_by!==job.created_by||
+       record.id!==id||record.source_sha256!==job.source_sha256||(record.parent_document_id||null)!==(job.nested_parent_id||null)||
+       record.review_metadata?.intake_submission_id!==id||!["extracted","approved"].includes(record.state))return null;
+    return {job,record};
+  };
+}
+async function intakeReviewAccess(principal,id){
+  return await createIntakeReviewAccess({database})(principal,id);
+}
+async function finishIntakeArchive(principal,job){
+  await database(principal,"PATCH",INTAKE_TABLE,{id:"eq."+job.id,organization_id:"eq."+principal.organization_id,
+    created_by:"eq."+job.created_by,status:"eq.ready",select:"id"},
+    {status:"done",source_b64:null,updated_at:new Date().toISOString()});
+}
+async function intakeReviewDetail(principal,id){
+  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
+  const access=await intakeReviewAccess(principal,id);
+  if(!access)return error("Pending document unavailable.",404);
+  const {job,record}=access;
+  if(record.state==="approved"&&record.original_storage_key){
+    await finishIntakeArchive(principal,job);
+    return json({done:true});
+  }
+  const bytes=Uint8Array.from(atob(job.source_b64||""),c=>c.charCodeAt(0));
+  if(bytes.length!==job.source_bytes||await sha256(bytes)!==job.source_sha256||
+     mimeOf(job.filename,bytes)!==job.source_mime)return error("Original integrity check failed.",409);
+  const meta=record.review_metadata||{};
+  const crossAudit=await loadCrossCheckAudit(principal,id);
+  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,
+    document_type:record.document_type,classification:meta.classification,model:record.model_name,
+    filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
+    invoice:record.document_type==="invoice"?record.extracted_data:null,
+    fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
+    validation_warnings:record.validation_warnings,regions:record.regions_data,
+    confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
+    external_checks:meta.external_checks,normalized_data:meta.normalization?.extracted,
+    semantic_corrections:meta.semantic_corrections,fleet_assessment:meta.fleet_assessment,
+    confidence_arbitration:meta.confidence_arbitration,translation:record.translation_metadata,
+    handwriting_training_capture_enabled:false};
+  return json({job_id:id,status:"ready",filename:job.filename,source_mime:job.source_mime,
+    source_b64:job.source_b64,approved:record.state==="approved",result});
+}
+
+async function intakeAttention(principal,id,request){
+  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
+  if(!INTAKE_UUID.test(id||""))return error("Invalid submission ID.",400);
+  const scope={id:"eq."+id,organization_id:"eq."+principal.organization_id};
+  const job=(await database(principal,"GET",INTAKE_TABLE,{...scope,
+    select:"id,status,filename,source_mime,source_sha256,source_bytes,source_b64,attention_kind,attention_reason,classification,profile_override,category_override",limit:"1"}))[0];
+  if(!job||!["needs_type","failed"].includes(job.status))return error("Document is not awaiting attention.",409);
+  if(request.method==="GET"){
+    const bytes=Uint8Array.from(atob(job.source_b64||""),c=>c.charCodeAt(0));
+    if(bytes.length!==job.source_bytes||await sha256(bytes)!==job.source_sha256||
+       mimeOf(job.filename,bytes)!==job.source_mime)return error("Original integrity check failed.",409);
+    return json({job_id:id,status:job.status,filename:job.filename,source_mime:job.source_mime,source_b64:job.source_b64,
+      attention_kind:job.attention_kind,attention_reason:job.attention_reason,classification:job.classification});
+  }
+  let body;
+  try{body=await request.json();}catch{return error("Invalid resolution request.",400);}
+  if(body?.action!=="retry"&&body?.action!=="classify")return error("Unsupported resolution.",400);
+  const changes={status:"queued",attempts:0,run_after:new Date().toISOString(),attention_reason:null,attention_kind:null,updated_at:new Date().toISOString()};
+  if(body.action==="classify"){
+    // Never use a manual profile to bypass multiple-document detection.
+    if(job.status!=="needs_type"||job.attention_kind!=="classification"||
+       job.classification?.multiple_documents_visible!==false||body.confirmed!==true)
+      return error("Only an identified single document can be classified manually.",409);
+    let classification;
+    try{classification=manualClassification(body.profile,body.category||"unknown");}catch{return error("Invalid profile or category.",400);}
+    changes.profile_override=classification.profile;changes.category_override=classification.expense_category;
+    changes.classified_by=principal.user_id;
+  }else if(job.status!=="failed")return error("Only failed processing can be retried here.",409);
+  const result=await database(principal,"PATCH",INTAKE_TABLE,{...scope,status:"eq."+job.status,select:"id"},changes);
+  return result.length===1?json({queued:true}):error("Document changed. Refresh.",409);
+}
+
+// END DECEMBER INTAKE
+
+async function intake(req,principal){
+  return await createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes:MAX_BYTES,json,error})(req,principal);
+}
+async function runIntakeJob(owner,job){
+  const pdfPreflight=createIntakePdfPreflight({loadPdf:loadIntakePdf,mapPdf:mapPdfDocuments,sha256,b64,maxBytes:MAX_BYTES,database});
+  const nestedPlanner=createIntakeNestedPlanner({boxesFor:nestedBoxes,validateProfile:manualClassification,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
+  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner})(owner,job);
+}
 Deno.serve(async req=>{
   if(req.headers.get("Origin") && req.headers.get("Origin")!==ORIGIN)return error("Origin not allowed.",403);
   if(req.method==="OPTIONS")return cors(req);
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
   // Match only known routes regardless of which valid prefix the edge runtime preserves.
-  const routes=["/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
+  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
   const suffix=routes.find(route=>path===route||path.endsWith("/billy-vision"+route));
   if(!suffix)return error("Not found.",404);
-  if(suffix==="/api/vision/background-run"){
+  if(suffix==="/api/vision/background-run"||suffix==="/api/vision/intake-run"){
     if(req.method!=="POST")return error("Method not allowed.",405);
-    try{return await backgroundWorker(req);}catch{return error("Background worker unavailable.",503);}
+    try{return await backgroundWorker(req,suffix==="/api/vision/intake-run");}catch{return error("Background worker unavailable.",503);}
   }
-  if(req.method!==(suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
+  if(req.method!==(suffix==="/api/vision/intake"&&req.method==="POST"||suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
   try{
     const authStarted=(typeof performance==="undefined"?Date.now():performance.now());
     const principal=await trusted(req);
     const authenticationMs=(typeof performance==="undefined"?Date.now():performance.now())-authStarted;
     if(!principal)return error("Sign in to an approved Billy team first.",401);
+    if(suffix==="/api/vision/intake"){
+      if(!await intakeEnabled(principal))return error("HQ intake is not enabled for this account.",503);
+      const jobId=new URL(req.url).searchParams.get("job_id");
+      if(jobId!==null&&new URL(req.url).searchParams.get("attention")==="1")return await intakeAttention(principal,jobId,req);
+      if(jobId!==null&&req.method==="GET")return await intakeReviewDetail(principal,jobId);
+      return await intake(req,principal);
+    }
     if(suffix==="/api/vision/background")return await backgroundJobs(req,principal);
     if(suffix==="/api/vision/cards")
       return req.method==="POST"?await paymentCardsPost(req,principal):await paymentCardsGet(principal);
@@ -5836,6 +6224,7 @@ Deno.serve(async req=>{
       deployment_version:visionDeploymentVersion(),
       requires_review:true,excel_write_enabled:false,
       document_types:["auto","invoice","fuel_release"],profiles:PROFILE_NAMES.filter(p=>p!=="unknown"),categories:CATEGORIES,organization_id:principal.organization_id,
+      hq_intake:await intakeEnabled(principal),hq_reviewer:canReviewIntake(principal),
       nested_review_prefetch:true,background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
     });
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
@@ -5844,6 +6233,7 @@ Deno.serve(async req=>{
     if(suffix==="/api/vision/assistant-source")return await assistantSource(req,principal);
     if(suffix==="/api/vision/document-map")return await mapPdfDocuments(req);
     if(suffix==="/api/vision/extract"){
+      if(principal.role==="operator"&&await intakeEnabled(principal))return error("Submit documents through HQ intake instead of direct extraction.",403);
       if((req.headers.get("Accept")||"").split(",").some(value=>value.trim()==="text/event-stream"))
         return await streamExtraction(req,principal,authenticationMs);
       return await extract(req,principal,authenticationMs);

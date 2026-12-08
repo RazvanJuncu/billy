@@ -1,0 +1,231 @@
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const crypto=require("node:crypto");
+const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
+const backend=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-vision/index.ts"),"utf8");
+const block=backend.split("// BEGIN DECEMBER INTAKE")[1].split("// END DECEMBER INTAKE")[0];
+const {createIntakeHandler,canReviewIntake,createIntakeWorker}=vm.runInNewContext(
+  block+"\n;({createIntakeHandler,canReviewIntake,createIntakeWorker})",
+  {File,FormData,Request,Response,Uint8Array,atob,Date});
+const A={organization_id:"team-a",user_id:"pilot-a",role:"operator"};
+const HQ={organization_id:"team-a",user_id:"hq",role:"reviewer"};
+const B={organization_id:"team-b",user_id:"pilot-b",role:"operator"};
+const ID="12345678-1234-4321-8123-123456789abc";
+const req=(id=ID,bytes=[255,216,1],name="receipt.jpg")=>{
+  const form=new FormData();form.set("submission_id",id);
+  form.set("file",new File([Uint8Array.from(bytes)],name,{type:"image/jpeg"}));
+  return new Request("https://billy.internal/intake",{method:"POST",body:form});
+};
+function fixture(){
+  const rows=new Map(),calls=[];
+  const json=(data,status=200)=>Response.json(data,{status});
+  const handler=createIntakeHandler({maxBytes:10*1024*1024,json,error:(detail,status)=>json({detail},status),
+    safeFileName:s=>s,mimeOf:(name,b)=>{if(!name.endsWith(".jpg")||b[0]!==255||b[1]!==216)throw Error("Bad file");return "image/jpeg";},
+    sha256:b=>crypto.createHash("sha256").update(b).digest("hex"),b64:b=>Buffer.from(b).toString("base64"),
+    database:async(p,method,table,q,body,prefer)=>{
+      calls.push({p,method,table,q,prefer});
+      if(method==="POST"){if(!rows.has(body.id))rows.set(body.id,{...body,status:"queued",created_at:"2026-12-08"});return [];}
+      return [...rows.values()].filter(r=>Object.entries(q).every(([k,v])=>!v.startsWith("eq.")||String(r[k])===v.slice(3)))
+        .map(r=>Object.fromEntries(q.select.split(",").map(k=>[k,r[k]])));
+    }});
+  return {handler,rows,calls};
+}
+test("accepts only after exact source is persisted, without extraction",async()=>{
+  const {handler,rows,calls}=fixture();const res=await handler(req(),A);
+  assert.equal(res.status,202);assert.deepEqual(await res.json(),{accepted:true,submission_id:ID,status:"queued"});
+  assert.equal(rows.get(ID).source_b64,"/9gB");assert.equal(rows.get(ID).created_by,A.user_id);
+  assert.equal(calls[0].prefer,"resolution=ignore-duplicates,return=representation");
+  assert.equal(calls[1].method,"GET");assert.ok(!calls[1].q.select.includes("source_b64"));
+});
+test("retry does not duplicate or overwrite, including across tenants",async()=>{
+  const {handler,rows}=fixture();
+  assert.equal((await handler(req(),A)).status,202);
+  assert.equal((await handler(req(),A)).status,202);
+  assert.equal((await handler(req(ID,[255,216,2]),A)).status,409);
+  assert.equal((await handler(req(),B)).status,409);
+  assert.equal(rows.size,1);assert.equal(rows.get(ID).source_b64,"/9gB");
+});
+test("HQ sees tenant queue; operator sees only own; never returns original bytes",async()=>{
+  const {handler}=fixture();await handler(req(),A);
+  await handler(req("22345678-1234-4321-8123-123456789abc"),{...A,user_id:"pilot-c"});
+  await handler(req("32345678-1234-4321-8123-123456789abc"),B);
+  const get=()=>new Request("https://billy.internal/intake");
+  const hq=await (await handler(get(),HQ)).json(),pilot=await (await handler(get(),A)).json();
+  assert.equal(hq.jobs.length,2);assert.equal(hq.can_review,true);assert.equal(pilot.jobs.length,1);assert.equal(pilot.can_review,false);
+  assert.ok(hq.jobs.every(j=>!Object.hasOwn(j,"source_b64")));
+  assert.equal(canReviewIntake({...HQ,role:"owner"}),true);
+  assert.equal(canReviewIntake(A),false);
+});
+test("bad input and unauthorised membership never persist data",async()=>{
+  const {handler,rows}=fixture();
+  assert.equal((await handler(req("bad"),A)).status,400);
+  assert.equal((await handler(req(ID,[1,2]),A)).status,400);
+  assert.equal((await handler(req(),{...A,role:"visitor"})).status,403);
+  assert.equal(rows.size,0);
+});
+test("database failure is not acknowledged as accepted",async()=>{
+  const handler=createIntakeHandler({maxBytes:1024,json:Response.json,error:(detail,status)=>Response.json({detail},{status}),
+    safeFileName:s=>s,mimeOf:()=>"image/jpeg",sha256:async()=>"a".repeat(64),b64:()=>"abc",
+    database:async()=>{throw Error("unavailable");}});
+  await assert.rejects(handler(req(),A),/unavailable/);
+});
+
+function workerFixture(options={}){
+  const bytes=Buffer.from([255,216,1]),hash=crypto.createHash("sha256").update(bytes).digest("hex");
+  const job={id:ID,organization_id:A.organization_id,created_by:A.user_id,filename:"receipt.jpg",source_mime:"image/jpeg",
+    source_bytes:bytes.length,source_sha256:hash,source_b64:bytes.toString("base64"),lease_token:"lease",attempts:1,...options.job};
+  const calls=[],updates=[],json=data=>Response.json(data);
+  const worker=createIntakeWorker({json,mimeOf:()=>job.source_mime,
+    sha256:b=>crypto.createHash("sha256").update(b).digest("hex"),
+    database:async(p,method,table,q,body)=>{
+      if(table==="organization_memberships")return options.members||[{role:"operator"}];
+      if(table==="document_records")return options.existing?[options.existing]:[];
+      assert.equal(table,"billy_intake_jobs");assert.equal(method,"PATCH");
+      assert.equal(q.lease_token,"eq.lease");assert.equal(q.organization_id,"eq.team-a");assert.equal(q.created_by,"eq.pilot-a");
+      updates.push(body);return options.stale?[]:[{id:ID}];
+    },extract:async(...args)=>{
+      const form=await args[0].formData();
+      calls.push({args,form});
+      if(options.fail)throw Error("unavailable");
+      return Response.json(options.result||{extraction_id:ID,source_sha256:hash});
+    }});
+  return {job,calls,updates,run:()=>worker(A,job)};
+}
+test("root job uses existing Hydrogen/adaptive pipeline and stable identity, without approval",async()=>{
+  const f=workerFixture();await f.run();
+  assert.equal(f.calls.length,1);const {form,args}=f.calls[0];
+  assert.equal(form.get("extraction_model"),"hydrogen");assert.equal(form.get("classification_mode"),"adaptive");
+  assert.equal(form.get("review_time_verification"),null);assert.equal(form.get("parent_document_id"),null);
+  assert.equal(args[3],null);assert.equal(args[6],ID);assert.equal(f.updates[0].status,"ready");
+  assert.ok(!Object.hasOwn(f.updates[0],"source_b64"));
+});
+test("interrupted worker recovers persisted extraction without AI duplication",async()=>{
+  const f=workerFixture();const recovered=workerFixture({existing:{id:ID,state:"extracted",source_sha256:f.job.source_sha256,
+    parent_document_id:null,review_metadata:{intake_submission_id:ID}}});
+  await recovered.run();assert.equal(recovered.calls.length,0);assert.equal(recovered.updates[0].status,"ready");
+  const collision=workerFixture({existing:{id:ID,state:"extracted",source_sha256:f.job.source_sha256}});
+  await collision.run();assert.equal(collision.calls.length,0);assert.equal(collision.updates[0].status,"failed");
+});
+test("ambiguous photos and PDFs remain in HQ attention with original retained",async()=>{
+  const f=workerFixture({result:{classification_required:true,classification:{multiple_documents_visible:true}}});
+  await f.run();assert.equal(f.updates[0].status,"needs_type");assert.match(f.updates[0].attention_reason,/boundaries/);
+  const pdf=workerFixture({job:{filename:"scan.pdf",source_mime:"application/pdf"}});
+  await pdf.run();assert.equal(pdf.calls.length,0);assert.equal(pdf.updates[0].status,"needs_type");
+  assert.ok(!Object.hasOwn(pdf.updates[0],"source_b64"));
+});
+test("worker retries transient failures and bounds attempts, rejects broken original and revoked uploader",async()=>{
+  const first=workerFixture({fail:true});await first.run();assert.equal(first.updates[0].status,"queued");
+  const last=workerFixture({fail:true,job:{attempts:3}});await last.run();assert.equal(last.updates[0].status,"failed");
+  const corrupt=workerFixture({job:{source_bytes:5}});await corrupt.run();assert.equal(corrupt.calls.length,0);assert.equal(corrupt.updates[0].status,"failed");
+  const revoked=workerFixture({members:[]});await revoked.run();assert.equal(revoked.calls.length,0);assert.equal(revoked.updates[0].status,"failed");
+});
+test("stale worker lease cannot complete the job",async()=>{
+  const f=workerFixture({stale:true});const result=await (await f.run()).json();assert.equal(result.updated,false);
+});
+
+test("HQ review access is tenant-scoped and binds extraction to exact intake source",async()=>{
+  const block=backend.split("// BEGIN DECEMBER INTAKE")[1].split("// END DECEMBER INTAKE")[0];
+  const create=vm.runInNewContext(block+"\n;createIntakeReviewAccess",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const job={id:ID,organization_id:A.organization_id,created_by:A.user_id,status:"ready",source_sha256:"a".repeat(64)};
+  const record={id:ID,organization_id:A.organization_id,created_by:A.user_id,state:"extracted",source_sha256:job.source_sha256,review_metadata:{intake_submission_id:ID}};
+  const calls=[];
+  const access=create({database:async(p,m,table,q)=>{calls.push(q);return [table==="billy_intake_jobs"?job:record];}});
+  assert.equal(await access(A,ID),null);assert.equal(calls.length,0);
+  assert.equal((await access(HQ,ID)).record.id,ID);assert.equal(calls[0].organization_id,"eq.team-a");assert.equal(calls[1].created_by,"eq.pilot-a");
+  assert.equal(await access({...HQ,organization_id:B.organization_id},ID),null);
+  record.source_sha256="b".repeat(64);assert.equal(await access(HQ,ID),null);
+  record.source_sha256=job.source_sha256;record.review_metadata={};assert.equal(await access(HQ,ID),null);
+});
+test("HQ UI resumes saved extraction, never triggers scanning; root approvals preserve uploader identity",()=>{
+  const site=p=>fs.readFileSync(path.join(__dirname,"../site",p),"utf8");
+  assert.match(site("hq-pending.js"),/resumeExtraction/);
+  assert.doesNotMatch(site("hq-pending.js"),/\/api\/vision\/extract|scanButton/);
+  assert.match(backend,/approved_by:principal.user_id/);
+  assert.match(backend,/intakeAccess\?intakeAccess.job.created_by:principal.user_id/);
+  assert.match(backend,/if\(intakeAccess\)await finishIntakeArchive/);
+});
+
+test("Ramp intake uses a confirmed upload response, not an AI call or classification screen",()=>{
+  const read=p=>fs.readFileSync(path.join(__dirname,"../site",p),"utf8");
+  const ramp=read("ramp-intake.js"),flow=read("simple.js"),quick=read("quickscan.js");
+  assert.match(ramp,/\/api\/vision\/intake/);
+  assert.doesNotMatch(ramp,/\/api\/vision\/extract|scanButton|resumeExtraction/);
+  assert.match(ramp,/response.status!==202\|\|result.accepted!==true\|\|result.submission_id!==item.id/);
+  assert.match(ramp,/body.set\("submission_id",item.id\)/);
+  assert.match(flow,/BillyRampIntake\?\.capture/);
+  assert.match(quick,/intakeMode\(\)===false/);
+});
+
+test("Ramp upload retries the exact same UUID and only unlocks navigation after server acknowledgement",async()=>{
+  const script=fs.readFileSync(path.join(__dirname,"../site/ramp-intake.js"),"utf8");
+  const elements=new Map(),events={},screens=[],requests=[];
+  const get=id=>{if(!elements.has(id))elements.set(id,{hidden:false,textContent:"",addEventListener(name,fn){this[name]=fn;}});return elements.get(id);};
+  let accepted=0,mode=true,fail=true;
+  const window={BillyAccounts:{active:()=>true,organizationId:()=>A.organization_id,userId:()=>A.user_id,sessionHeaders:async()=>({})},
+    BillyApp:{intakeMode:()=>mode,visionStatus:()=>({})},BillySimple:{showScreen:name=>screens.push(name)},
+    BILLY_AUTH_CONFIG:{apiUrl:"https://example.test"},addEventListener:(name,fn)=>{events[name]=fn;},confirm:()=>true};
+  const context={window,document:{getElementById:get,documentElement:{dataset:{}}},crypto:{randomUUID:()=>ID},FormData,AbortSignal,
+    fetch:async(url,options)=>{requests.push({url,id:options.body.get("submission_id"),file:options.body.get("file")});
+      return Response.json(fail?{detail:"temporary failure"}:{accepted:true,submission_id:ID},{status:fail?503:202});}};
+  vm.runInNewContext(script,context);
+  const file=new File([Uint8Array.from([255,216,1])],"receipt.jpg",{type:"image/jpeg"});
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  assert.equal(window.BillyRampIntake.capture(file,{accepted:()=>accepted++}),true);
+  assert.equal(window.BillyRampIntake.blocksNavigation(),true);
+  await flush();assert.equal(get("intakeTitle").textContent,"Upload not confirmed.");assert.equal(accepted,0);
+  assert.equal(window.BillyRampIntake.blocksNavigation(),true);assert.equal(get("intakeRetry").hidden,false);
+  fail=false;get("intakeRetry").click();await flush();
+  assert.equal(requests.length,2);assert.equal(requests[0].id,requests[1].id);
+  assert.equal(requests[0].file.size,requests[1].file.size);
+  assert.equal(get("intakeTitle").textContent,"Document uploaded.");assert.equal(accepted,1);
+  assert.equal(window.BillyRampIntake.blocksNavigation(),false);
+  assert.equal(get("intakeAnother").hidden,false);get("intakeHome").click();assert.equal(screens.at(-1),"home");
+  mode=false;assert.equal(window.BillyRampIntake.capture(file),false);assert.equal(requests.length,2);
+});
+
+test("PDF preflight keeps single documents intact and atomically stages complete groups",async()=>{
+  const create=vm.runInNewContext(block+"\n;createIntakePdfPreflight",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const bytes=Uint8Array.from([37,80,68,70,45]),job={id:ID,filename:"batch.pdf",lease_token:"lease"};
+  let count=1,map={automatic:true,groups:[{first_page:1,last_page:2},{first_page:3,last_page:4}],overlay_pages:[]},calls=[];
+  const preflight=create({loadPdf:async()=>({getPageCount:()=>count,slice:async()=>bytes}),
+    mapPdf:async()=>Response.json(map),sha256:async()=>"a".repeat(64),b64:()=>"pdf",maxBytes:100,
+    database:async(...args)=>{calls.push(args);return true;}});
+  assert.equal((await preflight(A,job,bytes)).kind,"single");
+  count=4;assert.equal((await preflight(A,job,bytes)).kind,"split");assert.equal(calls.length,1);
+  assert.equal(calls[0][2],"rpc/billy_split_intake_pdf");assert.equal(calls[0][4].p_children.length,2);
+  assert.equal(calls[0][4].p_lease,"lease");
+  map.overlay_pages=[2];assert.equal((await preflight(A,job,bytes)).kind,"attention");assert.equal(calls.length,1);
+  map={automatic:true,groups:[{first_page:1,last_page:2}],overlay_pages:[]};
+  assert.equal((await preflight(A,job,bytes)).kind,"attention");
+  map.groups=[{first_page:1,last_page:4}];assert.equal((await preflight(A,job,bytes)).kind,"single");
+});
+
+test("confident nested photos stage exact derived children before parent extraction",async()=>{
+  const create=vm.runInNewContext(block+"\n;createIntakeNestedPlanner",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const box={x1:100,y1:100,x2:400,y2:500},classification={status:"confident",profile:"handling_invoice",expense_category:"handling",multiple_documents_visible:true,nested_documents:[box]};
+  const bytes=Uint8Array.from([255,216,1]),calls=[];
+  const stage=create({boxesFor:x=>x,validateProfile:(profile,expense_category)=>({profile,expense_category}),
+    cropImage:async()=>[bytes],sha256:async()=>"a".repeat(64),b64:()=>"jpg",maxBytes:100,
+    database:async(...args)=>{calls.push(args);return true;}});
+  const job={id:ID,filename:"receipt.jpg",source_mime:"image/jpeg",lease_token:"lease"};
+  assert.equal((await stage(A,job,bytes,classification)).updated,true);
+  assert.equal(calls[0][2],"rpc/billy_stage_intake_nested");
+  assert.equal(calls[0][4].p_children.length,1);assert.equal(calls[0][4].p_profile,"handling_invoice");
+  assert.equal(await stage(A,{...job,nested_parent_id:ID},bytes,classification),null);
+  assert.equal(await stage(A,{...job,source_mime:"application/pdf"},bytes,classification),null);
+  assert.equal(await stage(A,job,bytes,{...classification,status:"uncertain"}),null);
+  assert.equal(calls.length,1);
+});
+
+test("rollout is fail-closed and owner-only testing does not change crew accounts",async()=>{
+  const {createIntakeRollout,intakeAllowed}=vm.runInNewContext(block+"\n;({createIntakeRollout,intakeAllowed})",{});
+  const owner={role:"owner"},reviewer={role:"reviewer"},operator={role:"operator"};
+  const mode=createIntakeRollout({database:async()=>[{mode:"owners"}]});
+  assert.equal(await mode(owner),"owners");
+  assert.equal(intakeAllowed("owners",owner),true);
+  assert.equal(intakeAllowed("owners",reviewer),false);
+  assert.equal(intakeAllowed("owners",operator),false);
+  assert.equal(intakeAllowed("off",owner),false);
+  assert.equal(intakeAllowed("all",operator),true);
+  assert.equal(await createIntakeRollout({database:async()=>{throw Error("missing");}})(owner),"off");
+});
