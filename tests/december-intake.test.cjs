@@ -1,7 +1,12 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const crypto=require("node:crypto");
-const {createIntakeHandler,canReviewIntake}=require("../supabase/functions/billy-vision/intake.js");
+const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
+const backend=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-vision/index.ts"),"utf8");
+const block=backend.split("// BEGIN DECEMBER INTAKE")[1].split("// END DECEMBER INTAKE")[0];
+const {createIntakeHandler,canReviewIntake,createIntakeWorker}=vm.runInNewContext(
+  block+"\n;({createIntakeHandler,canReviewIntake,createIntakeWorker})",
+  {File,FormData,Request,Response,Uint8Array,atob,Date});
 const A={organization_id:"team-a",user_id:"pilot-a",role:"operator"};
 const HQ={organization_id:"team-a",user_id:"hq",role:"reviewer"};
 const B={organization_id:"team-b",user_id:"pilot-b",role:"operator"};
@@ -63,4 +68,57 @@ test("database failure is not acknowledged as accepted",async()=>{
     safeFileName:s=>s,mimeOf:()=>"image/jpeg",sha256:async()=>"a".repeat(64),b64:()=>"abc",
     database:async()=>{throw Error("unavailable");}});
   await assert.rejects(handler(req(),A),/unavailable/);
+});
+
+function workerFixture(options={}){
+  const bytes=Buffer.from([255,216,1]),hash=crypto.createHash("sha256").update(bytes).digest("hex");
+  const job={id:ID,organization_id:A.organization_id,created_by:A.user_id,filename:"receipt.jpg",source_mime:"image/jpeg",
+    source_bytes:bytes.length,source_sha256:hash,source_b64:bytes.toString("base64"),lease_token:"lease",attempts:1,...options.job};
+  const calls=[],updates=[],json=data=>Response.json(data);
+  const worker=createIntakeWorker({json,mimeOf:()=>job.source_mime,
+    sha256:b=>crypto.createHash("sha256").update(b).digest("hex"),
+    database:async(p,method,table,q,body)=>{
+      if(table==="organization_memberships")return options.members||[{role:"operator"}];
+      if(table==="document_records")return options.existing?[options.existing]:[];
+      assert.equal(table,"billy_intake_jobs");assert.equal(method,"PATCH");
+      assert.equal(q.lease_token,"eq.lease");assert.equal(q.organization_id,"eq.team-a");assert.equal(q.created_by,"eq.pilot-a");
+      updates.push(body);return options.stale?[]:[{id:ID}];
+    },extract:async(...args)=>{
+      const form=await args[0].formData();
+      calls.push({args,form});
+      if(options.fail)throw Error("unavailable");
+      return Response.json(options.result||{extraction_id:ID,source_sha256:hash});
+    }});
+  return {job,calls,updates,run:()=>worker(A,job)};
+}
+test("root job uses existing Hydrogen/adaptive pipeline and stable identity, without approval",async()=>{
+  const f=workerFixture();await f.run();
+  assert.equal(f.calls.length,1);const {form,args}=f.calls[0];
+  assert.equal(form.get("extraction_model"),"hydrogen");assert.equal(form.get("classification_mode"),"adaptive");
+  assert.equal(form.get("review_time_verification"),null);assert.equal(form.get("parent_document_id"),null);
+  assert.equal(args[3],null);assert.equal(args[6],ID);assert.equal(f.updates[0].status,"ready");
+  assert.ok(!Object.hasOwn(f.updates[0],"source_b64"));
+});
+test("interrupted worker recovers persisted extraction without AI duplication",async()=>{
+  const f=workerFixture();const recovered=workerFixture({existing:{id:ID,state:"extracted",source_sha256:f.job.source_sha256,
+    parent_document_id:null,review_metadata:{intake_submission_id:ID}}});
+  await recovered.run();assert.equal(recovered.calls.length,0);assert.equal(recovered.updates[0].status,"ready");
+  const collision=workerFixture({existing:{id:ID,state:"extracted",source_sha256:f.job.source_sha256}});
+  await collision.run();assert.equal(collision.calls.length,0);assert.equal(collision.updates[0].status,"failed");
+});
+test("ambiguous photos and PDFs remain in HQ attention with original retained",async()=>{
+  const f=workerFixture({result:{classification_required:true,classification:{multiple_documents_visible:true}}});
+  await f.run();assert.equal(f.updates[0].status,"needs_type");assert.match(f.updates[0].attention_reason,/boundaries/);
+  const pdf=workerFixture({job:{filename:"scan.pdf",source_mime:"application/pdf"}});
+  await pdf.run();assert.equal(pdf.calls.length,0);assert.equal(pdf.updates[0].status,"needs_type");
+  assert.ok(!Object.hasOwn(pdf.updates[0],"source_b64"));
+});
+test("worker retries transient failures and bounds attempts, rejects broken original and revoked uploader",async()=>{
+  const first=workerFixture({fail:true});await first.run();assert.equal(first.updates[0].status,"queued");
+  const last=workerFixture({fail:true,job:{attempts:3}});await last.run();assert.equal(last.updates[0].status,"failed");
+  const corrupt=workerFixture({job:{source_bytes:5}});await corrupt.run();assert.equal(corrupt.calls.length,0);assert.equal(corrupt.updates[0].status,"failed");
+  const revoked=workerFixture({members:[]});await revoked.run();assert.equal(revoked.calls.length,0);assert.equal(revoked.updates[0].status,"failed");
+});
+test("stale worker lease cannot complete the job",async()=>{
+  const f=workerFixture({stale:true});const result=await (await f.run()).json();assert.equal(result.updated,false);
 });

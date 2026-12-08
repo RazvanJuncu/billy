@@ -9,6 +9,14 @@ Decision (8 Dec 2026): Ramp captures and uploads; HQ reviews and approves. Pilot
 - Draft schema: docs/december-intake-schema.draft.sql. Not a migration and not deployed.
 - Route is disabled unless BILLY_HQ_INTAKE_ENABLED=true. Keep it disabled until migration, worker, HQ review, archival and tests are complete. Existing scan workflow is unchanged.
 
+## Increment 2: leased root processing (branch only)
+- Existing worker authentication protects /api/vision/intake-run. An independent draft cron schedule prevents root processing from starving attachment jobs.
+- One active root claim at a time; ten-minute recovery lease and at most three attempts. Original bytes and uploader identity remain immutable; compare-and-swap completion uses the lease token.
+- Existing extract() pipeline uses Hydrogen/adaptive for root images, full server-side verification, stable intake UUID, and a persisted intake marker. A retry can recover a previously committed extraction without a second AI call.
+- Uncertain/multiple-document images and all PDFs await HQ layout/classification handling for now. This is intentionally conservative until the existing PDF separation and nested flows are connected. They are not approved or dropped.
+- Original bytes remain in service-only staging, not yet in the final private archive. Database/cron draft still needs execution and verification in a development environment.
+- Existing test harness uses VM parsing of index.ts; intake code is inline to retain compatibility. Added five worker tests.
+
 ## Next implementation gates
 1. Generate and validate migration in a development database. Add a leased claim function and extend the existing authenticated scheduled worker; avoid starvation of attachment jobs. Preserve Hydrogen/adaptive defaults for roots and existing attachment behavior.
 2. Persist results with stable submission ID and original hash. Keep classification ambiguity, multi-page PDF and nested-document cases in HQ, never silently merge or drop pages. Recover after interrupted extraction without duplicating document records. Retain the source until securely archived.

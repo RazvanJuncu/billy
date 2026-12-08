@@ -11,6 +11,8 @@ create table public.billy_intake_jobs (
   source_bytes integer not null check(source_bytes between 1 and 10485760),
   source_b64 text check(length(source_b64)<=13981016),
   status text not null default 'queued' check(status in ('queued','running','ready','needs_type','failed','done')),
+  attention_reason text,
+  classification jsonb,
   attempts integer not null default 0 check(attempts between 0 and 3),
   run_after timestamptz not null default now(),
   lease_until timestamptz,
@@ -25,6 +27,41 @@ grant select,insert,update,delete on public.billy_intake_jobs to service_role;
 create index billy_intake_jobs_org_idx on public.billy_intake_jobs(organization_id,created_at,id);
 create index billy_intake_jobs_due_idx on public.billy_intake_jobs(run_after,lease_until)
   where status in ('queued','running');
--- Worker claim, source archive transfer, and completion must be implemented and
--- verified before enabling intake. Do not clear the staged source until the
--- exact original is securely archived and linked to its approved record.
+-- Root worker claims one job at a time; existing attachment scheduler is independent.
+create function public.billy_claim_intake() returns setof public.billy_intake_jobs
+language plpgsql security invoker set search_path='' as $
+begin
+  if not pg_catalog.pg_try_advisory_xact_lock(684221,1) then return; end if;
+  update public.billy_intake_jobs j set status='failed',lease_token=null,lease_until=null,
+    attention_reason='Automatic processing timed out. HQ must inspect.',updated_at=now()
+    where j.status='running' and j.lease_until<=now() and j.attempts>=3;
+  if exists(select 1 from public.billy_intake_jobs where status='running' and lease_until>now()) then return; end if;
+  return query with picked as (
+    select j.id from public.billy_intake_jobs j where j.attempts<3 and
+      ((j.status='queued' and j.run_after<=now()) or (j.status='running' and j.lease_until<=now()))
+    order by j.created_at,j.id limit 1 for update of j skip locked
+  ) update public.billy_intake_jobs j set status='running',attempts=j.attempts+1,
+    lease_until=now()+interval '10 minutes',lease_token=gen_random_uuid(),updated_at=now()
+    from picked where j.id=picked.id returning j.*;
+end;
+$;
+revoke all on function public.billy_claim_intake() from public,anon,authenticated;
+grant execute on function public.billy_claim_intake() to service_role;
+-- Do not clear staged source until the original has been linked to the approved record.
+-- Scheduler reuses the already-provisioned worker credentials, not browser tokens.
+select cron.schedule('billy-background-intake','30 seconds',$job$
+ select net.http_post(
+   url := (select decrypted_secret from vault.decrypted_secrets where name='billy_background_project_url') || '/functions/v1/billy-vision/api/vision/intake-run',
+   headers := jsonb_build_object('Content-Type','application/json',
+     'Authorization','Bearer '||(select decrypted_secret from vault.decrypted_secrets where name='billy_background_anon'),
+     'apikey',(select decrypted_secret from vault.decrypted_secrets where name='billy_background_anon'),
+     'X-Billy-Worker',(select decrypted_secret from vault.decrypted_secrets where name='billy_background_worker')),
+   body := '{}'::jsonb, timeout_milliseconds := 145000
+ ) where exists(select 1 from public.billy_intake_jobs j where
+   (j.status='queued' and j.run_after<=now() and j.attempts<3) or
+   (j.status='running' and j.lease_until<=now()))
+ and not exists(select 1 from public.billy_intake_jobs j where j.status='running' and j.lease_until>now())
+ and (select count(*) from vault.decrypted_secrets where name in
+   ('billy_background_project_url','billy_background_anon','billy_background_worker'))=3
+ and exists(select 1 from public.billy_background_worker_auth);
+$job$);
