@@ -1,0 +1,1 @@
+Exact deployed Billy Vision v81 source snapshot from Supabase on 2026-12-08. verify_jwt=true. Deployment ID: 5e69bcb8-6db7-4446-8672-092a87b8452e. This preserves the active backend independently from the pre-HQ main branch. No secrets are copied from environment variables.
