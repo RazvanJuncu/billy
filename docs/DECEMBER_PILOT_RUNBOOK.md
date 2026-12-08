@@ -33,3 +33,10 @@ Report every denominator and distinguish live pilot data from older development 
 
 ## Current limitations
 Owner-only mode is active. The first simple uploads completed; real PDF batch, nested photo, interrupted connectivity, separate-account and cross-account financial/organization workflows still need end-to-end testing. Ambiguous PDF overlays are retained for manual inspection. Email and Skylegs are not connected in this workflow. The new snapshot schema is additive; no documents are removed by this commit.
+
+## Cutover completed — December 8, 2026
+The owner authorized removing the proof-of-concept documents. A single transaction locked document-related write targets, verified the existing snapshot against the live cohort, checked for running extraction jobs and created a final private snapshot before deleting. Nested documents were deleted before parents. Financial deletion-trigger events were also archived privately. All checks passed and the transaction committed.
+
+Independent post-commit verification: 0 live documents (previously 35), 0 intake jobs, 0 legacy attachment jobs, 0 financial links, 0 financial allocations and 0 document cross-check rows. Both worker schedules remain active and intake remains owner-only. All 22 private storage objects, 12 vendors, 25 configured payment cards, the existing owner membership, 10 benchmark runs and 32 benchmark telemetry rows were retained. The final snapshot has 200 rows across 17 relations with matching counts and digests. The snapshot identifier is available in the private snapshot table using the label `december-pilot-final-before-reset`.
+
+No original storage files were removed. The reset did not change application code or extraction configuration. This is a verified same-project relational snapshot, not an off-site backup. The actual December import and separate-account role verification are still pending. Do not mix the retained proof-of-concept benchmarks with live pilot metrics.
