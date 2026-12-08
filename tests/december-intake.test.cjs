@@ -255,3 +255,20 @@ test("HQ intake and old background attachments share one overflow strip without 
   assert.match(hq,/snapshotScope===currentScope\(\)/);
   assert.match(script,/window\.BillyHQ\?\.openBubble/);
 });
+
+test("Cloudflare and legacy Pages origins are exact, concurrent-safe allowlist entries",async()=>{
+  const edge=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-vision/index.ts"),"utf8");
+  const start=edge.indexOf("const ALLOWED_ORIGINS ="),end=edge.indexOf("Deno.serve(req=>withAllowedOrigin",start);
+  const wrap=vm.runInNewContext('const ORIGIN="https://razvanjuncu.github.io";\n'+edge.slice(start,end)+"\n;withAllowedOrigin",{Response,Headers});
+  let calls=0;
+  const handler=async()=>{calls++;return new Response("result",{headers:{"Access-Control-Allow-Origin":"https://razvanjuncu.github.io","Vary":"Accept","Cache-Control":"no-store"}});};
+  const hosts=["https://billy-dpi.pages.dev","https://razvanjuncu.github.io"];
+  const results=await Promise.all(hosts.map(origin=>wrap(new Request("https://example.test",{headers:{Origin:origin}}),handler)));
+  for(let i=0;i<results.length;i++){assert.equal(results[i].headers.get("Access-Control-Allow-Origin"),hosts[i]);assert.equal(results[i].headers.get("Vary"),"Accept, Origin");assert.equal(await results[i].text(),"result");}
+  const bad=await wrap(new Request("https://example.test",{headers:{Origin:"https://billy-dpi.pages.dev.evil.test"}}),handler);
+  assert.equal(bad.status,403);assert.equal(bad.headers.get("Access-Control-Allow-Origin"),null);assert.equal(calls,2);
+  const cron=await wrap(new Request("https://example.test"),handler);
+  assert.equal(cron.status,200);assert.equal(cron.headers.get("Access-Control-Allow-Origin"),null);
+  const preflight=await wrap(new Request("https://example.test",{method:"OPTIONS",headers:{Origin:hosts[0]}}),async()=>new Response(null,{status:204,headers:{"Access-Control-Allow-Methods":"GET, POST, OPTIONS"}}));
+  assert.equal(preflight.status,204);assert.equal(preflight.headers.get("Access-Control-Allow-Origin"),hosts[0]);
+});

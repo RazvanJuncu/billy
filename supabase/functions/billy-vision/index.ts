@@ -6184,8 +6184,7 @@ async function runIntakeJob(owner,job){
   const nestedPlanner=createIntakeNestedPlanner({boxesFor:nestedBoxes,validateProfile:manualClassification,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
   return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner})(owner,job);
 }
-Deno.serve(async req=>{
-  if(req.headers.get("Origin") && req.headers.get("Origin")!==ORIGIN)return error("Origin not allowed.",403);
+async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
@@ -6249,4 +6248,23 @@ Deno.serve(async req=>{
     console.error("Billy Vision backend error:",e instanceof Error?e.message:"unknown");
     return error("Billy Vision is temporarily unavailable. Check the server logs.",503);
   }
-});
+}
+
+const ALLOWED_ORIGINS = new Set([ORIGIN, "https://billy-dpi.pages.dev"]);
+async function withAllowedOrigin(req, handler){
+  const origin=req.headers.get("Origin");
+  if(origin&&!ALLOWED_ORIGINS.has(origin)){
+    return new Response(JSON.stringify({detail:"Origin not allowed."}),{
+      status:403,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Vary":"Origin"}
+    });
+  }
+  const response=await handler(req);
+  const headers=new Headers(response.headers);
+  if(origin)headers.set("Access-Control-Allow-Origin",origin);
+  else headers.delete("Access-Control-Allow-Origin");
+  const vary=(headers.get("Vary")||"").split(",").map(v=>v.trim()).filter(Boolean);
+  if(!vary.some(v=>v.toLowerCase()==="origin"))vary.push("Origin");
+  headers.set("Vary",vary.join(", "));
+  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+}
+Deno.serve(req=>withAllowedOrigin(req,handleVisionRequest));
