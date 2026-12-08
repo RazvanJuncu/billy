@@ -153,3 +153,16 @@ test("Password recovery keeps the gate closed across initial session, sign-in an
   assert.equal(updates,2);assert.equal(node("authGate").hidden,true);assert.equal(window.BillyAccounts.active(),true);
   assert.equal(storage.has("billy-password-recovery-user"),false);
 });
+
+test("Password controls are masked by default and current-password verification uses Supabase directly",()=>{
+  for(const id of ["accountPasswordInput","currentPassword","newPassword","confirmPassword"]){
+    assert.match(html,new RegExp('id="'+id+'" type="password"'));
+    assert.match(html,new RegExp('aria-controls="'+id+'" aria-pressed="false"'));
+  }
+  assert.match(html,/@supabase\/supabase-js@2\.102\.0\/dist/);
+  assert.match(accounts,/client\.auth\.updateUser\(\{current_password:old,password:next\}\)/);
+  assert.match(accounts,/verified\?\.user\?\.id!==owner/);
+  assert.match(accounts,/next!==\$\("confirmPassword"\)\.value/);
+  assert.match(accounts,/maskPassword\(id,true\)/);
+  assert.match(accounts,/resetPasswordForEmail\(email,\{redirectTo:"https:\/\/billy-dpi\.pages\.dev\/"\}\)/);
+});

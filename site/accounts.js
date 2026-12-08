@@ -7,6 +7,51 @@
   let client = null, user = null, organization = null, memberships = [];
   let mode = "login";
   let sequence = 0;
+  let passwordBusy=false;
+  const passwordFields=["accountPasswordInput","currentPassword","newPassword","confirmPassword"];
+  function maskPassword(id,clear=false){
+    const input=$(id),toggle=$(id+"Toggle");
+    input.type="password";toggle.setAttribute("aria-label","Show password");toggle.setAttribute("aria-pressed","false");
+    if(clear)input.value="";
+  }
+  function passwordStatus(message,error=false){
+    const node=$("accountPasswordStatus");node.textContent=message||"";node.hidden=!message;node.classList.toggle("is-error",error);
+  }
+  function closePasswordForm(clearStatus=true){
+    for(const id of passwordFields.slice(1))maskPassword(id,true);
+    $("changePasswordEmail").value="";
+    $("changePasswordForm").hidden=true;$("accountChangePassword").setAttribute("aria-expanded","false");
+    if(clearStatus)passwordStatus("");
+  }
+  async function changePassword(event){
+    event.preventDefault();
+    if(passwordBusy||recoveryPending||!client||!user?.id||$("changePasswordForm").hidden)return;
+    const owner=user.id,old=$("currentPassword").value,next=$("newPassword").value;
+    if(!old||next.length<8||next!==$("confirmPassword").value||next===old){
+      passwordStatus("Enter your current password and matching new passwords of at least 8 characters, different from the current password.",true);return;
+    }
+    passwordBusy=true;$("savePassword").disabled=true;$("accountResetPassword").disabled=true;
+    passwordStatus("Updating password…");
+    try{
+      const {data:verified,error:verifyError}=await client.auth.getUser();
+      if(verifyError||verified?.user?.id!==owner||user?.id!==owner||recoveryPending)throw Error("Your session changed. Sign in again.");
+      const {error}=await client.auth.updateUser({current_password:old,password:next});
+      if(error)throw error;
+      if(user?.id===owner&&!recoveryPending){closePasswordForm(false);passwordStatus("Password updated. Use your new password on other devices.");}
+    }catch(error){if(user?.id===owner&&!recoveryPending){for(const id of passwordFields.slice(1))maskPassword(id,true);passwordStatus(fmtError(error),true);}}
+    finally{passwordBusy=false;$("savePassword").disabled=false;$("accountResetPassword").disabled=false;}
+  }
+  async function sendAccountReset(){
+    if(passwordBusy||recoveryPending||!client||!user?.email)return;
+    const owner=user.id,email=user.email;
+    passwordBusy=true;$("accountResetPassword").disabled=true;$("savePassword").disabled=true;
+    try{
+      const {error}=await client.auth.resetPasswordForEmail(email,{redirectTo:"https://billy-dpi.pages.dev/"});
+      if(error)throw error;
+      if(user?.id===owner&&!recoveryPending){closePasswordForm(false);passwordStatus("Check your email for a new password reset link.");}
+    }catch(error){if(user?.id===owner&&!recoveryPending)passwordStatus(fmtError(error),true);}
+    finally{passwordBusy=false;$("accountResetPassword").disabled=false;$("savePassword").disabled=false;}
+  }
   // Capture the recovery intent before Supabase consumes the URL fragment.
   // The intent alone grants no privileges; a verified recovery session is required.
   const recoveryKey="billy-password-recovery-user";
@@ -40,7 +85,7 @@
     gateMessage.classList.toggle("is-error", error);
     gateMessage.hidden = !text;
   }
-  function closePanel() { accountPanel.hidden = true; }
+  function closePanel() { accountPanel.hidden = true;closePasswordForm(); }
   function resolveInitialAuth() {
     document.documentElement.dataset.billyAuthReady = "1";
     window.dispatchEvent(new Event("billy:auth-resolved"));
@@ -87,6 +132,7 @@
   }
   function showMode(value) {
     mode = forms.includes(value) ? value : "login";
+    maskPassword("accountPasswordInput",true);
     login.hidden = false;
     setup.hidden = true;
     $("accountPassword").hidden = (mode === "forgot");
@@ -227,8 +273,8 @@
       if(error)throw error;
       if(mode==="signup"&&!data.session)status("Check your email to confirm the account, then log in.");
       else if(mode==="forgot")status("If the address is registered, a password reset email will arrive.");
-      else if(mode==="new-password"){clearRecovery();$("accountPasswordInput").value="";mode="login";status("Password updated.");await loadWorkspace();}
-      else await loadWorkspace();
+      else if(mode==="new-password"){clearRecovery();maskPassword("accountPasswordInput",true);mode="login";status("Password updated.");await loadWorkspace();}
+      else {maskPassword("accountPasswordInput",true);await loadWorkspace();}
     }catch(error){status(fmtError(error),true);}
     finally{$("accountSubmit").disabled=false;}
   }
@@ -265,7 +311,7 @@
         // notifications or in-flight membership queries can open the gate.
         enterRecovery(session);
       }else if(event==="SIGNED_OUT"){
-        clearRecovery();user=null;organization=null;memberships=[];sequence++;closeProfileMenu();
+        clearRecovery();user=null;organization=null;memberships=[];sequence++;closeProfileMenu();closePanel();
         setTimeout(()=>{showMode("login");resolveInitialAuth();},0);
       }else if(recoveryPending){
         if(event==="INITIAL_SESSION"){
@@ -278,12 +324,31 @@
         }
         // SIGNED_IN and TOKEN_REFRESHED must never dismiss recovery.
       }else if(event==="SIGNED_IN"||event==="INITIAL_SESSION"||event==="TOKEN_REFRESHED"){
-        if(session?.access_token)setTimeout(()=>loadWorkspace(),0);
+        if(session?.access_token&&!passwordBusy)setTimeout(()=>loadWorkspace(),0);
         else if(event==="INITIAL_SESSION")setTimeout(()=>loadWorkspace(),0);
       }
     });
     if(!recoveryPending)loadWorkspace();
   }
+  for(const id of passwordFields){
+    const input=$(id),toggle=$(id+"Toggle");
+    toggle.addEventListener("click",()=>{
+      const reveal=input.type==="password";input.type=reveal?"text":"password";
+      toggle.setAttribute("aria-label",reveal?"Hide password":"Show password");
+      toggle.setAttribute("aria-pressed",String(reveal));
+    });
+  }
+  $("accountChangePassword").addEventListener("click",()=>{
+    if(!user||recoveryPending||passwordBusy)return;
+    if(!$("changePasswordForm").hidden){closePasswordForm();return;}
+    closePasswordForm();$("changePasswordEmail").value=user.email||"";
+    $("changePasswordForm").hidden=false;$("accountChangePassword").setAttribute("aria-expanded","true");
+    $("currentPassword").focus();
+  });
+  $("changePasswordForm").addEventListener("submit",changePassword);
+  $("cancelPassword").addEventListener("click",()=>{if(!passwordBusy)closePasswordForm();});
+  $("accountResetPassword").addEventListener("click",sendAccountReset);
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)for(const id of passwordFields)maskPassword(id);});
   $("accountForm").addEventListener("submit",handleAccount);
   $("accountSwitch").addEventListener("click",async()=>{if(mode==="new-password"){const {error}=await client.auth.signOut({scope:"local"});if(error)status(fmtError(error),true);return;}showMode(mode==="login"?"signup":"login");});
   $("accountForgot").addEventListener("click",()=>showMode("forgot"));

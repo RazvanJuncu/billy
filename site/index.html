@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="./excel-preview.css?v=0.2.0">
   <link rel="stylesheet" href="./ramp-review.css?v=0.2.10">
   <link rel="stylesheet" href="./vision-regions.css?v=3">
-  <link rel="stylesheet" href="./accounts.css?v=0.7.0">
+  <link rel="stylesheet" href="./accounts.css?v=0.7.1">
   <link rel="stylesheet" href="./document-type.css?v=0.6.0">
   <link rel="stylesheet" href="./simple.css?v=2.5.10-hq5">
   <link rel="stylesheet" href="./release-status.css?v=1">
@@ -52,8 +52,8 @@
   <script src="./app.js?v=0.9.14" defer></script>
   <script src="./workspace.js?v=0.4.1" defer></script>
   <script src="./account-config.js?v=0.6.1" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" defer></script>
-  <script src="./accounts.js?v=0.9.4" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.102.0/dist/umd/supabase.min.js" defer></script>
+  <script src="./accounts.js?v=0.9.5" defer></script>
   <script src="./release-status.js?v=1" defer></script>
   <script src="./quickscan.js?v=3" defer></script>
   <script src="./organization-inbox.js?v=1.1.1" defer></script>
@@ -129,7 +129,7 @@
       <form id="accountForm" class="auth-form">
         <label id="accountName" hidden>Full name <input id="accountNameInput" type="text" autocomplete="name" maxlength="120" placeholder="Your name"></label>
         <label id="accountEmail">Work email <input id="accountEmailInput" type="email" autocomplete="email" placeholder="you@company.com" required></label>
-        <label id="accountPassword">Password <input id="accountPasswordInput" type="password" autocomplete="current-password" placeholder="Your password" minlength="8"></label>
+        <div id="accountPassword" class="auth-password-group"><label for="accountPasswordInput">Password</label><div class="password-field"><input id="accountPasswordInput" type="password" autocomplete="current-password" placeholder="Your password" minlength="8"><button type="button" class="password-toggle" id="accountPasswordInputToggle" aria-label="Show password" aria-controls="accountPasswordInput" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/><path class="password-eye-slash" d="M4 4l16 16"/></svg></button></div></div>
         <button type="submit" id="accountSubmit">Log in</button>
       </form>
       <div class="auth-links">
@@ -767,6 +767,19 @@
       <h3>Your account</h3><p id="teamEmail"></p>
       <div class="account-field"><span>Team</span><select id="accountSwitcher" aria-label="Switch team"></select></div>
       <p>Access role: <strong id="teamRole"></strong></p>
+    </section>
+    <section class="account-section">
+      <h3>Security</h3>
+      <div class="account-controls"><button id="accountChangePassword" type="button" aria-expanded="false" aria-controls="changePasswordForm">Change password</button></div>
+      <form id="changePasswordForm" class="auth-form account-password-form" hidden>
+        <input id="changePasswordEmail" type="email" autocomplete="username" hidden readonly>
+        <div class="auth-password-group"><label for="currentPassword">Current password</label><div class="password-field"><input id="currentPassword" type="password" autocomplete="current-password" placeholder="Current password" required><button type="button" class="password-toggle" id="currentPasswordToggle" aria-label="Show password" aria-controls="currentPassword" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/><path class="password-eye-slash" d="M4 4l16 16"/></svg></button></div></div>
+        <div class="auth-password-group"><label for="newPassword">New password</label><div class="password-field"><input id="newPassword" type="password" autocomplete="new-password" placeholder="At least 8 characters" required minlength="8"><button type="button" class="password-toggle" id="newPasswordToggle" aria-label="Show password" aria-controls="newPassword" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/><path class="password-eye-slash" d="M4 4l16 16"/></svg></button></div></div>
+        <div class="auth-password-group"><label for="confirmPassword">Confirm new password</label><div class="password-field"><input id="confirmPassword" type="password" autocomplete="new-password" placeholder="Repeat new password" required minlength="8"><button type="button" class="password-toggle" id="confirmPasswordToggle" aria-label="Show password" aria-controls="confirmPassword" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/><path class="password-eye-slash" d="M4 4l16 16"/></svg></button></div></div>
+        <button id="savePassword" type="submit">Update password</button>
+        <div class="account-controls"><button id="cancelPassword" type="button">Cancel</button><button id="accountResetPassword" type="button">Forgot current password?</button></div>
+      </form>
+      <p id="accountPasswordStatus" role="status" aria-live="polite" class="auth-message" hidden></p>
     </section>
     <section class="account-section">
       <h3>Team access</h3>

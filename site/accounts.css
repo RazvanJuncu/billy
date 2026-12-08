@@ -65,3 +65,19 @@ body.auth-locked .mobile-dock{pointer-events:none}
   .auth-brand-word{font-size:25px}
   .auth-brand-tag{font-size:7px}
 }
+
+/* Password visibility is an explicit, accessible control, never persisted. */
+.auth-password-group{display:flex;flex-direction:column;gap:7px;min-width:0}
+.auth-password-group[hidden],.account-password-form[hidden]{display:none!important}
+.password-field{position:relative;display:flex;align-items:center;width:100%;min-width:0}
+.auth-form .password-field input{padding-right:48px;box-sizing:border-box}
+.password-toggle{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:38px;height:38px;display:grid;place-items:center;background:transparent!important;border:0!important;border-radius:6px;color:#aab8bf!important;cursor:pointer;padding:0!important}
+.password-toggle svg{width:20px;height:20px}
+.password-toggle:hover,.password-toggle[aria-pressed="true"]{color:#f0f3f5!important}
+.password-toggle:focus-visible{outline:2px solid #99bac7;outline-offset:1px}
+.password-toggle .password-eye-slash{display:none}
+.password-toggle[aria-pressed="true"] .password-eye-slash{display:block}
+.account-password-form{margin-top:14px}
+.account-password-form .account-controls{margin-top:0;flex-wrap:wrap}
+.account-password-form button[disabled]{opacity:.5}
+#accountPasswordStatus[hidden]{display:none!important}
