@@ -337,7 +337,7 @@
     }
   }
 
-  window.addEventListener("billy:engine-updated",()=>{
+  window.addEventListener?.("billy:engine-updated",()=>{
     const mode=window.BillyApp?.intakeMode?.();
     if(typeof mode==="boolean")$("quickscanFinish").textContent=mode?"Finish & upload":"Finish & Process";
   });

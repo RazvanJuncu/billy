@@ -155,3 +155,30 @@ test("Ramp intake uses a confirmed upload response, not an AI call or classifica
   assert.match(flow,/BillyRampIntake\?\.capture/);
   assert.match(quick,/intakeMode\(\)===false/);
 });
+
+test("Ramp upload retries the exact same UUID and only unlocks navigation after server acknowledgement",async()=>{
+  const script=fs.readFileSync(path.join(__dirname,"../site/ramp-intake.js"),"utf8");
+  const elements=new Map(),events={},screens=[],requests=[];
+  const get=id=>{if(!elements.has(id))elements.set(id,{hidden:false,textContent:"",addEventListener(name,fn){this[name]=fn;}});return elements.get(id);};
+  let accepted=0,mode=true,fail=true;
+  const window={BillyAccounts:{active:()=>true,organizationId:()=>A.organization_id,userId:()=>A.user_id,sessionHeaders:async()=>({})},
+    BillyApp:{intakeMode:()=>mode,visionStatus:()=>({})},BillySimple:{showScreen:name=>screens.push(name)},
+    BILLY_AUTH_CONFIG:{apiUrl:"https://example.test"},addEventListener:(name,fn)=>{events[name]=fn;},confirm:()=>true};
+  const context={window,document:{getElementById:get,documentElement:{dataset:{}}},crypto:{randomUUID:()=>ID},FormData,AbortSignal,
+    fetch:async(url,options)=>{requests.push({url,id:options.body.get("submission_id"),file:options.body.get("file")});
+      return Response.json(fail?{detail:"temporary failure"}:{accepted:true,submission_id:ID},{status:fail?503:202});}};
+  vm.runInNewContext(script,context);
+  const file=new File([Uint8Array.from([255,216,1])],"receipt.jpg",{type:"image/jpeg"});
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  assert.equal(window.BillyRampIntake.capture(file,{accepted:()=>accepted++}),true);
+  assert.equal(window.BillyRampIntake.blocksNavigation(),true);
+  await flush();assert.equal(get("intakeTitle").textContent,"Upload not confirmed.");assert.equal(accepted,0);
+  assert.equal(window.BillyRampIntake.blocksNavigation(),true);assert.equal(get("intakeRetry").hidden,false);
+  fail=false;get("intakeRetry").click();await flush();
+  assert.equal(requests.length,2);assert.equal(requests[0].id,requests[1].id);
+  assert.equal(requests[0].file.size,requests[1].file.size);
+  assert.equal(get("intakeTitle").textContent,"Document uploaded.");assert.equal(accepted,1);
+  assert.equal(window.BillyRampIntake.blocksNavigation(),false);
+  assert.equal(get("intakeAnother").hidden,false);get("intakeHome").click();assert.equal(screens.at(-1),"home");
+  mode=false;assert.equal(window.BillyRampIntake.capture(file),false);assert.equal(requests.length,2);
+});
