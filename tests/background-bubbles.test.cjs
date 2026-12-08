@@ -13,3 +13,13 @@ test("Background task states retain the compact bubble instead of the legacy ful
   assert.match(css,/data-status="needs_type"\].*animation:none/);
   assert.match(css,/data-status="ready"\].*animation:none/);
 });
+
+test("Task bubbles have distinct visible status dots and retain accessible state labels",()=>{
+  const js=read("site/background-intelligence.js"),css=read("site/simple.css");
+  assert.match(js,/billy-processing-status-dot/);
+  assert.match(js,/b\.setAttribute\("aria-label",itemLabel\(item\)\+": "\+stageText\(item\)\)/);
+  assert.match(js,/item.status==="ready"\?"Review":"Inspect"/);
+  assert.match(css,/\.billy-processing-status-dot\{[^}]*top:0;right:0/);
+  for(const state of ["ready","needs_type","failed"])assert.ok(css.includes('data-status="'+state+'"]{--task-status:'));
+  assert.match(css,/\.billy-processing-popover\{border:0!important/);
+});

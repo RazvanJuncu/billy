@@ -14,7 +14,9 @@
     const confirmed=state==="accepted",failed=state==="failed";
     $("intakeTitle").textContent=confirmed?"Document uploaded.":failed?"Upload not confirmed.":state==="checking"?"Connecting to Billy…":"Uploading document.";
     $("intakeFilename").textContent=file?.name||current.filename||"";
-    $("intakeMessage").textContent=confirmed?"Received by Billy. HQ will review it after background processing. You can close the app.":failed?message:"Keep Billy open until upload is confirmed.";
+    $("intakeFilename").hidden=confirmed;
+    $("simpleIntake").dataset.intakeState=state;
+    $("intakeMessage").textContent=confirmed?"HQ will review it.":failed?message:"Keep Billy open until upload is confirmed.";
     $("intakeSuccessIcon").hidden=!confirmed;
     $("intakeRetry").hidden=!failed;$("intakeDiscard").hidden=!failed;
     $("intakeAnother").hidden=!confirmed;$("intakeHome").hidden=!confirmed;

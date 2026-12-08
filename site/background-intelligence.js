@@ -66,7 +66,8 @@
       const b=el("button",null,"billy-processing-bubble");b.type="button";b.dataset.status=item.status;
       b.setAttribute("aria-label",itemLabel(item)+": "+stageText(item));b.setAttribute("aria-expanded",String(selectedBubble===item.key));
       b.title=itemLabel(item)+" · "+stageText(item);
-      b.append(bubbleIcon(item),el("span",null,"billy-processing-ring"));
+      const dot=el("span",null,"billy-processing-status-dot");dot.setAttribute("aria-hidden","true");
+      b.append(bubbleIcon(item),el("span",null,"billy-processing-ring"),dot);
       b.addEventListener("click",()=>toggle(item.key));strip.append(b);
     }
     if(items.length>3){
@@ -77,20 +78,35 @@
     host.append(strip);
     if(!selectedBubble)return;
     const panel=el("div",null,"billy-processing-popover");panel.setAttribute("role","region");panel.setAttribute("aria-label","Background processing details");
-    const top=el("div",null,"billy-processing-popover-head");top.append(el("strong","Pending documents"),button("Close",()=>{releasePreview();selectedBubble=null;renderBubbles(host);void refresh();}));panel.append(top);
+    const top=el("div",null,"billy-processing-popover-head");
+    const close=button("×",()=>{releasePreview();selectedBubble=null;renderBubbles(host);void refresh();});
+    close.className="billy-processing-close";close.setAttribute("aria-label","Close pending documents");
+    top.append(el("strong","Pending documents"),close);panel.append(top);
     for(const item of selectedBubble==="overflow"?items:items.filter(i=>i.key===selectedBubble)){
-      const row=el("div",null,"billy-processing-preview");
+      const row=el("div",null,"billy-processing-preview");row.dataset.status=item.status;
+      if(item.kind==="intake")row.classList.add("billy-processing-intake");
       const badge=el("span",null,"billy-processing-preview-icon");badge.append(bubbleIcon(item));
-      const copy=el("div",null,"billy-processing-copy");copy.append(el("strong",itemLabel(item)),el("span",stageText(item)));
+      const copy=el("div",null,"billy-processing-copy");
+      const name=itemLabel(item);
+      const title=el("strong",item.kind==="intake"&&/^camera-capture(?:-billy-enhanced)?\.[a-z0-9]+$/i.test(name)?"Scanned document":name);
+      title.title=name;
+      const status=el("span",stageText(item),"billy-processing-state");
+      if(item.kind==="intake"&&item.created_at){
+        const stamp=new Date(item.created_at);
+        if(!Number.isNaN(stamp.valueOf()))status.append(document.createTextNode(" · "+stamp.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})));
+      }
+      copy.append(title,status);
       if(item.kind==="upload"&&item.name)copy.append(el("span",item.name));
       if(item.parent_label)copy.append(el("span","Parent: "+item.parent_label));
-      if(item.created_at){const stamp=new Date(item.created_at);if(!Number.isNaN(stamp.valueOf()))copy.append(el("span",(item.kind==="upload"?"Started ":"Queued ")+stamp.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})));}
+      if(item.kind!=="intake"&&item.created_at){const stamp=new Date(item.created_at);if(!Number.isNaN(stamp.valueOf()))copy.append(el("span",(item.kind==="upload"?"Started ":"Queued ")+stamp.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})));}
       if(item.kind==="intake"){
         if(item.attention_reason)copy.append(el("span",item.attention_reason));
         if(["ready","needs_type","failed"].includes(item.status)){
           const message=el("p",null,"simple-subline");message.setAttribute("role","status");
-          const control=button(item.status==="ready"?"Open review":"Inspect original",()=>void window.BillyHQ?.openBubble?.(item,control,message));
-          copy.append(control,message);
+          const control=button(item.status==="ready"?"Review":"Inspect",()=>void window.BillyHQ?.openBubble?.(item,control,message));
+          control.classList.add("billy-processing-action");
+          message.classList.add("billy-processing-message");
+          copy.append(message);row.append(badge,copy,control);panel.append(row);continue;
         }
       }
       if(item.status==="failed"&&item.kind==="upload")copy.append(button("Retry upload",()=>void window.BillyOriginals?.retry?.(item.id)));

@@ -1553,3 +1553,38 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 /* Ready tasks are stationary; only active processing spins. */
 .billy-processing-bubble[data-status="ready"] .billy-processing-ring{animation:none;border-color:#80bd98}
 .billy-processing-bubble[data-status="ready"]{color:#c7e4d2!important}
+
+/* Compact document task tray. The status dot is distinct from the motion ring. */
+.billy-processing-bubble{--task-status:#6daeff;overflow:visible!important}
+.billy-processing-bubble[data-status="ready"],.billy-processing-preview[data-status="ready"]{--task-status:#56df90}
+.billy-processing-bubble[data-status="needs_type"],.billy-processing-preview[data-status="needs_type"]{--task-status:#f4bd60}
+.billy-processing-bubble[data-status="failed"],.billy-processing-preview[data-status="failed"]{--task-status:#ff7479}
+.billy-processing-status-dot{position:absolute;top:0;right:0;width:11px;height:11px;border-radius:50%;background:var(--task-status);box-shadow:0 0 0 2.5px #0a0b0c;z-index:2;pointer-events:none}
+.billy-processing-bubble[data-status="ready"] .billy-processing-ring{border-color:#6aa18380}
+.billy-processing-bubble[aria-expanded="true"]{background:#36393c!important}
+.billy-processing-popover{border:0!important;border-radius:18px;background:#232527;box-shadow:0 16px 48px #0009,0 4px 12px #0004;width:min(365px,calc(100vw - 32px));padding:14px;max-height:min(480px,65vh);box-sizing:border-box}
+.billy-processing-popover-head{margin:0 0 8px;padding:0 3px 4px;gap:12px}
+.billy-processing-popover-head strong{font-size:13px;font-weight:600;letter-spacing:-.02em;color:#d4d7da}
+.billy-processing-close{border:0!important;background:transparent!important;color:#aaa!important;font-size:22px!important;font-weight:400!important;line-height:1;width:28px;height:28px;border-radius:50%;padding:0!important;cursor:pointer}
+.billy-processing-close:hover{background:#ffffff0b!important;color:white!important}
+.billy-processing-preview{--task-status:#6daeff;align-items:flex-start;gap:11px;padding:12px 9px;border:0;border-radius:11px;background:#ffffff06}
+.billy-processing-preview+.billy-processing-preview{margin-top:5px}
+.billy-processing-preview-icon{width:37px;height:37px;background:#ffffff09;border-radius:11px;align-self:flex-start}
+.billy-processing-preview-icon .billy-service-icon{width:20px;height:20px}
+.billy-processing-copy{flex:1;min-width:0;gap:4px;justify-content:center;line-height:1.4}
+.billy-processing-copy strong{font-size:13px;font-weight:600;letter-spacing:-.01em}
+.billy-processing-state{color:var(--task-status);font-size:11px;line-height:1.4}
+.billy-processing-intake{align-items:center}
+.billy-processing-intake .billy-processing-copy strong{overflow-wrap:anywhere}
+.billy-processing-intake .billy-processing-action{align-self:center;flex:none;background:#383c3e!important;color:#f5f5f5!important;border-radius:8px!important;min-height:32px!important;padding:7px 10px!important;white-space:nowrap}
+.billy-processing-intake .billy-processing-action:hover{background:#4a4e51!important}
+.billy-processing-message:empty{display:none}
+.billy-processing-message{font-size:11px;color:#e6b776;margin:2px 0 0}
+#simpleIntake[data-intake-state="accepted"] .simple-flow-card{max-width:390px;text-align:center;padding:24px 12px}
+#simpleIntake[data-intake-state="accepted"] .simple-upload-icon{display:grid;place-items:center;width:52px;height:52px;border-radius:50%;background:#56df9012;color:#56df90;margin:0 auto 17px}
+#simpleIntake[data-intake-state="accepted"] .simple-upload-icon .ui-icon{stroke:#56df90;width:26px;height:26px}
+#simpleIntake[data-intake-state="accepted"] .simple-heading{font-size:clamp(26px,5vw,32px);margin:0}
+#simpleIntake[data-intake-state="accepted"] .simple-upload-note{font-size:14px;margin:9px 0 20px}
+#simpleIntake[data-intake-state="accepted"] .simple-action-row{margin-top:0;gap:9px}
+#simpleIntake #intakeFilename[hidden]{display:none!important}
+@media(max-width:750px){.billy-processing-status-dot{width:10px;height:10px}.billy-processing-popover{right:0;left:auto;width:min(320px,calc(100vw - 24px));padding:11px}.billy-processing-preview{gap:8px;padding:10px 7px}.billy-processing-preview-icon{width:31px;height:31px}.billy-processing-intake .billy-processing-action{padding:6px 8px!important}}
