@@ -179,7 +179,7 @@ test("Ramp upload retries the exact same UUID and only unlocks navigation after 
   assert.equal(requests.length,2);assert.equal(requests[0].id,requests[1].id);
   assert.equal(requests[0].file.size,requests[1].file.size);
   assert.equal(get("intakeTitle").textContent,"Document uploaded.");assert.equal(accepted,1);
-  assert.equal(get("intakeFilename").hidden,true);assert.equal(get("intakeMessage").textContent,"HQ will review it.");
+  assert.equal(get("intakeFilename").hidden,true);assert.equal(get("intakeMessage").textContent,"Ready for background processing.");
   assert.equal(window.BillyRampIntake.blocksNavigation(),false);
   assert.equal(get("intakeAnother").hidden,false);get("intakeHome").click();assert.equal(screens.at(-1),"home");
   mode=false;assert.equal(window.BillyRampIntake.capture(file),false);assert.equal(requests.length,2);

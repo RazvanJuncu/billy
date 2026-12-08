@@ -4,6 +4,8 @@
   "use strict";
   let generation=0,timer=null,opening=false,jobsSnapshot=[],snapshotScope=null;
   const root=()=>document.getElementById("simpleHQPending");
+  const reviewCopy=value=>String(value||"").replace(/\bHQ must inspect the original\b/g,"The original needs review").replace(/\bHQ must inspect boundaries\b/g,"Document boundaries need review").replace(/\bHQ must inspect\b/g,"Manual review required").replace(/\bHQ (?:layout )?inspection\b/g,"manual inspection").replace(/\bHQ reviewer\b/g,"Reviewer").replace(/\bHQ intake\b/g,"Document upload").replace(/\bHQ\s+/g,"");
+
   const currentScope=()=>[window.BillyAccounts?.organizationId?.(),window.BillyAccounts?.userId?.()].join(":");
   const visible=()=>document.body.dataset.billyScreen==="uploaded"&&!document.hidden&&window.BillyApp?.supportsHQReview?.()===true&&window.BillyAccounts?.active?.();
   const bubbleJobs=()=>visible()&&snapshotScope===currentScope()?jobsSnapshot:[];
@@ -15,7 +17,7 @@
     const headers=await window.BillyAccounts.sessionHeaders();
     const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/intake"+query,{headers:body?{...headers,"Content-Type":"application/json"}:headers,cache:"no-store",...(body?{method:"POST",body:JSON.stringify(body)}:{})});
     const result=await res.json();
-    if(!res.ok)throw Error(result.detail||"HQ queue unavailable.");
+    if(!res.ok)throw Error(reviewCopy(result.detail)||"Pending documents unavailable.");
     return result;
   }
   async function open(job,control,message){
@@ -55,7 +57,7 @@
       const heading=el("h2",data.filename);overlay.append(heading);
       const preview=el(data.source_mime==="application/pdf"?"iframe":"img");
       preview.src=url;preview.setAttribute("title","Original document");preview.style.cssText="display:block;width:min(78vw,680px);height:auto;max-height:58vh;object-fit:contain;";if(data.source_mime==="application/pdf")preview.style.height="55vh";
-      overlay.append(preview,el("p",data.attention_reason||"Inspect the original before retrying."));
+      overlay.append(preview,el("p",reviewCopy(data.attention_reason)||"Inspect the original before retrying."));
       const status=el("p");status.setAttribute("role","status");
       const close=button("Close",()=>overlay.close());overlay.append(status,close);
       const submit=async body=>{
@@ -92,7 +94,7 @@
   function render(jobs,more){
     // The existing header processing strip is the single source of queue UI.
     const panel=root();panel.replaceChildren();panel.hidden=true;
-    publish(queueSummary(jobs).active);
+    publish(queueSummary(jobs).active.map(job=>({...job,attention_reason:reviewCopy(job.attention_reason)})));
   }
   function openBubble(job,control,message){
     if(!bubbleJobs().some(j=>j.id===job.id&&j.status===job.status))return;

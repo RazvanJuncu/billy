@@ -23,3 +23,10 @@ test("Task bubbles have distinct visible status dots and retain accessible state
   for(const state of ["ready","needs_type","failed"])assert.ok(css.includes('data-status="'+state+'"]{--task-status:'));
   assert.match(css,/\.billy-processing-popover\{border:0!important/);
 });
+
+test("Only active extraction shows the prominent spinning loading donut",()=>{
+  const css=read("site/simple.css");
+  assert.match(css,/data-status="running"\] \.billy-processing-ring\{\s*inset:-3px;border:2.5px solid/);
+  assert.match(css,/animation:billy-processing-orbit \.95s linear infinite/);
+  assert.match(css,/data-status="queued"\] \.billy-processing-ring\{\s*animation:none/);
+});

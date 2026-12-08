@@ -1588,3 +1588,15 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 #simpleIntake[data-intake-state="accepted"] .simple-action-row{margin-top:0;gap:9px}
 #simpleIntake #intakeFilename[hidden]{display:none!important}
 @media(max-width:750px){.billy-processing-status-dot{width:10px;height:10px}.billy-processing-popover{right:0;left:auto;width:min(320px,calc(100vw - 24px));padding:11px}.billy-processing-preview{gap:8px;padding:10px 7px}.billy-processing-preview-icon{width:31px;height:31px}.billy-processing-intake .billy-processing-action{padding:6px 8px!important}}
+
+/* Active extraction has a prominent rotating donut, not just a blue dot. */
+.billy-processing-bubble[data-status="running"] .billy-processing-ring{
+  inset:-3px;border:2.5px solid #6daeff29;border-top-color:#6daeff;
+  border-right-color:#6daeff;animation:billy-processing-orbit .95s linear infinite;
+}
+.billy-processing-bubble[data-status="queued"] .billy-processing-ring{
+  animation:none;border-color:#6daeff48;
+}
+@media(prefers-reduced-motion:reduce){
+  .billy-processing-bubble[data-status="running"] .billy-processing-ring{animation:none!important}
+}

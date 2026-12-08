@@ -16,7 +16,7 @@
     $("intakeFilename").textContent=file?.name||current.filename||"";
     $("intakeFilename").hidden=confirmed;
     $("simpleIntake").dataset.intakeState=state;
-    $("intakeMessage").textContent=confirmed?"HQ will review it.":failed?message:"Keep Billy open until upload is confirmed.";
+    $("intakeMessage").textContent=confirmed?"Ready for background processing.":failed?message:"Keep Billy open until upload is confirmed.";
     $("intakeSuccessIcon").hidden=!confirmed;
     $("intakeRetry").hidden=!failed;$("intakeDiscard").hidden=!failed;
     $("intakeAnother").hidden=!confirmed;$("intakeHome").hidden=!confirmed;
@@ -48,7 +48,7 @@
     if(value===false){
       // A server explicitly reporting the feature disabled is the only
       // permitted transition back to the legacy workflow, before any POST.
-      if(item.attempted){item.state="failed";item.message="HQ intake is currently unavailable. Retry when restored.";paint();return;}
+      if(item.attempted){item.state="failed";item.message="Document uploads are temporarily unavailable. Please retry.";paint();return;}
       current=null;item.legacy?.();return;
     }
     if(value!==true){
