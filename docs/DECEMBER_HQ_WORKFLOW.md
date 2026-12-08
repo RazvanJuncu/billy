@@ -52,3 +52,9 @@ No production data, role assignments, deployment settings or existing extraction
 - Confident overlay geometry on normalized JPEG or bounded PNG is cropped in the worker, with the full source retained. The plan and child files are staged transactionally before primary extraction; no child can run before its parent is approved and archived.
 - Child extraction uses the existing parent_document_id relationship, and HQ reviews both parent and attachment. The submitting account remains the creator.
 - EXIF-bearing JPEG, WebP, PDF overlay and ambiguous layout cases remain in HQ attention. Actual decoder compatibility, database RPCs and the full two-device workflow require live verification before activation.
+
+## Increment 7: reversible rollout
+- Service-only `billy_intake_rollout` row, mode off / owners / all. Default off. Owner-only mode is for the initial two-device test; other users keep the existing workflow.
+- Disable with `update public.billy_intake_rollout set mode='off' where id=1;`. This stops new intake and the root worker, but does not delete staged uploads. Re-enable to resume.
+- Pending intake records are restricted to HQ via the Data API; the legacy direct extraction and approval routes reject operators when intake is enabled for everyone.
+- The all-account rollout must wait for actual separate-account permission verification, including financial allocations and vendor-organization RPCs. Existing owner-only financial actions are intentionally not widened without checking those database rules.

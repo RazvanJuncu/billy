@@ -216,3 +216,16 @@ test("confident nested photos stage exact derived children before parent extract
   assert.equal(await stage(A,job,bytes,{...classification,status:"uncertain"}),null);
   assert.equal(calls.length,1);
 });
+
+test("rollout is fail-closed and owner-only testing does not change crew accounts",async()=>{
+  const {createIntakeRollout,intakeAllowed}=vm.runInNewContext(block+"\n;({createIntakeRollout,intakeAllowed})",{});
+  const owner={role:"owner"},reviewer={role:"reviewer"},operator={role:"operator"};
+  const mode=createIntakeRollout({database:async()=>[{mode:"owners"}]});
+  assert.equal(await mode(owner),"owners");
+  assert.equal(intakeAllowed("owners",owner),true);
+  assert.equal(intakeAllowed("owners",reviewer),false);
+  assert.equal(intakeAllowed("owners",operator),false);
+  assert.equal(intakeAllowed("off",owner),false);
+  assert.equal(intakeAllowed("all",operator),true);
+  assert.equal(await createIntakeRollout({database:async()=>{throw Error("missing");}})(owner),"off");
+});

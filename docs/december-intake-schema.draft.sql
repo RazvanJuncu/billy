@@ -145,3 +145,22 @@ end;
 $$;
 revoke all on function public.billy_stage_intake_nested(uuid,uuid,text,text,jsonb,jsonb) from public,anon,authenticated;
 grant execute on function public.billy_stage_intake_nested(uuid,uuid,text,text,jsonb,jsonb) to service_role;
+
+-- Owner-only verification stage, fail closed. No client role can alter rollout.
+create table public.billy_intake_rollout (
+  id integer primary key check(id=1),
+  mode text not null default 'off' check(mode in ('off','owners','all'))
+);
+alter table public.billy_intake_rollout enable row level security;
+revoke all on public.billy_intake_rollout from public,anon,authenticated;
+grant select,update on public.billy_intake_rollout to service_role;
+insert into public.billy_intake_rollout(id,mode) values(1,'off');
+-- The existing member policy continues to scope rows to their organization.
+-- Restrict pending intake extraction data, even through the direct Data API.
+create policy intake_pending_hq_only on public.document_records as restrictive
+for select to authenticated using (
+  state='approved' or not coalesce(review_metadata ? 'intake_submission_id',false)
+  or exists(select 1 from public.organization_memberships m
+    where m.organization_id=document_records.organization_id
+      and m.user_id=(select auth.uid()) and m.role in ('owner','reviewer'))
+);

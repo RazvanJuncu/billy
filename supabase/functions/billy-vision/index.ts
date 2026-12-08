@@ -2409,7 +2409,7 @@ async function backgroundWorker(req,rootIntake=false){
   const hash=await sha256(new TextEncoder().encode(token));
   const keys=await database(principal,"GET","billy_background_worker_auth",{select:"token_hash",token_hash:"eq."+hash,limit:"1"});
   if(keys.length!==1)return error("Worker authorization required.",401);
-  if(rootIntake&&Deno.env.get("BILLY_HQ_INTAKE_ENABLED")!=="true")return json({processed:false});
+  if(rootIntake&&await intakeRollout(principal)==="off")return json({processed:false});
   const rows=await database(principal,"POST",rootIntake?"rpc/billy_claim_intake":"rpc/billy_claim_attachment",{},{}),job=rows[0];
   if(!job)return json({processed:false});
   const owner={...principal,organization_id:job.organization_id,user_id:job.created_by};
@@ -3197,8 +3197,9 @@ async function approve(req,principal){
     "created_by":"eq."+principal.user_id,"limit":"1"
   });
   let source=owned[0],intakeAccess=null;
+  if(principal.role==="operator"&&await intakeEnabled(principal))return error("HQ reviewer approval required.",403);
   if(!source||source.review_metadata?.intake_submission_id){
-    if(Deno.env.get("BILLY_HQ_INTAKE_ENABLED")==="true"&&canReviewIntake(principal))
+    if(canReviewIntake(principal)&&await intakeEnabled(principal))
       intakeAccess=await intakeReviewAccess(principal,data.extraction_id);
     if(intakeAccess)source=intakeAccess.record;
     else if(source?.review_metadata?.intake_submission_id)
@@ -4890,7 +4891,7 @@ async function listRecords(principal,req) {
   const offset=Number(raw);
   const rows=await database(principal,"GET","document_records",{
     select:"id,created_by,document_type,state,created_at,approved_at,model_name,source_sha256,extracted_data,reviewed_data,review_metadata,regions_data,validation_warnings,translation_metadata,original_storage_key,original_mime,original_bytes,original_saved_at,parent_document_id,relationship_type",
-    organization_id:"eq."+principal.organization_id,order:"created_at.desc",offset:String(offset),limit:"51"
+    organization_id:"eq."+principal.organization_id,...(principal.role==="operator"?{or:"(state.eq.approved,review_metadata->>intake_submission_id.is.null)"}:{}),order:"created_at.desc",offset:String(offset),limit:"51"
   });
   const page=rows.slice(0,50);
   const hasMore=rows.length>50;
@@ -4957,7 +4958,7 @@ async function removeOriginalObject(principal,key){
 async function uploadOriginal(req,principal){
   const id=archiveId(req);
   let record=await archiveRecord(principal,id,true),intakeAccess=null;
-  if(["owner","reviewer"].includes(principal.role)&&Deno.env.get("BILLY_HQ_INTAKE_ENABLED")==="true"){
+  if(["owner","reviewer"].includes(principal.role)&&await intakeEnabled(principal)){
     intakeAccess=await intakeReviewAccess(principal,id);
     if(intakeAccess)record=intakeAccess.record;
   }
@@ -5829,6 +5830,20 @@ async function assistantSource(req,principal){
 }
 
 // BEGIN DECEMBER INTAKE
+// Rollout state is server-only and defaults to legacy. The owner-only stage
+// permits the two-device test without changing other crew accounts.
+function createIntakeRollout({database}){
+  return async function mode(principal){
+    try{
+      const rows=await database(principal,"GET","billy_intake_rollout",{select:"mode",id:"eq.1",limit:"1"});
+      return ["owners","all"].includes(rows?.[0]?.mode)?rows[0].mode:"off";
+    }catch{return "off";}
+  };
+}
+async function intakeRollout(principal){return await createIntakeRollout({database})(principal);}
+function intakeAllowed(mode,principal){return mode==="all"||mode==="owners"&&principal?.role==="owner";}
+async function intakeEnabled(principal){return intakeAllowed(await intakeRollout(principal),principal);}
+
 /* Durable root intake. This endpoint acknowledges a document only after its
    exact bytes are persisted. It does not run extraction or approve a record. */
 const INTAKE_TABLE="billy_intake_jobs";
@@ -6189,7 +6204,7 @@ Deno.serve(async req=>{
     const authenticationMs=(typeof performance==="undefined"?Date.now():performance.now())-authStarted;
     if(!principal)return error("Sign in to an approved Billy team first.",401);
     if(suffix==="/api/vision/intake"){
-      if(Deno.env.get("BILLY_HQ_INTAKE_ENABLED")!=="true")return error("HQ intake is not enabled.",503);
+      if(!await intakeEnabled(principal))return error("HQ intake is not enabled for this account.",503);
       const jobId=new URL(req.url).searchParams.get("job_id");
       if(jobId!==null&&new URL(req.url).searchParams.get("attention")==="1")return await intakeAttention(principal,jobId,req);
       if(jobId!==null&&req.method==="GET")return await intakeReviewDetail(principal,jobId);
@@ -6209,7 +6224,7 @@ Deno.serve(async req=>{
       deployment_version:visionDeploymentVersion(),
       requires_review:true,excel_write_enabled:false,
       document_types:["auto","invoice","fuel_release"],profiles:PROFILE_NAMES.filter(p=>p!=="unknown"),categories:CATEGORIES,organization_id:principal.organization_id,
-      hq_intake:Deno.env.get("BILLY_HQ_INTAKE_ENABLED")==="true",hq_reviewer:canReviewIntake(principal),
+      hq_intake:await intakeEnabled(principal),hq_reviewer:canReviewIntake(principal),
       nested_review_prefetch:true,background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
     });
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
@@ -6218,6 +6233,7 @@ Deno.serve(async req=>{
     if(suffix==="/api/vision/assistant-source")return await assistantSource(req,principal);
     if(suffix==="/api/vision/document-map")return await mapPdfDocuments(req);
     if(suffix==="/api/vision/extract"){
+      if(principal.role==="operator"&&await intakeEnabled(principal))return error("Submit documents through HQ intake instead of direct extraction.",403);
       if((req.headers.get("Accept")||"").split(",").some(value=>value.trim()==="text/event-stream"))
         return await streamExtraction(req,principal,authenticationMs);
       return await extract(req,principal,authenticationMs);
