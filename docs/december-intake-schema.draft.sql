@@ -29,7 +29,7 @@ create index billy_intake_jobs_due_idx on public.billy_intake_jobs(run_after,lea
   where status in ('queued','running');
 -- Root worker claims one job at a time; existing attachment scheduler is independent.
 create function public.billy_claim_intake() returns setof public.billy_intake_jobs
-language plpgsql security invoker set search_path='' as $
+language plpgsql security invoker set search_path='' as $$
 begin
   if not pg_catalog.pg_try_advisory_xact_lock(684221,1) then return; end if;
   update public.billy_intake_jobs j set status='failed',lease_token=null,lease_until=null,
@@ -44,7 +44,7 @@ begin
     lease_until=now()+interval '10 minutes',lease_token=gen_random_uuid(),updated_at=now()
     from picked where j.id=picked.id returning j.*;
 end;
-$;
+$$;
 revoke all on function public.billy_claim_intake() from public,anon,authenticated;
 grant execute on function public.billy_claim_intake() to service_role;
 -- Do not clear staged source until the original has been linked to the approved record.
