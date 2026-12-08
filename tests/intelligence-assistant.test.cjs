@@ -10,7 +10,7 @@ const html=read("site/index.html");
 const css=read("site/intelligence-assistant.css");
 function engine(){
   const start=edge.indexOf("// Billy Intelligence Assistant v0.1.");
-  const end=edge.indexOf("Deno.serve(async req=>",start);
+  const end=edge.indexOf("async function handleVisionRequest(req)",start);
   assert.ok(start>0&&end>start,"assistant backend exists");
   const scope={ORGANIZATION_SERVICES:["fuel","handling","taxi","hotel","other"],
     ISO_CURRENCIES:new Set(["EUR","RON","USD"])};
