@@ -1,4 +1,5 @@
 import "./airport-intelligence.js";
+import {createIntakeHandler} from "./intake.js";
 /* Billy Vision: Gemini-only authenticated HTTPS backend.
    The hosted app uses Gemini extraction with operator review, no local OCR model.
    All document data is untrusted; every org/user authorization is server-side.
@@ -5803,25 +5804,30 @@ async function assistantSource(req,principal){
   return json({record:{...safe,has_original:Boolean(original_storage_key)}});
 }
 
+const intake=createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes:MAX_BYTES,json,error});
 Deno.serve(async req=>{
   if(req.headers.get("Origin") && req.headers.get("Origin")!==ORIGIN)return error("Origin not allowed.",403);
   if(req.method==="OPTIONS")return cors(req);
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
   // Match only known routes regardless of which valid prefix the edge runtime preserves.
-  const routes=["/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
+  const routes=["/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
   const suffix=routes.find(route=>path===route||path.endsWith("/billy-vision"+route));
   if(!suffix)return error("Not found.",404);
   if(suffix==="/api/vision/background-run"){
     if(req.method!=="POST")return error("Method not allowed.",405);
     try{return await backgroundWorker(req);}catch{return error("Background worker unavailable.",503);}
   }
-  if(req.method!==(suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
+  if(req.method!==(suffix==="/api/vision/intake"&&req.method==="POST"||suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
   try{
     const authStarted=(typeof performance==="undefined"?Date.now():performance.now());
     const principal=await trusted(req);
     const authenticationMs=(typeof performance==="undefined"?Date.now():performance.now())-authStarted;
     if(!principal)return error("Sign in to an approved Billy team first.",401);
+    if(suffix==="/api/vision/intake"){
+      if(Deno.env.get("BILLY_HQ_INTAKE_ENABLED")!=="true")return error("HQ intake is not enabled.",503);
+      return await intake(req,principal);
+    }
     if(suffix==="/api/vision/background")return await backgroundJobs(req,principal);
     if(suffix==="/api/vision/cards")
       return req.method==="POST"?await paymentCardsPost(req,principal):await paymentCardsGet(principal);

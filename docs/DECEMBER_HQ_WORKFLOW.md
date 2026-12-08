@@ -1,0 +1,21 @@
+# December pilot: Ramp / HQ workflow
+
+Decision (8 Dec 2026): Ramp captures and uploads; HQ reviews and approves. Pilot mirrors only December documents from JetRead. No operational records are deleted before a backup and explicit reset.
+
+## Increment 1: root intake contract
+- POST /api/vision/intake accepts one multipart file and a client-generated UUID submission_id. Retry the same ID with the same bytes. Only HTTP 202 with accepted:true means the original is durably staged.
+- GET /api/vision/intake returns bounded metadata, not original bytes. Operators see their own submissions; owner/reviewer sees the organization's queue.
+- Source is validated by existing MIME and SHA-256 helpers. Staging is service-role-only. No AI or approval is invoked by submission.
+- Draft schema: docs/december-intake-schema.draft.sql. Not a migration and not deployed.
+- Route is disabled unless BILLY_HQ_INTAKE_ENABLED=true. Keep it disabled until migration, worker, HQ review, archival and tests are complete. Existing scan workflow is unchanged.
+
+## Next implementation gates
+1. Generate and validate migration in a development database. Add a leased claim function and extend the existing authenticated scheduled worker; avoid starvation of attachment jobs. Preserve Hydrogen/adaptive defaults for roots and existing attachment behavior.
+2. Persist results with stable submission ID and original hash. Keep classification ambiguity, multi-page PDF and nested-document cases in HQ, never silently merge or drop pages. Recover after interrupted extraction without duplicating document records. Retain the source until securely archived.
+3. HQ review details: reconstruct the existing extraction result for the Field Jar, including cross-checks, confidence arbitration and exact source. Add queue count, manual classification, review, retry and error surfaces. Preserve original extraction for audit.
+4. Enforce owner/reviewer authorization server-side for review, recheck, approve and original archival; preserve uploader identity and distinct approved_by. Check tenant scope, concurrent approval CAS, attachment/parent ownership, organization fixes and financial reconciliation. Do not grant blanket write access.
+5. Route Ramp upload to intake with acknowledgement only after persistence. Add same-ID retry, visible upload failure, no approval or waiting for AI. Keep legacy capture flow until new route is ready.
+6. Test with separate accounts and closed PWA, network interruption, failed classification, duplicate retry, concurrent approval, cross-tenant access, original hash, multi-page and attached documents. Verify actual live worker and UI before pilot.
+7. Back up test records and statistics; clean reset only immediately before December import. Email ingestion and Skylegs verification follow separately.
+
+No production data, role assignments, deployment settings or existing extraction logic changed in increment 1.
