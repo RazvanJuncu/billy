@@ -5,8 +5,8 @@
   "use strict";
   const $ = id => document.getElementById(id);
   const body = document.body;
-  const screens = ["home", "financial", "new", "uploaded", "edit", "type", "process", "review", "upload"];
-  const names = {financial:"Financial",new:"New Document",uploaded:"Uploaded Documents",edit:"Edit Document",type:"Document Type",process:"Process Document",review:"Review Document",upload:"Upload Document"};
+  const screens = ["home", "financial", "new", "uploaded", "edit", "type", "process", "review", "upload", "intake"];
+  const names = {financial:"Financial",new:"New Document",uploaded:"Uploaded Documents",edit:"Edit Document",type:"Document Type",process:"Process Document",review:"Review Document",upload:"Upload Document",intake:"Upload Document"};
   const sessionFiles = [];
   let uploadedRenderVersion = 0;
   let activeFile = null;
@@ -182,6 +182,7 @@
 
   function showScreen(name) {
     const previous=body.dataset.billyScreen;
+    if(previous==="intake"&&name!=="intake"&&window.BillyRampIntake?.blocksNavigation?.())return;
     let next = screens.includes(name) ? name : "home";
     if (next === "process" && !selectedDocumentType()) next = activeFile ? "type" : "new";
     if (next === "type" && !activeFile) next = "new";
@@ -200,7 +201,7 @@
     if (next === "edit") window.BillyWorkspace?.showView("capture");
     if (next === "type") window.BillyWorkspace?.showView("capture");
     if (next === "review") window.BillyWorkspace?.showView("review");
-    if (next === "process" || next === "upload" || next === "new" || next === "uploaded" || next === "home") {
+    if (next === "intake" || next === "process" || next === "upload" || next === "new" || next === "uploaded" || next === "home") {
       window.BillyWorkspace?.showView("capture");
     }
     announce("");
@@ -280,6 +281,13 @@
     $("simpleRunProcess").disabled=false;
     // A durably extracted child is reviewed directly, never rescanned as a root.
     if(resumedBackground){pendingAutoProcess=false;return;}
+    // The intake workflow replaces extraction at the capture boundary. Resume
+    // of an already extracted HQ/attachment document never enters this path.
+    if(window.BillyRampIntake?.capture?.(file,{
+      legacy:()=>{if(activeFile===file)startAutomaticProcessing();},
+      accepted:()=>{const index=sessionFiles.findIndex(item=>item.file===file);
+        if(index>=0)sessionFiles.splice(index,1);}
+    }))return;
     // No mandatory classification screen: process after scan/crop confirmation.
     startAutomaticProcessing();
   }
@@ -468,6 +476,7 @@
 
   function goBack() {
     const now = body.dataset.billyScreen;
+    if(now==="intake"){if(!window.BillyRampIntake?.blocksNavigation?.())showScreen("home");return;}
     if(resumedHQ&&(now==="review"||now==="upload")){resumedHQ=false;showScreen("uploaded");return;}
     if(now==="uploaded"&&window.BillyDocumentsIndex?.back?.())return;
     if(now==="financial"&&window.BillyFinancial?.back?.())return;

@@ -8,6 +8,8 @@ const state = {
   online: false,
   connecting: false,
   connectionError: "",
+  hqIntake:null,
+  hqReviewer:false,
   busy: false,
   file: null,
   previewUrl: null,
@@ -669,6 +671,7 @@ $("statusText").textContent = "Sign in to connect Vision AI";
 updateScanButton();
 setStage(0);
 window.addEventListener("billy:account-ready", () => {
+  state.hqIntake=null;state.hqReviewer=false;
   const endpoint = window.BILLY_AUTH_CONFIG?.apiUrl ||
     (["localhost","127.0.0.1"].includes(location.hostname) ? "http://127.0.0.1:8000" : "");
   if(endpoint) {
@@ -721,6 +724,7 @@ window.BillyApp = {
   hasDocument: () => Boolean(state.file),
   supportsBackgroundAttachments:()=>state.online&&state.backgroundAttachments===true,
   supportsNestedPrefetch:()=>state.online&&state.backgroundAttachments===true&&state.nestedPrefetch===true,
+  intakeMode:()=>state.hqIntake,
   supportsHQReview:()=>state.online&&state.hqIntake===true&&state.hqReviewer===true,
   resumeExtraction,
   openFile: selectFile,

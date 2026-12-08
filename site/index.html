@@ -66,7 +66,8 @@
   <script src="./financial-reports.js?v=1.1.0" defer></script>
   <script src="./financial-reconciliation.js?v=2.1.0" defer></script>
   <script src="./financial-cards.js?v=1.1.0" defer></script>
-  <script src="./simple.js?v=2.5.7" defer></script>
+  <script src="./ramp-intake.js?v=1" defer></script>
+  <script src="./simple.js?v=2.5.8" defer></script>
   <script src="./piggy-analytics-hud.js?v=2.0.0" defer></script>
   <script src="./piggy-pdf-export.js?v=1.1.0" defer></script>
   <script src="./piggybank-hud.js?v=1.2.0" defer></script>
@@ -574,6 +575,21 @@
             <button id="simpleRunProcess" type="button" class="simple-main-action"><svg viewBox="0 0 24 24" aria-hidden="true" class="ui-icon"><path d="M7 3H4v4m13-4h3v4M4 17v4h3m13-4v4h-3"/><path d="M6 12h12"/></svg><span>Process document</span></button>
             <p id="simpleProcessStatus" class="simple-process-status" role="status" aria-live="polite"></p>
             <button id="simpleRetryVision" type="button" class="simple-secondary-action" hidden>Retry AI engine connection</button>
+          </div>
+        </section>
+
+        <section class="simple-upload simple-screen" id="simpleIntake" aria-label="Upload document for HQ review" hidden>
+          <div class="simple-flow-card">
+            <div class="simple-upload-icon" id="intakeSuccessIcon" aria-hidden="true" hidden><svg viewBox="0 0 24 24" class="ui-icon"><path d="m4 12 5 5L20 6"/></svg></div>
+            <h2 class="simple-heading" id="intakeTitle">Uploading document.</h2>
+            <p id="intakeFilename" class="simple-subline"></p>
+            <p id="intakeMessage" class="simple-upload-note" role="status" aria-live="polite">Keep Billy open until upload is confirmed.</p>
+            <div class="simple-action-row">
+              <button id="intakeRetry" class="simple-main-action" type="button" hidden>Retry upload</button>
+              <button id="intakeDiscard" class="simple-secondary-action" type="button" hidden>Leave without confirmation</button>
+              <button id="intakeAnother" class="simple-main-action" type="button" hidden>Scan another document</button>
+              <button id="intakeHome" class="simple-secondary-action" type="button" hidden>Done</button>
+            </div>
           </div>
         </section>
 

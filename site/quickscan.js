@@ -327,7 +327,8 @@
       window.BillyApp?.openFile?.(result);
       // Require an explicit document type; choosing it starts processing
       // when the authenticated AI engine is ready.
-      window.BillySimple?.showScreen?.("type");
+      if(typeof window.BillyApp?.intakeMode!=="function"||window.BillyApp.intakeMode()===false)
+        window.BillySimple?.showScreen?.("type");
     } catch (error) {
       message(error.message || "Could not create the document.",true);
     } finally {
@@ -336,6 +337,10 @@
     }
   }
 
+  window.addEventListener("billy:engine-updated",()=>{
+    const mode=window.BillyApp?.intakeMode?.();
+    if(typeof mode==="boolean")$("quickscanFinish").textContent=mode?"Finish & upload":"Finish & Process";
+  });
   $("quickscanCancel").addEventListener("click",cancel);
   $("quickscanAddCamera").addEventListener("click",addCamera);
   $("quickscanImportButton").addEventListener("click",importFile);

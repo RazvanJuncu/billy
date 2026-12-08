@@ -45,7 +45,7 @@ test("Pages build stamps matching HTML, release manifest and cache revision",()=
     fs.writeFileSync(path.join(dir,"sw.js"),get("site/sw.js"));
     const sha="a".repeat(40);
     const build=stampRelease(dir,sha);
-    assert.equal(build,"160:"+sha);
+    assert.equal(build,"162:"+sha);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"release.json"))).build,build);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir,"release.json"))).minimum_vision,67);
     assert.ok(fs.readFileSync(path.join(dir,"index.html"),"utf8").includes('content="'+build+'"'));

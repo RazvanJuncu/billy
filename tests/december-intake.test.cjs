@@ -144,3 +144,14 @@ test("HQ UI resumes saved extraction, never triggers scanning; root approvals pr
   assert.match(backend,/intakeAccess\?intakeAccess.job.created_by:principal.user_id/);
   assert.match(backend,/if\(intakeAccess\)await finishIntakeArchive/);
 });
+
+test("Ramp intake uses a confirmed upload response, not an AI call or classification screen",()=>{
+  const read=p=>fs.readFileSync(path.join(__dirname,"../site",p),"utf8");
+  const ramp=read("ramp-intake.js"),flow=read("simple.js"),quick=read("quickscan.js");
+  assert.match(ramp,/\/api\/vision\/intake/);
+  assert.doesNotMatch(ramp,/\/api\/vision\/extract|scanButton|resumeExtraction/);
+  assert.match(ramp,/response.status!==202\|\|result.accepted!==true\|\|result.submission_id!==item.id/);
+  assert.match(ramp,/body.set\("submission_id",item.id\)/);
+  assert.match(flow,/BillyRampIntake\?\.capture/);
+  assert.match(quick,/intakeMode\(\)===false/);
+});

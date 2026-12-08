@@ -24,6 +24,13 @@ Decision (8 Dec 2026): Ramp captures and uploads; HQ reviews and approves. Pilot
 - The HQ Pending Documents panel is enabled only with the feature flag and an authorized role. Failed/classification/PDF entries are displayed but cannot yet be corrected from this panel. Root upload UI and PDF/nested handling remain outstanding.
 - Other existing operational permissions (organization fixes, financial reconciliation, child documents and deletion) still need review before release.
 
+## Increment 4: Ramp capture and upload
+- Existing crop/QuickScan confirmation hands the final file to the intake route instead of starting extraction. QuickScan no longer forces the type screen when intake is enabled.
+- Success only after HTTP 202, accepted:true, and matching UUID. The user can close Billy or scan another immediately after receipt. Failed/unknown responses retain the same file and submission UUID in memory for retry; no automatic legacy fallback after any upload attempt.
+- Feature state is explicit: wait for server capability if unknown; retain legacy flow if explicitly disabled before submission. No new extraction call on Ramp intake.
+- This increment does not persist unconfirmed files across a browser restart. The UI warns before leaving, and requires explicit confirmation to discard a failed upload.
+- PDFs and nested handling, database migration, live verification and reset remain outstanding.
+
 ## Next implementation gates
 1. Generate and validate migration in a development database. Add a leased claim function and extend the existing authenticated scheduled worker; avoid starvation of attachment jobs. Preserve Hydrogen/adaptive defaults for roots and existing attachment behavior.
 2. Persist results with stable submission ID and original hash. Keep classification ambiguity, multi-page PDF and nested-document cases in HQ, never silently merge or drop pages. Recover after interrupted extraction without duplicating document records. Retain the source until securely archived.

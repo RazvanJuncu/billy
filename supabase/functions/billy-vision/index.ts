@@ -4957,7 +4957,7 @@ async function removeOriginalObject(principal,key){
 async function uploadOriginal(req,principal){
   const id=archiveId(req);
   let record=await archiveRecord(principal,id,true),intakeAccess=null;
-  if(Deno.env.get("BILLY_HQ_INTAKE_ENABLED")==="true"&&canReviewIntake(principal)){
+  if(["owner","reviewer"].includes(principal.role)&&Deno.env.get("BILLY_HQ_INTAKE_ENABLED")==="true"){
     intakeAccess=await intakeReviewAccess(principal,id);
     if(intakeAccess)record=intakeAccess.record;
   }
