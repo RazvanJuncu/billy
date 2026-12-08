@@ -182,3 +182,20 @@ test("Ramp upload retries the exact same UUID and only unlocks navigation after 
   assert.equal(get("intakeAnother").hidden,false);get("intakeHome").click();assert.equal(screens.at(-1),"home");
   mode=false;assert.equal(window.BillyRampIntake.capture(file),false);assert.equal(requests.length,2);
 });
+
+test("PDF preflight keeps single documents intact and atomically stages complete groups",async()=>{
+  const create=vm.runInNewContext(block+"\n;createIntakePdfPreflight",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const bytes=Uint8Array.from([37,80,68,70,45]),job={id:ID,filename:"batch.pdf",lease_token:"lease"};
+  let count=1,map={automatic:true,groups:[{first_page:1,last_page:2},{first_page:3,last_page:4}],overlay_pages:[]},calls=[];
+  const preflight=create({loadPdf:async()=>({getPageCount:()=>count,slice:async()=>bytes}),
+    mapPdf:async()=>Response.json(map),sha256:async()=>"a".repeat(64),b64:()=>"pdf",maxBytes:100,
+    database:async(...args)=>{calls.push(args);return true;}});
+  assert.equal((await preflight(A,job,bytes)).kind,"single");
+  count=4;assert.equal((await preflight(A,job,bytes)).kind,"split");assert.equal(calls.length,1);
+  assert.equal(calls[0][2],"rpc/billy_split_intake_pdf");assert.equal(calls[0][4].p_children.length,2);
+  assert.equal(calls[0][4].p_lease,"lease");
+  map.overlay_pages=[2];assert.equal((await preflight(A,job,bytes)).kind,"attention");assert.equal(calls.length,1);
+  map={automatic:true,groups:[{first_page:1,last_page:2}],overlay_pages:[]};
+  assert.equal((await preflight(A,job,bytes)).kind,"attention");
+  map.groups=[{first_page:1,last_page:4}];assert.equal((await preflight(A,job,bytes)).kind,"single");
+});

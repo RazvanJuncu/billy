@@ -8,9 +8,9 @@
   const visible=()=>document.body.dataset.billyScreen==="uploaded"&&!document.hidden&&window.BillyApp?.supportsHQReview?.()===true&&window.BillyAccounts?.active?.();
   const el=(tag,label,cls)=>{const n=document.createElement(tag);if(label!=null)n.textContent=label;if(cls)n.className=cls;return n;};
   const button=(label,fn)=>{const n=el("button",label,"simple-secondary-action");n.type="button";n.addEventListener("click",fn);return n;};
-  async function get(query=""){
+  async function get(query="",body=null){
     const headers=await window.BillyAccounts.sessionHeaders();
-    const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/intake"+query,{headers,cache:"no-store"});
+    const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/intake"+query,{headers:body?{...headers,"Content-Type":"application/json"}:headers,cache:"no-store",...(body?{method:"POST",body:JSON.stringify(body)}:{})});
     const result=await res.json();
     if(!res.ok)throw Error(result.detail||"HQ queue unavailable.");
     return result;
@@ -37,6 +37,49 @@
     }catch(error){if(scope===currentScope()&&visible())message.textContent=error.message||"Unable to open review.";}
     finally{opening=false;control.disabled=false;if(visible()&&scope===currentScope())timer=setTimeout(()=>void refresh(),10000);}
   }
+  async function attention(job,control,message){
+    if(opening||!visible())return;
+    opening=true;clearTimeout(timer);control.disabled=true;
+    const scope=currentScope(),version=++generation;
+    try{
+      const data=await get("?job_id="+encodeURIComponent(job.id)+"&attention=1");
+      if(version!==generation||scope!==currentScope()||!visible())return;
+      if(data.job_id!==job.id)throw Error("Document identity mismatch.");
+      const bytes=Uint8Array.from(atob(data.source_b64||""),c=>c.charCodeAt(0));
+      if(!bytes.length)throw Error("Original unavailable.");
+      const url=URL.createObjectURL(new Blob([bytes],{type:data.source_mime}));
+      const overlay=el("dialog");overlay.setAttribute("aria-label","Inspect original document");
+      const heading=el("h2",data.filename);overlay.append(heading);
+      const preview=el(data.source_mime==="application/pdf"?"iframe":"img");
+      preview.src=url;preview.setAttribute("title","Original document");preview.style.cssText="display:block;width:min(78vw,680px);height:auto;max-height:58vh;object-fit:contain;";if(data.source_mime==="application/pdf")preview.style.height="55vh";
+      overlay.append(preview,el("p",data.attention_reason||"Inspect the original before retrying."));
+      const status=el("p");status.setAttribute("role","status");
+      const close=button("Close",()=>overlay.close());overlay.append(status,close);
+      const submit=async body=>{
+        if(scope!==currentScope())return;
+        try{await get("?job_id="+encodeURIComponent(job.id)+"&attention=1",body);overlay.close();}
+        catch(e){status.textContent=e.message;}
+      };
+      if(data.status==="failed")overlay.append(button("Retry processing",()=>void submit({action:"retry"})));
+      if(data.attention_kind==="classification"&&data.classification?.multiple_documents_visible===false){
+        const profiles=document.getElementById("simpleManualProfile").cloneNode(true);
+        profiles.removeAttribute("id");profiles.setAttribute("aria-label","Document profile");
+        const categories=document.getElementById("simpleManualCategory").cloneNode(true);
+        categories.removeAttribute("id");categories.setAttribute("aria-label","Expense category");
+        if(data.classification.profile)profiles.value=data.classification.profile;
+        if(!profiles.value)profiles.selectedIndex=0;
+        if(data.classification.expense_category)categories.value=data.classification.expense_category;
+        overlay.append(profiles,categories,button("Confirm single document and process",()=>{
+          if(window.confirm("I confirm this file contains one document only."))
+            void submit({action:"classify",profile:profiles.value,category:categories.value,confirmed:true});
+        }));
+      }
+      overlay.addEventListener("close",()=>{URL.revokeObjectURL(url);overlay.remove();opening=false;control.disabled=false;void refresh();},{once:true});
+      document.body.append(overlay);overlay.showModal();
+      return;
+    }catch(error){if(scope===currentScope()&&visible())message.textContent=error.message||"Unable to inspect original.";}
+    opening=false;control.disabled=false;if(visible())timer=setTimeout(()=>void refresh(),10000);
+  }
   function render(jobs,more){
     const panel=root();panel.replaceChildren();panel.hidden=false;
     const pending=jobs.filter(j=>["ready","needs_type","failed"].includes(j.status)).length;
@@ -53,6 +96,8 @@
       row.append(copy);
       if(job.status==="ready"){
         const control=button("Open review",()=>void open(job,control,message));row.append(control);
+      }else if(["needs_type","failed"].includes(job.status)){
+        const control=button("Inspect original",()=>void attention(job,control,message));row.append(control);
       }
       panel.append(row);
     }

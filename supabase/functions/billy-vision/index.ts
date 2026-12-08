@@ -5043,6 +5043,8 @@ async function deleteRecord(req,principal){
     return error("Invalid document ID.",400);
   const record=await archiveRecord(principal,id,true);
   if(!record)return error("Document not found or you are not its creator.",404);
+  if(record.review_metadata?.intake_submission_id)
+    return error("Intake records require controlled HQ deletion; use the pilot reset process.",403);
   const attached=await database(principal,"GET","document_records",{
     select:"id",parent_document_id:"eq."+id,
     organization_id:"eq."+principal.organization_id,limit:"1"
@@ -5831,7 +5833,7 @@ async function assistantSource(req,principal){
    exact bytes are persisted. It does not run extraction or approve a record. */
 const INTAKE_TABLE="billy_intake_jobs";
 const INTAKE_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INTAKE_PUBLIC_FIELDS="id,filename,source_mime,source_sha256,source_bytes,status,created_at,created_by,attention_reason";
+const INTAKE_PUBLIC_FIELDS="id,filename,source_mime,source_sha256,source_bytes,status,created_at,created_by,attention_reason,batch_id,page_from,page_to,attention_kind";
 function canReviewIntake(principal){
   return principal?.role==="owner"||principal?.role==="reviewer";
 }
@@ -5844,7 +5846,7 @@ function createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes,j
       // Operators can see their own submission status, not the HQ work queue.
       const listScope=canReviewIntake(principal)?{organization_id:scope.organization_id}:scope;
       const jobs=await database(principal,"GET",INTAKE_TABLE,{select:INTAKE_PUBLIC_FIELDS,...listScope,
-        status:"neq.done",order:"created_at.asc,id.asc",limit:"100"});
+        status:"not.in.(done,split)",order:"created_at.asc,id.asc",limit:"100"});
       return json({jobs,can_review:canReviewIntake(principal),has_more:jobs.length===100});
     }
     if(req.method!=="POST")return error("Method not allowed.",405);
@@ -5878,8 +5880,66 @@ function createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes,j
   };
 }
 
+// The worker can safely process native PDFs without a browser. Page grouping
+// must cover every page, and overlaid papers must not be flattened into totals.
+function createIntakePdfPreflight({loadPdf,mapPdf,sha256,b64,maxBytes,database}){
+  return async function preflight(owner,job,bytes){
+    let pdf;
+    try{pdf=await loadPdf(bytes);}catch{return {kind:"attention",reason:"PDF cannot be opened; HQ must inspect the original."};}
+    const count=pdf.getPageCount();
+    if(!Number.isInteger(count)||count<1||count>30)
+      return {kind:"attention",reason:"PDF exceeds the automatic 30-page grouping limit."};
+    // A server-generated, validated group has already been checked for overlays.
+    if(job.batch_id)return {kind:"single"};
+    if(count===1)return {kind:"single"};
+    const form=new FormData();
+    form.set("file",new File([bytes],job.filename,{type:"application/pdf"}));
+    form.set("page_count",String(count));
+    const reply=await mapPdf(new Request("https://billy.internal/document-map",{method:"POST",body:form}));
+    if(!reply.ok)throw Error("PDF grouping temporarily unavailable.");
+    const map=await reply.json();
+    if(!map.automatic||!Array.isArray(map.groups)||!Array.isArray(map.overlay_pages)||map.overlay_pages.length)
+      return {kind:"attention",reason:"PDF boundaries or overlaid documents need HQ inspection."};
+    // Recheck the partition even though the mapping endpoint validates it.
+    let next=1;
+    for(const group of map.groups){
+      if(!Number.isInteger(group.first_page)||!Number.isInteger(group.last_page)||
+         group.first_page!==next||group.last_page<next||group.last_page>count)
+        return {kind:"attention",reason:"Invalid PDF page partition."};
+      next=group.last_page+1;
+    }
+    if(next!==count+1)return {kind:"attention",reason:"Incomplete PDF page partition."};
+    if(map.groups.length===1)return {kind:"single"};
+    const children=[];let total=0;
+    for(const group of map.groups){
+      const child=await pdf.slice(group.first_page,group.last_page);
+      total+=child.byteLength;
+      if(!child.byteLength||child.byteLength>maxBytes||total>maxBytes*2)
+        return {kind:"attention",reason:"Separated PDF files exceed automatic batch limits."};
+      children.push({filename:job.filename.replace(/\.pdf$/i,"").slice(0,140)+"-pages-"+group.first_page+"-"+group.last_page+".pdf",
+        source_sha256:await sha256(child),source_bytes:child.byteLength,source_b64:b64(child),
+        page_from:group.first_page,page_to:group.last_page});
+    }
+    // This transaction inserts ALL groups or none; it also checks the worker lease.
+    // The full original is retained, independently of the extracted child records.
+    const committed=await database(owner,"POST","rpc/billy_split_intake_pdf",{},
+      {p_job:job.id,p_lease:job.lease_token,p_count:count,p_children:children});
+    return {kind:"split",updated:committed===true};
+  };
+}
+async function loadIntakePdf(bytes){
+  const {PDFDocument}=await import("npm:pdf-lib@1.17.1");
+  const source=await PDFDocument.load(bytes,{ignoreEncryption:false,updateMetadata:false});
+  return {getPageCount:()=>source.getPageCount(),slice:async(first,last)=>{
+    const target=await PDFDocument.create();
+    const pages=await target.copyPages(source,Array.from({length:last-first+1},(_,i)=>first+i-1));
+    for(const page of pages)target.addPage(page);
+    return await target.save({useObjectStreams:false});
+  }};
+}
+
 // Root intake worker: same extraction pipeline, independent of the browser.
-function createIntakeWorker({database,mimeOf,sha256,extract,json}){
+function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight}){
   return async function runIntakeJob(owner,job){
     const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
     const lease={id:"eq."+job.id,status:"eq.running",lease_token:"eq."+job.lease_token,...scope};
@@ -5907,22 +5967,24 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json}){
           return await finish({status:"failed",attention_reason:"Unexpected existing extraction. HQ must inspect."});
         return await finish({status:"ready",attention_reason:null});
       }
-      // PDF layout preflight is currently performed in the browser. Until
-      // the HQ PDF separation flow is connected, do not flatten a batch.
-      if(job.source_mime==="application/pdf")
-        return await finish({status:"needs_type",attention_reason:"PDF page grouping and attachment inspection required."});
+      if(job.source_mime==="application/pdf"){
+        const plan=pdfPreflight?await pdfPreflight(owner,job,bytes):{kind:"attention",reason:"PDF preflight unavailable."};
+        if(plan.kind==="split")return json({processed:true,updated:plan.updated});
+        if(plan.kind!=="single")return await finish({status:"needs_type",attention_kind:"layout",attention_reason:plan.reason});
+      }
       const form=new FormData();
       form.set("file",new File([bytes],job.filename,{type:job.source_mime}));
       form.set("document_type","auto");
       form.set("extraction_model","hydrogen");
       form.set("classification_mode","adaptive");
+      if(job.profile_override){form.set("profile_override",job.profile_override);form.set("category_override",job.category_override||"unknown");}
       // All verification runs server-side; no deferred interactive verifier.
       const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),
         owner,0,null,()=>{},null,job.id);
       if(!response.ok)throw Error("Intake extraction unavailable.");
       const result=await response.json();
       if(result.classification_required)
-        return await finish({status:"needs_type",classification:result.classification||null,
+        return await finish({status:"needs_type",attention_kind:result.classification?.multiple_documents_visible?"layout":"classification",classification:result.classification||null,
           attention_reason:result.classification?.multiple_documents_visible?
             "Multiple documents detected. HQ must inspect boundaries.":"Document classification needs review."});
       if(result.extraction_id!==job.id||result.source_sha256!==job.source_sha256)
@@ -5987,13 +6049,46 @@ async function intakeReviewDetail(principal,id){
     source_b64:job.source_b64,approved:record.state==="approved",result});
 }
 
+async function intakeAttention(principal,id,request){
+  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
+  if(!INTAKE_UUID.test(id||""))return error("Invalid submission ID.",400);
+  const scope={id:"eq."+id,organization_id:"eq."+principal.organization_id};
+  const job=(await database(principal,"GET",INTAKE_TABLE,{...scope,
+    select:"id,status,filename,source_mime,source_sha256,source_bytes,source_b64,attention_kind,attention_reason,classification,profile_override,category_override",limit:"1"}))[0];
+  if(!job||!["needs_type","failed"].includes(job.status))return error("Document is not awaiting attention.",409);
+  if(request.method==="GET"){
+    const bytes=Uint8Array.from(atob(job.source_b64||""),c=>c.charCodeAt(0));
+    if(bytes.length!==job.source_bytes||await sha256(bytes)!==job.source_sha256||
+       mimeOf(job.filename,bytes)!==job.source_mime)return error("Original integrity check failed.",409);
+    return json({job_id:id,status:job.status,filename:job.filename,source_mime:job.source_mime,source_b64:job.source_b64,
+      attention_kind:job.attention_kind,attention_reason:job.attention_reason,classification:job.classification});
+  }
+  let body;
+  try{body=await request.json();}catch{return error("Invalid resolution request.",400);}
+  if(body?.action!=="retry"&&body?.action!=="classify")return error("Unsupported resolution.",400);
+  const changes={status:"queued",attempts:0,run_after:new Date().toISOString(),attention_reason:null,attention_kind:null,updated_at:new Date().toISOString()};
+  if(body.action==="classify"){
+    // Never use a manual profile to bypass multiple-document detection.
+    if(job.status!=="needs_type"||job.attention_kind!=="classification"||
+       job.classification?.multiple_documents_visible!==false||body.confirmed!==true)
+      return error("Only an identified single document can be classified manually.",409);
+    let classification;
+    try{classification=manualClassification(body.profile,body.category||"unknown");}catch{return error("Invalid profile or category.",400);}
+    changes.profile_override=classification.profile;changes.category_override=classification.expense_category;
+    changes.classified_by=principal.user_id;
+  }else if(job.status!=="failed")return error("Only failed processing can be retried here.",409);
+  const result=await database(principal,"PATCH",INTAKE_TABLE,{...scope,status:"eq."+job.status,select:"id"},changes);
+  return result.length===1?json({queued:true}):error("Document changed. Refresh.",409);
+}
+
 // END DECEMBER INTAKE
 
 async function intake(req,principal){
   return await createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes:MAX_BYTES,json,error})(req,principal);
 }
 async function runIntakeJob(owner,job){
-  return await createIntakeWorker({database,mimeOf,sha256,extract,json})(owner,job);
+  const pdfPreflight=createIntakePdfPreflight({loadPdf:loadIntakePdf,mapPdf:mapPdfDocuments,sha256,b64,maxBytes:MAX_BYTES,database});
+  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight})(owner,job);
 }
 Deno.serve(async req=>{
   if(req.headers.get("Origin") && req.headers.get("Origin")!==ORIGIN)return error("Origin not allowed.",403);
@@ -6017,6 +6112,7 @@ Deno.serve(async req=>{
     if(suffix==="/api/vision/intake"){
       if(Deno.env.get("BILLY_HQ_INTAKE_ENABLED")!=="true")return error("HQ intake is not enabled.",503);
       const jobId=new URL(req.url).searchParams.get("job_id");
+      if(jobId!==null&&new URL(req.url).searchParams.get("attention")==="1")return await intakeAttention(principal,jobId,req);
       if(jobId!==null&&req.method==="GET")return await intakeReviewDetail(principal,jobId);
       return await intake(req,principal);
     }

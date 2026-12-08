@@ -2,7 +2,7 @@
 -- This file is intentionally outside supabase/migrations.
 -- Root uploads are durable independently of document_records and attachment jobs.
 create table public.billy_intake_jobs (
-  id uuid primary key,
+  id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations(id),
   created_by uuid not null references auth.users(id),
   filename text not null check(length(filename) between 1 and 180),
@@ -10,8 +10,17 @@ create table public.billy_intake_jobs (
   source_sha256 text not null check(source_sha256 ~ '^[0-9a-f]{64}$'),
   source_bytes integer not null check(source_bytes between 1 and 10485760),
   source_b64 text check(length(source_b64)<=13981016),
-  status text not null default 'queued' check(status in ('queued','running','ready','needs_type','failed','done')),
+  status text not null default 'queued' check(status in ('queued','running','ready','needs_type','failed','done','split')),
   attention_reason text,
+  attention_kind text check(attention_kind in ('layout','classification')),
+  profile_override text,
+  category_override text,
+  classified_by uuid references auth.users(id),
+  batch_id uuid references public.billy_intake_jobs(id),
+  page_from integer,
+  page_to integer,
+  unique(batch_id,page_from),
+  check((batch_id is null and page_from is null and page_to is null) or (batch_id is not null and page_from between 1 and 30 and page_to between page_from and 30)),
   classification jsonb,
   attempts integer not null default 0 check(attempts between 0 and 3),
   run_after timestamptz not null default now(),
@@ -65,3 +74,36 @@ select cron.schedule('billy-background-intake','30 seconds',$job$
    ('billy_background_project_url','billy_background_anon','billy_background_worker'))=3
  and exists(select 1 from public.billy_background_worker_auth);
 $job$);
+
+-- Only the worker can create a server-generated PDF partition. The original
+-- is retained in the split parent; all page groups are inserted atomically.
+create function public.billy_split_intake_pdf(p_job uuid,p_lease uuid,p_count integer,p_children jsonb)
+returns boolean language plpgsql security invoker set search_path='' as $$
+declare parent public.billy_intake_jobs%rowtype;
+  child jsonb; first_page integer; last_page integer; expected integer:=1; total bigint:=0;
+begin
+  select * into parent from public.billy_intake_jobs
+    where id=p_job and status='running' and lease_token=p_lease and source_mime='application/pdf' and batch_id is null
+    for update;
+  if not found then return false; end if;
+  if p_count not between 2 and 30 or jsonb_typeof(p_children)<>'array' or jsonb_array_length(p_children) not between 2 and 30
+    then raise exception 'Invalid PDF batch'; end if;
+  for child in select value from jsonb_array_elements(p_children) loop
+    first_page:=(child->>'page_from')::integer; last_page:=(child->>'page_to')::integer;
+    if first_page is null or last_page is null or first_page<>expected or last_page<first_page or last_page>p_count
+      then raise exception 'Invalid PDF partition'; end if;
+    total:=total+(child->>'source_bytes')::integer;
+    if total>20971520 then raise exception 'PDF batch too large'; end if;
+    insert into public.billy_intake_jobs(organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,batch_id,page_from,page_to)
+      values(parent.organization_id,parent.created_by,child->>'filename','application/pdf',child->>'source_sha256',
+      (child->>'source_bytes')::integer,child->>'source_b64',parent.id,first_page,last_page);
+    expected:=last_page+1;
+  end loop;
+  if expected<>p_count+1 then raise exception 'Incomplete PDF partition'; end if;
+  update public.billy_intake_jobs set status='split',lease_token=null,lease_until=null,updated_at=now()
+    where id=parent.id;
+  return true;
+end;
+$$;
+revoke all on function public.billy_split_intake_pdf(uuid,uuid,integer,jsonb) from public,anon,authenticated;
+grant execute on function public.billy_split_intake_pdf(uuid,uuid,integer,jsonb) to service_role;

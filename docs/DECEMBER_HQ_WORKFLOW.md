@@ -41,3 +41,9 @@ Decision (8 Dec 2026): Ramp captures and uploads; HQ reviews and approves. Pilot
 7. Back up test records and statistics; clean reset only immediately before December import. Email ingestion and Skylegs verification follow separately.
 
 No production data, role assignments, deployment settings or existing extraction logic changed in increment 1.
+
+## Increment 5: PDF background processing and HQ exception handling
+- Native single-page PDFs proceed through classification. Multi-page PDFs are grouped with the existing mapping endpoint and a pinned PDF parser. Confirmed single-document PDFs remain unchanged; confirmed separate groups are queued atomically. The full original remains in the split parent and must be retained for audit/reset.
+- PDFs with uncertain boundaries or overlays remain in HQ attention. HQ can view the exact original, retry failed jobs, or classify a confirmed single document; a profile override cannot bypass a multi-document warning.
+- Automatic nested overlay separation and reviewer handling of attached child records still require integration. Keep the feature disabled until that and the real database/Edge smoke tests are complete.
+- Rollback branch: rollback/pre-hq-workflow-2026-12-08 (ead10af08c4e6cac89fe667b724b811c1f0f5438). Disable BILLY_HQ_INTAKE_ENABLED to stop new intake; never delete staged uploads during rollback.
