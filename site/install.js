@@ -4,25 +4,53 @@
 (() => {
   "use strict";
   const $ = id => document.getElementById(id);
-  const PUBLIC_INSTALL_URL = "https://razvanjuncu.github.io/billy/install.html";
+  const PUBLIC_INSTALL_URL = "https://billy-dpi.pages.dev/install.html";
+  // Old installation bookmarks must guide users to the new PWA origin.
+  if(location.origin==="https://razvanjuncu.github.io"){
+    location.replace(PUBLIC_INSTALL_URL);return;
+  }
   const QR_ROWS = [
-    "1fce8f27f","1045f9841","17589f95d","17525155d","175dac65d","105df5541",
-    "1fd55557f","001260a00","17c4e877c","0a2c13a6d","05ef34d16","1f2463adc",
-    "14de0659b","1f11713cb","0576421f6","028bd78dc","18f88a6b9","1e2c1e6ed",
-    "00d269db6","0033ddf3e","15d6117b9","1b236ca41","14e875d0e","173f64c74",
-    "15e0e97f0","001d43315","1fc0e5f56","105ac2b1d","1752e49f8","175fb139b",
-    "175c82568","10459381c","1fd50a7a2"
+    "1fc7e27f",
+    "104f3141",
+    "1744295d",
+    "1745425d",
+    "1749ac5d",
+    "1059ae41",
+    "1fd5557f",
+    "00022b00",
+    "12dff0a0",
+    "19081949",
+    "0657825e",
+    "173bb336",
+    "114db94b",
+    "11b98b80",
+    "07c248bf",
+    "1e24ae1a",
+    "067eca82",
+    "028954e9",
+    "10c499f3",
+    "0699abf3",
+    "16f347f4",
+    "00149317",
+    "1fc6d952",
+    "1056871e",
+    "174749f0",
+    "1757427e",
+    "174d9d9d",
+    "10411fb2",
+    "1fd6291a"
   ];
   let deferredInstallPrompt = null;
   let currentPlatform = null;
 
   function makeQR() {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox","0 0 41 41");
+    const size=QR_ROWS.length;
+    svg.setAttribute("viewBox",`0 0 ${size+8} ${size+8}`);
     svg.setAttribute("aria-hidden","true");
     svg.setAttribute("shape-rendering","crispEdges");
     for (let y = 0; y < QR_ROWS.length; y++) {
-      const bits = BigInt("0x" + QR_ROWS[y]).toString(2).padStart(33,"0");
+      const bits = BigInt("0x" + QR_ROWS[y]).toString(2).padStart(size,"0");
       for (let x = 0; x < bits.length; x++) {
         if (bits[x] !== "1") continue;
         const rect = document.createElementNS("http://www.w3.org/2000/svg","rect");
@@ -153,6 +181,7 @@
   });
 
   $("qrTarget").href=PUBLIC_INSTALL_URL;
+  $("qrTarget").textContent=new URL(PUBLIC_INSTALL_URL).host+"/install.html";
   makeQR();
   presentPlatform(detectPlatform());
 

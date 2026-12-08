@@ -39,7 +39,11 @@ test("The installation guide walks iPhone, iPad, Android, Samsung and Huawei use
 });
 
 test("The QR code embeds only the public guide address without personal tokens",()=>{
-  assert.match(guide,/https:\/\/razvanjuncu\.github\.io\/billy\/install\.html/);
+  assert.match(guide,/https:\/\/billy-dpi\.pages\.dev\/install\.html/);
+  assert.match(installer,/href="https:\/\/billy-dpi\.pages\.dev\/install\.html"/);
+  assert.match(installer,/id="openBilly"[^>]+href="https:\/\/billy-dpi\.pages\.dev\/"/);
+  assert.equal((html.match(/href="https:\/\/billy-dpi\.pages\.dev\/install\.html"/g)||[]).length,2);
+  assert.match(guide,/location\.replace\(PUBLIC_INSTALL_URL\)/);
   assert.match(guide,/QR_ROWS/);
   assert.match(guide,/createElementNS/);
   assert.doesNotMatch(installer,/api\.qrserver|quickchart|chart\.googleapis/);
@@ -52,4 +56,12 @@ test("Installation guide remains cached separately from main app shell",()=>{
   assert.match(sw,/pathname\.endsWith\("\/install\.html"\)/);
   assert.match(sw,/cache\.put\(fallback,copy\)/);
   assert.match(guide,/display-mode: standalone/);
+});
+
+test("QR matrix uses its actual version-three dimensions and retains four-module quiet zone",()=>{
+  const rows=JSON.parse(guide.match(/const QR_ROWS = (\[[\s\S]*?\]);/)[1]);
+  assert.equal(rows.length,29);
+  for(const row of rows)assert.ok(BigInt("0x"+row)<(1n<<29n));
+  assert.match(guide,/padStart\(size,"0"\)/);
+  assert.ok(guide.includes("size+8"));
 });
