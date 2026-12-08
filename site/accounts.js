@@ -7,6 +7,25 @@
   let client = null, user = null, organization = null, memberships = [];
   let mode = "login";
   let sequence = 0;
+  // Capture the recovery intent before Supabase consumes the URL fragment.
+  // The intent alone grants no privileges; a verified recovery session is required.
+  const recoveryKey="billy-password-recovery-user";
+  const initialHash=new URLSearchParams(location.hash.slice(1));
+  const initialRecovery=initialHash.get("type")==="recovery";
+  let recoveryUser=sessionStorage.getItem(recoveryKey);
+  let recoveryPending=initialRecovery||Boolean(recoveryUser);
+  function clearRecovery(){
+    recoveryPending=false;recoveryUser=null;sessionStorage.removeItem(recoveryKey);
+  }
+  function enterRecovery(session){
+    if(!session?.access_token||!session?.user?.id)return false;
+    recoveryPending=true;recoveryUser=session.user.id;
+    sessionStorage.setItem(recoveryKey,recoveryUser);
+    sequence++;user=null;organization=null;memberships=[];
+    accountButton.hidden=true;closeProfileMenu();closePanel();
+    showMode("new-password");resolveInitialAuth();
+    return true;
+  }
   const accountButton = $("accountButton");
   const gate = $("authGate");
   const login = $("accountForm");
@@ -79,8 +98,8 @@
     gateHeading.textContent = {
       login:"Welcome back.",signup:"Create your account.",forgot:"Reset your password.","new-password":"Choose a new password."
     }[mode];
-    $("accountSwitch").hidden = mode === "new-password";
-    $("accountSwitch").textContent = mode === "login" ? "New here? Create an account" : "Already have an account? Log in";
+    $("accountSwitch").hidden = false;
+    $("accountSwitch").textContent = mode === "new-password" ? "Cancel and sign out" : mode === "login" ? "New here? Create an account" : "Already have an account? Log in";
     $("accountForgot").hidden = mode !== "login";
     $("accountSubmit").disabled = false;
     $("accountEmailInput").required = mode !== "new-password";
@@ -96,9 +115,10 @@
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text);
   }
   async function loadWorkspace() {
+    if(recoveryPending)return;
     const run = ++sequence;
     const {data: result, error} = await client.auth.getUser();
-    if (run !== sequence) return;
+    if (run !== sequence||recoveryPending) return;
     if(error || !result.user){
       user=null;organization=null;memberships=[];
       accountButton.hidden=true;closeProfileMenu();closePanel();showMode("login");resolveInitialAuth();return;
@@ -108,7 +128,7 @@
       .from("organization_memberships")
       .select("organization_id,role,organizations(id,name)")
       .eq("user_id", user.id);
-    if (run !== sequence) return;
+    if (run !== sequence||recoveryPending) return;
     if(memError){
       status("Workspace database not ready. Apply the BillyDPI Supabase migration: "+fmtError(memError),true);
       gateHeading.textContent="Workspace configuration needed.";
@@ -201,12 +221,13 @@
           redirectTo:location.origin+location.pathname
         }));
       }else{
+        if(!recoveryPending||!recoveryUser)throw Error("Open a new password reset link first.");
         ({error}=await client.auth.updateUser({password}));
       }
       if(error)throw error;
       if(mode==="signup"&&!data.session)status("Check your email to confirm the account, then log in.");
       else if(mode==="forgot")status("If the address is registered, a password reset email will arrive.");
-      else if(mode==="new-password"){status("Password updated.");await loadWorkspace();}
+      else if(mode==="new-password"){clearRecovery();$("accountPasswordInput").value="";mode="login";status("Password updated.");await loadWorkspace();}
       else await loadWorkspace();
     }catch(error){status(fmtError(error),true);}
     finally{$("accountSubmit").disabled=false;}
@@ -239,18 +260,32 @@
       auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}
     });
     client.auth.onAuthStateChange((event,session)=>{
-      if(event==="PASSWORD_RECOVERY")setTimeout(()=>showMode("new-password"),0);
-      else if(event==="SIGNED_OUT"){
-        user=null;organization=null;memberships=[];sequence++;closeProfileMenu();
-        setTimeout(()=>showMode("login"),0);
+      if(event==="PASSWORD_RECOVERY"){
+        // Invalidate any workspace load synchronously, before other auth
+        // notifications or in-flight membership queries can open the gate.
+        enterRecovery(session);
+      }else if(event==="SIGNED_OUT"){
+        clearRecovery();user=null;organization=null;memberships=[];sequence++;closeProfileMenu();
+        setTimeout(()=>{showMode("login");resolveInitialAuth();},0);
+      }else if(recoveryPending){
+        if(event==="INITIAL_SESSION"){
+          if(recoveryUser&&session?.user?.id===recoveryUser&&session.access_token)enterRecovery(session);
+          else if(initialRecovery&&initialHash.get("access_token")&&session?.access_token===initialHash.get("access_token"))enterRecovery(session);
+          else if(!session?.access_token||!initialRecovery){
+            clearRecovery();sequence++;
+            setTimeout(()=>{showMode("forgot");status("This reset link is unavailable. Request a new one.",true);resolveInitialAuth();},0);
+          }
+        }
+        // SIGNED_IN and TOKEN_REFRESHED must never dismiss recovery.
       }else if(event==="SIGNED_IN"||event==="INITIAL_SESSION"||event==="TOKEN_REFRESHED"){
         if(session?.access_token)setTimeout(()=>loadWorkspace(),0);
+        else if(event==="INITIAL_SESSION")setTimeout(()=>loadWorkspace(),0);
       }
     });
-    loadWorkspace();
+    if(!recoveryPending)loadWorkspace();
   }
   $("accountForm").addEventListener("submit",handleAccount);
-  $("accountSwitch").addEventListener("click",()=>showMode(mode==="login"?"signup":"login"));
+  $("accountSwitch").addEventListener("click",async()=>{if(mode==="new-password"){const {error}=await client.auth.signOut({scope:"local"});if(error)status(fmtError(error),true);return;}showMode(mode==="login"?"signup":"login");});
   $("accountForgot").addEventListener("click",()=>showMode("forgot"));
   $("createWorkspace").addEventListener("submit",createWorkspace);
   $("joinWorkspace").addEventListener("submit",joinWorkspace);
@@ -284,12 +319,12 @@
 
   window.BillyAccounts={
     configured:()=>Boolean(client),
-    active:()=>Boolean(client&&user&&organization),
+    active:()=>Boolean(!recoveryPending&&client&&user&&organization),
     userId:()=>user?.id||null,
     organizationId:()=>organization?.id||null,
     firstName:()=>firstNameFor(user),
     sessionHeaders:async()=>{
-      if(!client||!organization)throw Error("Sign in to an approved team first.");
+      if(recoveryPending||!client||!organization)throw Error("Sign in to an approved team first.");
       const {data,error}=await client.auth.getSession();
       if(error||!data.session?.access_token)throw Error("Session expired; sign in again.");
       return {"Authorization":"Bearer "+data.session.access_token,"X-Billy-Organization":organization.id,"apikey":config.publishableKey};

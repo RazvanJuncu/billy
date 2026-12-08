@@ -116,3 +116,40 @@ test("Vision reports numeric deployment version only and uses the existing safe 
   assert.match(app,/checkVisionRelease: async/);
   assert.match(app,/const address=apiAddress\(state\.api\|\|/);
 });
+
+test("Password recovery keeps the gate closed across initial session, sign-in and refresh events",async()=>{
+  const vm=require("node:vm");
+  const nodes=new Map(),storage=new Map(),events=[];
+  const node=id=>{
+    if(!nodes.has(id))nodes.set(id,{hidden:false,value:"",textContent:"",disabled:false,attrs:{},listeners:{},
+      classList:{toggle(){}},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},
+      addEventListener(k,v){this.listeners[k]=v;},replaceChildren(){},appendChild(){}});
+    return nodes.get(id);
+  };
+  const session={access_token:"verified-test-token",user:{id:"user-1",email:"test@example.test"}};
+  let callback,releaseUser,reads=0,updates=0,fail=true;
+  const firstUser=new Promise(resolve=>{releaseUser=resolve;});
+  const auth={onAuthStateChange(fn){callback=fn;},getUser:async()=>{reads++;return reads===1?firstUser:{data:{user:session.user}};},
+    updateUser:async({password})=>{updates++;assert.equal(password,"newpassword123");return fail?{error:{message:"Try again"}}:{data:{user:session.user}};}};
+  const membership=[{organization_id:"org",role:"reviewer",organizations:{id:"org",name:"Team"}}];
+  const client={auth,from(){return {select(){return this;},eq(){return Promise.resolve({data:membership});}};}};
+  const window={BILLY_AUTH_CONFIG:{url:"https://test.supabase.co",publishableKey:"publishable"},supabase:{createClient:()=>client},dispatchEvent(e){events.push(e.type);}};
+  const ctx={window,document:{getElementById:node,body:{classList:{toggle(){}}},documentElement:{dataset:{}},addEventListener(){},createElement:()=>node("option")},
+    sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+    location:{hash:"",origin:"https://billy-dpi.pages.dev",pathname:"/"},URLSearchParams,
+    Event:class{constructor(type){this.type=type;}},CustomEvent:class{constructor(type){this.type=type;}},
+    setTimeout:fn=>{fn();},console};
+  vm.runInNewContext(accounts,ctx);
+  assert.equal(reads,1);
+  callback("PASSWORD_RECOVERY",session);callback("INITIAL_SESSION",session);callback("SIGNED_IN",session);callback("TOKEN_REFRESHED",session);
+  releaseUser({data:{user:session.user}});await new Promise(r=>setImmediate(r));
+  assert.equal(node("gateHeading").textContent,"Choose a new password.");
+  assert.equal(node("authGate").hidden,false);assert.equal(window.BillyAccounts.active(),false);
+  assert.equal(events.includes("billy:account-ready"),false);
+  node("accountPasswordInput").value="newpassword123";
+  await node("accountForm").listeners.submit({preventDefault(){}});
+  assert.equal(node("authGate").hidden,false);assert.equal(window.BillyAccounts.active(),false);
+  fail=false;await node("accountForm").listeners.submit({preventDefault(){}});
+  assert.equal(updates,2);assert.equal(node("authGate").hidden,true);assert.equal(window.BillyAccounts.active(),true);
+  assert.equal(storage.has("billy-password-recovery-user"),false);
+});
