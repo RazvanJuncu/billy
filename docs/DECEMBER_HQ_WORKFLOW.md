@@ -47,3 +47,8 @@ No production data, role assignments, deployment settings or existing extraction
 - PDFs with uncertain boundaries or overlays remain in HQ attention. HQ can view the exact original, retry failed jobs, or classify a confirmed single document; a profile override cannot bypass a multi-document warning.
 - Automatic nested overlay separation and reviewer handling of attached child records still require integration. Keep the feature disabled until that and the real database/Edge smoke tests are complete.
 - Rollback branch: rollback/pre-hq-workflow-2026-12-08 (ead10af08c4e6cac89fe667b724b811c1f0f5438). Disable BILLY_HQ_INTAKE_ENABLED to stop new intake; never delete staged uploads during rollback.
+
+## Increment 6: durable nested attachments
+- Confident overlay geometry on normalized JPEG or bounded PNG is cropped in the worker, with the full source retained. The plan and child files are staged transactionally before primary extraction; no child can run before its parent is approved and archived.
+- Child extraction uses the existing parent_document_id relationship, and HQ reviews both parent and attachment. The submitting account remains the creator.
+- EXIF-bearing JPEG, WebP, PDF overlay and ambiguous layout cases remain in HQ attention. Actual decoder compatibility, database RPCs and the full two-device workflow require live verification before activation.

@@ -683,7 +683,7 @@ window.addEventListener("billy:account-ready", () => {
 });
 
 function resumeExtraction(file,result){
-  const hq=result?.hq_intake===true&&!result.parent_document_id&&state.hqIntake&&state.hqReviewer;
+  const hq=result?.hq_intake===true&&state.hqIntake&&state.hqReviewer;
   if(state.busy||!state.online||(!result?.parent_document_id&&!hq)||!result.extraction_id||!result.source_sha256)return false;
   if(!file?.size||file.size>MAX_FILE_BYTES)return false;
   selectFile(file,true);

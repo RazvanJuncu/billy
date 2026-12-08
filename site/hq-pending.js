@@ -90,7 +90,7 @@
     const statuses={queued:"Queued",running:"Processing",ready:"Ready for review or archive",needs_type:"Needs classification or layout review",failed:"Processing failed"};
     for(const job of jobs){
       const row=el("div",null,"simple-document-item");
-      const copy=el("div");copy.append(el("strong",job.filename,"simple-document-name"),el("p",statuses[job.status]||job.status,"simple-document-status"));
+      const copy=el("div");copy.append(el("strong",job.filename,"simple-document-name"),el("p",job.nested_parent_id&&job.status==="queued"?"Attachment queued (after parent approval)":statuses[job.status]||job.status,"simple-document-status"));
       if(job.attention_reason)copy.append(el("p",job.attention_reason,"simple-subline"));
       const message=el("p",null,"simple-subline");message.setAttribute("role","status");copy.append(message);
       row.append(copy);

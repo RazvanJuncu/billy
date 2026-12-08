@@ -17,6 +17,11 @@ create table public.billy_intake_jobs (
   category_override text,
   classified_by uuid references auth.users(id),
   batch_id uuid references public.billy_intake_jobs(id),
+  nested_parent_id uuid references public.billy_intake_jobs(id),
+  nested_slot integer check(nested_slot between 1 and 3),
+  nested_boxes jsonb,
+  unique(nested_parent_id,nested_slot),
+  check((nested_parent_id is null)=(nested_slot is null)),
   page_from integer,
   page_to integer,
   unique(batch_id,page_from),
@@ -47,6 +52,7 @@ begin
   if exists(select 1 from public.billy_intake_jobs where status='running' and lease_until>now()) then return; end if;
   return query with picked as (
     select j.id from public.billy_intake_jobs j where j.attempts<3 and
+      (j.nested_parent_id is null or exists(select 1 from public.billy_intake_jobs p where p.id=j.nested_parent_id and p.status='done' and p.organization_id=j.organization_id and p.created_by=j.created_by)) and
       ((j.status='queued' and j.run_after<=now()) or (j.status='running' and j.lease_until<=now()))
     order by j.created_at,j.id limit 1 for update of j skip locked
   ) update public.billy_intake_jobs j set status='running',attempts=j.attempts+1,
@@ -67,8 +73,8 @@ select cron.schedule('billy-background-intake','30 seconds',$job$
      'X-Billy-Worker',(select decrypted_secret from vault.decrypted_secrets where name='billy_background_worker')),
    body := '{}'::jsonb, timeout_milliseconds := 145000
  ) where exists(select 1 from public.billy_intake_jobs j where
-   (j.status='queued' and j.run_after<=now() and j.attempts<3) or
-   (j.status='running' and j.lease_until<=now()))
+   ((j.status='queued' and j.run_after<=now() and j.attempts<3) or
+   (j.status='running' and j.lease_until<=now())) and (j.nested_parent_id is null or exists(select 1 from public.billy_intake_jobs p where p.id=j.nested_parent_id and p.status='done' and p.organization_id=j.organization_id and p.created_by=j.created_by)))
  and not exists(select 1 from public.billy_intake_jobs j where j.status='running' and j.lease_until>now())
  and (select count(*) from vault.decrypted_secrets where name in
    ('billy_background_project_url','billy_background_anon','billy_background_worker'))=3
@@ -107,3 +113,35 @@ end;
 $$;
 revoke all on function public.billy_split_intake_pdf(uuid,uuid,integer,jsonb) from public,anon,authenticated;
 grant execute on function public.billy_split_intake_pdf(uuid,uuid,integer,jsonb) to service_role;
+
+-- Stage the nested layout before extracting the primary. A crash cannot
+-- leave an approved parent without its already-staged child source files.
+create function public.billy_stage_intake_nested(p_job uuid,p_lease uuid,p_profile text,p_category text,p_boxes jsonb,p_children jsonb)
+returns boolean language plpgsql security invoker set search_path='' as $$
+declare parent public.billy_intake_jobs%rowtype;
+  child jsonb; expected integer:=1; total bigint:=0;
+begin
+  select * into parent from public.billy_intake_jobs
+    where id=p_job and status='running' and lease_token=p_lease and nested_parent_id is null and nested_boxes is null
+    for update;
+  if not found then return false; end if;
+  if jsonb_typeof(p_boxes)<>'array' or jsonb_typeof(p_children)<>'array'
+    or jsonb_array_length(p_children) not between 1 and 3
+    or jsonb_array_length(p_boxes)<>jsonb_array_length(p_children)
+    or p_profile is null or p_category is null then raise exception 'Invalid nested plan'; end if;
+  for child in select value from jsonb_array_elements(p_children) loop
+    if (child->>'slot')::integer is distinct from expected then raise exception 'Invalid nested slot'; end if;
+    total:=total+(child->>'source_bytes')::integer;
+    if total>20971520 then raise exception 'Nested batch too large'; end if;
+    insert into public.billy_intake_jobs(organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,nested_parent_id,nested_slot)
+      values(parent.organization_id,parent.created_by,child->>'filename','image/jpeg',child->>'source_sha256',
+      (child->>'source_bytes')::integer,child->>'source_b64',parent.id,expected);
+    expected:=expected+1;
+  end loop;
+  update public.billy_intake_jobs set status='queued',attempts=0,run_after=now(),lease_token=null,lease_until=null,
+    profile_override=p_profile,category_override=p_category,nested_boxes=p_boxes,updated_at=now() where id=parent.id;
+  return true;
+end;
+$$;
+revoke all on function public.billy_stage_intake_nested(uuid,uuid,text,text,jsonb,jsonb) from public,anon,authenticated;
+grant execute on function public.billy_stage_intake_nested(uuid,uuid,text,text,jsonb,jsonb) to service_role;

@@ -199,3 +199,20 @@ test("PDF preflight keeps single documents intact and atomically stages complete
   assert.equal((await preflight(A,job,bytes)).kind,"attention");
   map.groups=[{first_page:1,last_page:4}];assert.equal((await preflight(A,job,bytes)).kind,"single");
 });
+
+test("confident nested photos stage exact derived children before parent extraction",async()=>{
+  const create=vm.runInNewContext(block+"\n;createIntakeNestedPlanner",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const box={x1:100,y1:100,x2:400,y2:500},classification={status:"confident",profile:"handling_invoice",expense_category:"handling",multiple_documents_visible:true,nested_documents:[box]};
+  const bytes=Uint8Array.from([255,216,1]),calls=[];
+  const stage=create({boxesFor:x=>x,validateProfile:(profile,expense_category)=>({profile,expense_category}),
+    cropImage:async()=>[bytes],sha256:async()=>"a".repeat(64),b64:()=>"jpg",maxBytes:100,
+    database:async(...args)=>{calls.push(args);return true;}});
+  const job={id:ID,filename:"receipt.jpg",source_mime:"image/jpeg",lease_token:"lease"};
+  assert.equal((await stage(A,job,bytes,classification)).updated,true);
+  assert.equal(calls[0][2],"rpc/billy_stage_intake_nested");
+  assert.equal(calls[0][4].p_children.length,1);assert.equal(calls[0][4].p_profile,"handling_invoice");
+  assert.equal(await stage(A,{...job,nested_parent_id:ID},bytes,classification),null);
+  assert.equal(await stage(A,{...job,source_mime:"application/pdf"},bytes,classification),null);
+  assert.equal(await stage(A,job,bytes,{...classification,status:"uncertain"}),null);
+  assert.equal(calls.length,1);
+});

@@ -3209,7 +3209,7 @@ async function approve(req,principal){
   if(source.state!=="extracted")return error("This document was already approved.",409);
   if(source.parent_document_id){
     const parents=await database(principal,"GET","document_records",{select:"id,original_storage_key",
-      id:"eq."+source.parent_document_id,...backgroundScope(principal),state:"eq.approved",limit:"1"});
+      id:"eq."+source.parent_document_id,...backgroundScope(principal),...(intakeAccess?{created_by:"eq."+intakeAccess.job.created_by}:{}),state:"eq.approved",limit:"1"});
     if(!parents[0]?.original_storage_key)return error("Approve and archive the parent before reviewing its attachment.",409);
   }
   let confirmationClaims;
@@ -5833,7 +5833,7 @@ async function assistantSource(req,principal){
    exact bytes are persisted. It does not run extraction or approve a record. */
 const INTAKE_TABLE="billy_intake_jobs";
 const INTAKE_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INTAKE_PUBLIC_FIELDS="id,filename,source_mime,source_sha256,source_bytes,status,created_at,created_by,attention_reason,batch_id,page_from,page_to,attention_kind";
+const INTAKE_PUBLIC_FIELDS="id,filename,source_mime,source_sha256,source_bytes,status,created_at,created_by,attention_reason,batch_id,page_from,page_to,attention_kind,nested_parent_id,nested_slot";
 function canReviewIntake(principal){
   return principal?.role==="owner"||principal?.role==="reviewer";
 }
@@ -5938,8 +5938,79 @@ async function loadIntakePdf(bytes){
   }};
 }
 
+// Auto-separate confidently localized overlays on normalized JPEG/PNG scans.
+ // Derive exact child pixels from the uploaded bytes; preserve the full image.
+function createIntakeNestedPlanner({boxesFor,validateProfile,cropImage,sha256,b64,maxBytes,database}){
+  return async function stage(owner,job,bytes,classification){
+    if(job.nested_parent_id||job.nested_boxes||classification?.status!=="confident"||
+       !classification.multiple_documents_visible||!["image/jpeg","image/png"].includes(job.source_mime))return null;
+    const boxes=boxesFor(classification.nested_documents,true);
+    if(!boxes.length||boxes.length!==classification.nested_documents?.length)return null;
+    let profile;
+    try{profile=validateProfile(classification.profile,classification.expense_category||"unknown");}catch{return null;}
+    let crops;
+    try{crops=await cropImage(bytes,job.source_mime,boxes);}catch{return null;}
+    if(!Array.isArray(crops)||crops.length!==boxes.length)return null;
+    const children=[];let total=0;
+    for(let i=0;i<crops.length;i++){
+      const child=crops[i];total+=child.byteLength;
+      if(!child.byteLength||child.byteLength>maxBytes||total>maxBytes*2)return null;
+      children.push({filename:job.filename.replace(/\.[^.]+$/,"").slice(0,145)+"-nested-"+(i+1)+".jpg",
+        source_sha256:await sha256(child),source_bytes:child.byteLength,source_b64:b64(child),slot:i+1});
+    }
+    const committed=await database(owner,"POST","rpc/billy_stage_intake_nested",{},
+      {p_job:job.id,p_lease:job.lease_token,p_profile:profile.profile,p_category:profile.expense_category,p_boxes:boxes,p_children:children});
+    return {updated:committed===true};
+  };
+}
+async function cropIntakeImage(bytes,mime,boxes){
+  // jpeg-js is pure JavaScript; limit decoded image size before creating crops.
+  const jpeg=await import("npm:jpeg-js@0.4.4");
+  let source;
+  if(mime==="image/jpeg"){
+    // Reject EXIF-bearing files conservatively: orientation may not match the
+    // classifier's visual coordinate system. Scanner-normalized JPEGs work.
+    for(let offset=2;offset+4<=bytes.length;){
+      if(bytes[offset]!==255)break;
+      const marker=bytes[offset+1];
+      if(marker===218||marker===217)break;
+      const length=(bytes[offset+2]<<8)|bytes[offset+3];
+      if(length<2||offset+2+length>bytes.length)throw Error("Invalid JPEG segment.");
+      if(marker===225&&bytes[offset+4]===69&&bytes[offset+5]===120&&bytes[offset+6]===105&&bytes[offset+7]===102)
+        throw Error("EXIF orientation requires HQ layout inspection.");
+      offset+=2+length;
+    }
+    source=jpeg.decode(bytes,{useTArray:true,formatAsRGBA:true,maxResolutionInMP:12,maxMemoryUsageInMB:96});
+  }else{
+    // PNG dimensions in the IHDR precede decoding; bound allocations.
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const width=view.getUint32(16),height=view.getUint32(20);
+    if(!width||!height||width*height>12000000)throw Error("Image resolution exceeds automatic crop limit.");
+    const {PNG}=await import("npm:pngjs@7.0.0");
+    source=PNG.sync.read(bytes);
+  }
+  const {width:w,height:h,data}=source;
+  if(!w||!h||w*h>12000000||data.length!==w*h*4)throw Error("Unsupported image size.");
+  const output=[];
+  for(const box of boxes){
+    const x=Math.round(box.x1*w/1000),y=Math.round(box.y1*h/1000);
+    const width=Math.min(w-x,Math.round((box.x2-box.x1)*w/1000)),height=Math.min(h-y,Math.round((box.y2-box.y1)*h/1000));
+    if(width<100||height<100)throw Error("Attachment crop too small.");
+    const scale=Math.min(1,2400/Math.max(width,height)),cw=Math.round(width*scale),ch=Math.round(height*scale);
+    const pixels=new Uint8Array(cw*ch*4);
+    for(let row=0;row<ch;row++)for(let col=0;col<cw;col++){
+      const from=((y+Math.floor(row*height/ch))*w+x+Math.floor(col*width/cw))*4,to=(row*cw+col)*4;
+      const alpha=data[from+3]/255;
+      pixels[to]=Math.round(data[from]*alpha+255*(1-alpha));pixels[to+1]=Math.round(data[from+1]*alpha+255*(1-alpha));
+      pixels[to+2]=Math.round(data[from+2]*alpha+255*(1-alpha));pixels[to+3]=255;
+    }
+    output.push(new Uint8Array(jpeg.encode({data:pixels,width:cw,height:ch},94).data));
+  }
+  return output;
+}
+
 // Root intake worker: same extraction pipeline, independent of the browser.
-function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight}){
+function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner}){
   return async function runIntakeJob(owner,job){
     const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
     const lease={id:"eq."+job.id,status:"eq.running",lease_token:"eq."+job.lease_token,...scope};
@@ -5962,7 +6033,7 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight}){
       const existing=(await database(owner,"GET","document_records",{select:"id,state,parent_document_id,source_sha256,review_metadata",
         id:"eq."+job.id,...scope,limit:"1"}))[0];
       if(existing){
-        if(existing.source_sha256!==job.source_sha256||existing.parent_document_id||
+        if(existing.source_sha256!==job.source_sha256||(existing.parent_document_id||null)!==(job.nested_parent_id||null)||
            existing.review_metadata?.intake_submission_id!==job.id||existing.state!=="extracted")
           return await finish({status:"failed",attention_reason:"Unexpected existing extraction. HQ must inspect."});
         return await finish({status:"ready",attention_reason:null});
@@ -5978,15 +6049,22 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight}){
       form.set("extraction_model","hydrogen");
       form.set("classification_mode","adaptive");
       if(job.profile_override){form.set("profile_override",job.profile_override);form.set("category_override",job.category_override||"unknown");}
+      if(job.nested_boxes){form.set("nested_primary","true");form.set("nested_exclude",JSON.stringify(job.nested_boxes));}
+      if(job.nested_parent_id)form.set("parent_document_id",job.nested_parent_id);
       // All verification runs server-side; no deferred interactive verifier.
       const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),
         owner,0,null,()=>{},null,job.id);
       if(!response.ok)throw Error("Intake extraction unavailable.");
       const result=await response.json();
-      if(result.classification_required)
+      if(result.classification_required){
+        if(nestedPlanner&&result.classification?.multiple_documents_visible){
+          const staged=await nestedPlanner(owner,job,bytes,result.classification);
+          if(staged)return json({processed:true,updated:staged.updated});
+        }
         return await finish({status:"needs_type",attention_kind:result.classification?.multiple_documents_visible?"layout":"classification",classification:result.classification||null,
           attention_reason:result.classification?.multiple_documents_visible?
             "Multiple documents detected. HQ must inspect boundaries.":"Document classification needs review."});
+      }
       if(result.extraction_id!==job.id||result.source_sha256!==job.source_sha256)
         throw Error("Intake extraction identity mismatch.");
       return await finish({status:"ready",attention_reason:null});
@@ -6001,13 +6079,13 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight}){
 function createIntakeReviewAccess({database}){
   return async function lookup(principal,id){
     if(!canReviewIntake(principal)||!INTAKE_UUID.test(id||""))return null;
-    const job=(await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,status",
+    const job=(await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,status,nested_parent_id",
       id:"eq."+id,organization_id:"eq."+principal.organization_id,status:"eq.ready",limit:"1"}))[0];
     if(!job||job.status!=="ready"||job.organization_id!==principal.organization_id||job.id!==id)return null;
     const record=(await database(principal,"GET","document_records",{select:"id,organization_id,created_by,state,parent_document_id,document_type,source_sha256,extracted_data,regions_data,validation_warnings,translation_metadata,review_metadata,model_name,original_storage_key,original_mime,original_bytes",
       id:"eq."+id,organization_id:"eq."+principal.organization_id,created_by:"eq."+job.created_by,limit:"1"}))[0];
     if(!record||record.organization_id!==principal.organization_id||record.created_by!==job.created_by||
-       record.id!==id||record.source_sha256!==job.source_sha256||record.parent_document_id||
+       record.id!==id||record.source_sha256!==job.source_sha256||(record.parent_document_id||null)!==(job.nested_parent_id||null)||
        record.review_metadata?.intake_submission_id!==id||!["extracted","approved"].includes(record.state))return null;
     return {job,record};
   };
@@ -6036,7 +6114,7 @@ async function intakeReviewDetail(principal,id){
   const crossAudit=await loadCrossCheckAudit(principal,id);
   const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
-    filename:job.filename,parent_document_id:null,extraction_id:id,source_sha256:record.source_sha256,
+    filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
     invoice:record.document_type==="invoice"?record.extracted_data:null,
     fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
     validation_warnings:record.validation_warnings,regions:record.regions_data,
@@ -6088,7 +6166,8 @@ async function intake(req,principal){
 }
 async function runIntakeJob(owner,job){
   const pdfPreflight=createIntakePdfPreflight({loadPdf:loadIntakePdf,mapPdf:mapPdfDocuments,sha256,b64,maxBytes:MAX_BYTES,database});
-  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight})(owner,job);
+  const nestedPlanner=createIntakeNestedPlanner({boxesFor:nestedBoxes,validateProfile:manualClassification,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
+  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner})(owner,job);
 }
 Deno.serve(async req=>{
   if(req.headers.get("Origin") && req.headers.get("Origin")!==ORIGIN)return error("Origin not allowed.",403);
