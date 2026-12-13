@@ -78,7 +78,8 @@ test("Extraction and approval persist only the card evidence status, preserving 
 });
 test("Operator review exposes optional payment fields for invoices without adding required yellow blanks",()=>{
  assert.match(ramp,/card_last4:"Card ending"/);
- assert.match(ramp,/transaction_status:"Payment status"/);
+ assert.match(ramp,/transaction_status:"Payment outcome"/);
+ assert.match(ramp,/transaction_type:"Transaction type"/);
  assert.match(ramp,/const highRisk=new Set\(\[[^\]]*"card_last4"/);
  assert.match(ramp,/if\(substantive\(doc\[key\]\)\|\|needed\.includes\(key\)\)items\.push\(key\)/);
  assert.match(review,/const paymentEvidenceFields=\[/);

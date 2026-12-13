@@ -20,7 +20,7 @@
     subtotal:"Subtotal",vat_total:"Tax",grand_total:"Grand total",
     payment_method:"Payment method",card_last4:"Card ending",
     card_brand:"Card brand",transaction_reference:"Payment reference",
-    transaction_status:"Payment status"
+    transaction_status:"Payment outcome",transaction_type:"Transaction type"
   };
   // Category-specific fields are visible only when present, or when truly
   // required to process that expense. Optional context must not turn yellow.
@@ -60,7 +60,7 @@
     aircraft_supplies_invoice:["supplier_name","grand_total","invoice_number"],
     other_expense:["grand_total"],
     generic_receipt:["grand_total"],
-    payment_slip:["grand_total","supplier_name","currency","issue_date","transaction_time","authorization_code","transaction_reference"],
+    payment_slip:["grand_total","supplier_name","currency","issue_date","transaction_time","authorization_code"],
     supplier_statement:["supplier_name"],
     generic_document:[]
   };
@@ -153,7 +153,7 @@
     let level="green",reason="No issue flagged by the first AI pass. Still review before final approval.",
       signal="no_flag";
     if(profile==="payment_slip"&&path==="transaction_status"&&/^(?:débit|debit)$/i.test(String(value).trim())){
-      level="yellow";reason="Confirm the debit transaction from the original POS slip before recording payment.";signal="payment_outcome_needs_operator";
+      level="yellow";reason="Legacy extraction: debit is a transaction type, not proof of payment. Reprocess or verify the actual outcome.";signal="payment_outcome_needs_operator";
     }
     const matches=regions.filter(region=>region.field_path===path);
     if(matches.length){

@@ -322,7 +322,7 @@ test("Same-photo debit evidence is confirmed only after explicit review and a un
   const money=edge.slice(edge.indexOf("function assistantMoney("),edge.indexOf("function assistantAggregate("));
   const c={};
   vm.runInNewContext(edge.slice(edge.indexOf("// Billy Normalization Engine 1.0"),edge.indexOf("async function saveCrossCheckAudit("))+source+money+
-    "\nthis.status=financialTransactionStatus;this.candidate=photoBatchCandidate;this.pairs=uniquePhotoPairs;",c);
+    "\nthis.status=financialTransactionStatus;this.candidate=photoBatchCandidate;this.pairs=uniquePhotoPairs;this.separate=separatePosTransactionType;",c);
   const record=(id,profile,values)=>({id,state:"approved",reviewed_data:{supplier_name:"Synthetic Transport",issue_date:"2026-04-03",...values},
     review_metadata:{classification:{profile},normalization:{approved:{values:{grand_total:22,currency:"EUR",issue_date:"2026-04-03"}}}}});
   const expense=record("e","taxi_receipt",{trip_arrival_time:"10:31"});
@@ -338,4 +338,16 @@ test("Same-photo debit evidence is confirmed only after explicit review and a un
   assert.equal(c.candidate(expense,{...payment,reviewed_data:{...payment.reviewed_data,transaction_status:"declined"}}),null);
   assert.equal(c.status({...payment,reviewed_data:{...payment.reviewed_data,authorization_code:null}}),"unverified");
   assert.equal(c.candidate(expense,{...payment,state:"extracted"}),null);
+  const doc={transaction_status:"DÉBIT",transaction_type:null};
+  const regions=[{field_path:"transaction_status",transcription:"DÉBIT"}];
+  c.separate(doc,regions);
+  assert.equal(doc.transaction_type,"DÉBIT");
+  assert.equal(doc.transaction_status,null);
+  assert.equal(regions[0].field_path,"transaction_type");
+  const modern={...payment,reviewed_data:{...payment.reviewed_data,...doc}};
+  assert.equal(c.status(modern),"unverified");
+  assert.equal(c.candidate(expense,modern).payment_result,"unverified");
+  assert.equal(c.status({...modern,reviewed_data:{...modern.reviewed_data,transaction_status:"APPROVED"}}),"confirmed");
+  assert.equal(c.status({...modern,reviewed_data:{...modern.reviewed_data,transaction_status:"APPROVED",transaction_type:"REFUND"}}),"failed");
+  assert.equal(c.status({...modern,reviewed_data:{...modern.reviewed_data,transaction_status:"REVERSED"}}),"failed");
 });
