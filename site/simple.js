@@ -97,7 +97,7 @@
     "other_expense","generic_receipt","payment_slip","supplier_statement","generic_document"
   ];
   const forcedCategories={
-    fuel_release:"fuel",fuel_invoice:"fuel",handling_invoice:"handling",taxi_receipt:"taxi",public_transport_ticket:"other",
+    fuel_release:"fuel",fuel_invoice:"fuel",handling_invoice:"handling",taxi_receipt:"taxi",public_transport_ticket:"public_transport",
     city_tax_receipt:"city_tax",catering_bill:"catering",hotel_bill:"hotel",
     pax_gifts_receipt:"pax_gifts",parking_receipt:"parking",
     crew_expense_receipt:"crew_expenses",aircraft_supplies_invoice:"aircraft_supplies",
@@ -151,7 +151,7 @@
     if(manualProfiles.includes(chosen))$("simpleManualProfile").value=chosen;
     else $("simpleManualProfile").value="generic_invoice";
     const category=lastClassification?.expense_category;
-    const options=["fuel","handling","taxi","city_tax","catering","hotel","pax_gifts","parking",
+    const options=["fuel","handling","taxi","public_transport","city_tax","catering","hotel","pax_gifts","parking",
       "crew_expenses","aircraft_supplies","other","unknown"];
     $("simpleManualCategory").value=options.includes(category)?category:"unknown";
     syncManualCategory();

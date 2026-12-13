@@ -5,7 +5,7 @@
   "use strict";
   const fleet=["YR-WNT","YR-DSR","YR-WHO","YR-DDN","YR-WSF","YR-NKA","YR-BIG"];
   const services=[
-    ["fuel","Fuel"],["handling","Handling"],["taxi","Taxi"],["city_tax","City Tax"],
+    ["fuel","Fuel"],["handling","Handling"],["taxi","Taxi"],["public_transport","Public Transport"],["city_tax","City Tax"],
     ["catering","Catering"],["hotel","Hotel"],["pax_gifts","Pax Gifts"],
     ["parking","Parking"],["crew_expenses","Crew Expenses"],
     ["aircraft_supplies","Aircraft Supplies"],["other","Other"]

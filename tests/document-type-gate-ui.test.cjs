@@ -24,7 +24,7 @@ test("Auto-Detect starts by default and has an accessible manual correction scre
   assert.match(backend,/CLASSIFIER_SCHEMA/);
   assert.match(backend,/invoiceSchemaFor\(profile\)/);
   for(const label of ["fuel","handling","taxi","city_tax","catering","hotel",
-    "pax_gifts","parking","crew_expenses","aircraft_supplies","other"]){
+    "pax_gifts","parking","crew_expenses","aircraft_supplies","public_transport","other"]){
     assert.match(backend,new RegExp('"'+label+'"'));
   }
   for(const profile of ["fuel_release","fuel_invoice","handling_invoice","taxi_receipt"]){
@@ -135,7 +135,7 @@ test("All 11 JetRead expense categories have consistent specialized extraction p
     fuel:["fuel_invoice","fuel_release"],handling:["handling_invoice"],taxi:["taxi_receipt"],
     city_tax:["city_tax_receipt"],catering:["catering_bill"],hotel:["hotel_bill"],
     pax_gifts:["pax_gifts_receipt"],parking:["parking_receipt"],
-    crew_expenses:["crew_expense_receipt"],aircraft_supplies:["aircraft_supplies_invoice"],
+    crew_expenses:["crew_expense_receipt"],aircraft_supplies:["aircraft_supplies_invoice"],public_transport:["public_transport_ticket"],
     other:["other_expense"]
   };
   for(const [category,profiles] of Object.entries(expected)){

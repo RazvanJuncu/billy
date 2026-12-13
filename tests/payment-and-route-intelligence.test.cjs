@@ -116,5 +116,15 @@ test("Public transport ticket fields preserve reference and validity separately 
   const j=schema.schema("public_transport_ticket");
   for(const k of ["ticket_reference","ticket_valid_from","ticket_valid_until","route_from","route_to","route_via","travel_class","fare_type","transport_mode","journey_type","tax_rate"])assert.ok(j.properties[k],k);
   assert.equal(j.properties.trip_departure_time,undefined);
-  assert.match(edge,/public_transport_ticket:"other"/);
+  assert.match(edge,/public_transport_ticket:"public_transport"/);
+});
+test("Public transport is a selectable accounting category without changing POS extraction identity",()=>{
+  const page=fs.readFileSync(path.join(__dirname,"..","site/index.html"),"utf8");
+  const ramp=fs.readFileSync(path.join(__dirname,"..","site/ramp-review.js"),"utf8");
+  const categories=fs.readFileSync(path.join(__dirname,"..","site/financial-categories.js"),"utf8");
+  assert.match(page,/<option value="public_transport">Public Transport<\/option>/);
+  assert.match(ramp,/\["public_transport","Public transport"\]/);
+  assert.match(ramp,/profile==="payment_slip"\?"":suggestedCategory/);
+  assert.match(categories,/payment_slip:\["POS SLIP","card"\]/);
+  assert.match(edge,/public_transport_ticket:"public_transport"/);
 });

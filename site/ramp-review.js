@@ -424,10 +424,10 @@
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
       "Billy checked "+externalChecks.length+" unclear public reference(s) online. Review original and sources where needed."));
     // Category is accounting context, independent of the extraction schema.
-    const categoryOptions=[["fuel","Fuel"],["handling","Handling"],["taxi","Taxi"],["city_tax","City tax"],["catering","Catering"],["hotel","Hotel"],["pax_gifts","PAX gifts"],["parking","Parking"],["crew_expenses","Crew expenses"],["aircraft_supplies","Aircraft supplies"],["other","Other"],["unknown","Unassigned"]];
+    const categoryOptions=[["fuel","Fuel"],["handling","Handling"],["taxi","Taxi"],["public_transport","Public transport"],["city_tax","City tax"],["catering","Catering"],["hotel","Hotel"],["pax_gifts","PAX gifts"],["parking","Parking"],["crew_expenses","Crew expenses"],["aircraft_supplies","Aircraft supplies"],["other","Other"],["unknown","Unassigned"]];
     const attachedPayment=profile==="payment_slip"&&!!result.parent_document_id;
     const categoryAllowed=!!result.classification&&type==="invoice"&&!attachedPayment&&!["supplier_statement","generic_document"].includes(profile);
-    const suggestedCategory=categoryOptions.some(([key])=>key===result.classification?.expense_category)?result.classification.expense_category:"unknown";
+    const suggestedCategory=profile==="public_transport_ticket"&&result.classification?.expense_category==="other"?"public_transport":categoryOptions.some(([key])=>key===result.classification?.expense_category)?result.classification.expense_category:"unknown";
     let reviewedCategory=categoryAllowed?(profile==="payment_slip"?"":suggestedCategory):null;
     let categorySelect=null;
     if(result.classification){

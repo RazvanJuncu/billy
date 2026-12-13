@@ -194,7 +194,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   const index=read("site/documents-index.js");
   const css=read("site/simple.css");
   for(const category of ["Fuel","Handling","Taxi","Catering","Hotel","City Tax","Parking",
-    "Crew Expenses","Aircraft Supplies","Pax Gifts","Other","Unassigned"]){
+    "Crew Expenses","Aircraft Supplies","Pax Gifts","Public Transport","Other","Unassigned"]){
     assert.ok(index.includes(category+":" )||index.includes("'"+category+"':"),
       "No icon for "+category);
   }
@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(node\.__billyParentId\?"Receipt":node\.__billyDocument\.service\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.1/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.2/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{

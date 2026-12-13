@@ -4,7 +4,7 @@
   let requestVersion=0,refreshTimer=null,sourceUrl=null,inspecting=false;
   let jobsSnapshot=[],bubbleHost=null,selectedBubble=null,scopeKey=null;
   const uploads=new Map();
-  const profileCategory={fuel_release:"Fuel",fuel_invoice:"Fuel",handling_invoice:"Handling",taxi_receipt:"Taxi",public_transport_ticket:"Other",city_tax_receipt:"City Tax",catering_bill:"Catering",hotel_bill:"Hotel",pax_gifts_receipt:"Pax Gifts",parking_receipt:"Parking",crew_expense_receipt:"Crew Expenses",aircraft_supplies_invoice:"Aircraft Supplies",payment_slip:"Receipt",generic_receipt:"Receipt"};
+  const profileCategory={fuel_release:"Fuel",fuel_invoice:"Fuel",handling_invoice:"Handling",taxi_receipt:"Taxi",public_transport_ticket:"Public Transport",city_tax_receipt:"City Tax",catering_bill:"Catering",hotel_bill:"Hotel",pax_gifts_receipt:"Pax Gifts",parking_receipt:"Parking",crew_expense_receipt:"Crew Expenses",aircraft_supplies_invoice:"Aircraft Supplies",payment_slip:"Receipt",generic_receipt:"Receipt"};
   function mergeBubbleJobs(uploads,attachments,intake){
     const live=uploads.filter(u=>!intake.some(j=>j.id===u.id));
     const active=attachments.filter(j=>["queued","running","ready","needs_type","failed"].includes(j.status))

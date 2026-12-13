@@ -4,7 +4,7 @@
   const definitions={
     catering_bill:["CATERING","catering"],
     taxi_receipt:["TAXI","taxi"],
-    public_transport_ticket:["PUBLIC TRANSPORT","document"],
+    public_transport_ticket:["PUBLIC TRANSPORT","train"],
     city_tax_receipt:["CITY TAX","city"],
     crew_expense_receipt:["CREW EXPENSES","crew"],
     hotel_bill:["HOTEL","hotel"],
@@ -26,11 +26,12 @@
     crew_expenses:"crew_expense_receipt",hotel:"hotel_bill",
     handling:"handling_invoice",fuel:"fuel_invoice",
     pax_gifts:"pax_gifts_receipt",parking:"parking_receipt",
-    aircraft_supplies:"aircraft_supplies_invoice",other:"other_expense"
+    aircraft_supplies:"aircraft_supplies_invoice",public_transport:"public_transport_ticket",other:"other_expense"
   };
   // Small monochrome stroke glyphs; no emoji or external icon dependencies.
   const paths={
     catering:["M3 17h18","M5 17a7 7 0 0 1 14 0","M12 7V5","M10 5h4"],
+    train:["M5 4h14v14H5z","M5 11h14","M12 4v7","M8 15h1","M15 15h1","M8 18l-3 4","M16 18l3 4"],
     taxi:["M5 11l1.5-5h11L19 11","M3 11h18v7H3z","M6 18v2","M18 18v2","M7 15h2","M15 15h2"],
     city:["M3 10h18","M4 10V8l8-5 8 5v2","M6 10v9","M10 10v9","M14 10v9","M18 10v9","M3 19h18","M2 22h20"],
     crew:["M5 3h11l3 3v15H5z","M15 3v4h4","M8 11h8","M8 15h7"],
