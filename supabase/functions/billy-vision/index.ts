@@ -1507,8 +1507,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       if(tax.status==="unsupported"){if(type==="fuel_release")add(name,raw,v=>({value:String(v).trim(),status:"ok"}));}
       else{
         const invalid=tax.status==="invalid_format"||tax.status==="invalid_checksum";
-        add(name,raw,()=>invalid?{value:null,status:tax.status,reason:"Printed VAT identifier fails "+(tax.status==="invalid_checksum"?"country checksum":"country format")+" validation. Verify the original; no number has been substituted."}:{value:tax.value,status:"ok"});
-        if(fields[name])fields[name].tax_id_validation=tax.status;
+        add(name,raw,()=>invalid?{value:null,status:tax.status,reason:"Printed VAT identifier fails "+(tax.status==="invalid_checksum"?"country checksum":"country format")+" validation. Verify the original; no number has been substituted."}:{value:type==="fuel_release"?String(raw).trim():tax.value,status:"ok"});
+        if(fields[name]){fields[name].tax_id_validation=tax.status;if(!invalid)fields[name].tax_id_compact=tax.value;}
       }
     }
     else if(type==="fuel_release"&&["delivery_station_code","flight_reference","parking_stand"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
