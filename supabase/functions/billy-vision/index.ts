@@ -6845,11 +6845,17 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
         if(request){
           // Internal admin-queued reprocess; never expose an unauthenticated
           // entrypoint or treat a document's printed content as a request.
+          let eligibleSource=job.source_mime.startsWith("image/");
+          // Only standalone, verified single-page PDFs can reuse an existing
+          // extraction. Grouped PDFs and overlays need a separate layout audit.
+          if(job.source_mime==="application/pdf"&&!job.batch_id&&!job.nested_parent_id&&!job.nested_boxes){
+            try{eligibleSource=(await loadIntakePdf(bytes)).getPageCount()===1;}catch{eligibleSource=false;}
+          }
           if(!INTAKE_UUID.test(request)||!["fuel_release","invoice"].includes(existing.document_type)||
             !PROFILE_NAMES.includes(existing.review_metadata?.classification?.profile)||existing.review_metadata?.classification?.profile==="unknown"||
-            existing.reviewed_data||existing.original_storage_key||!job.source_mime.startsWith("image/")||
+            existing.reviewed_data||existing.original_storage_key||!eligibleSource||
             (job.nested_parent_id&&job.nested_boxes))
-            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved staged image with a known profile."});
+            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved staged image or standalone single-page PDF with a known profile."});
           const guard={id:"eq."+job.id,...scope,state:"eq.extracted",source_sha256:"eq."+job.source_sha256,
             "review_metadata->>reprocess_request":"eq."+request,reviewed_data:"is.null",original_storage_key:"is.null",select:"id"};
           let meta=existing.review_metadata;
