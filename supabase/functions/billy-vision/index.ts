@@ -58,8 +58,8 @@ const PROFILE_INSTRUCTIONS = {
   generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal."
 };
 const LINE_FIELDS = ["description","quantity","unit_price","net_amount","vat_rate","vat_amount"];
-const FUEL_FIELDS = ["release_number","supplier_name","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
-const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["webp","image/webp"]]);
+const FUEL_FIELDS = ["release_number","supplier_name","supplier_tax_id","fuel_service_operator","meter_difference","meter_difference_unit","fueling_arrival_time","fueling_start_time","fueling_end_time","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
+const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["jpe","image/jpeg"],["webp","image/webp"]]);
 const MAX_BYTES = 10*1024*1024;
 const MODEL = "gemini-3.8-flash";
 // Supabase sets DENO_DEPLOYMENT_ID to project_ref_function_id_version.
@@ -226,6 +226,8 @@ const INSTRUCTIONS =
   "For invoice: list all line items and separately identify net, VAT and gross. " +
   "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
   "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
+  "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
+  "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. In region transcription, prefer the exact field value including its printed unit; the crop may contain the label for context. Never include another field or infer digits. " +
   "For fuel release: extract meter_start and meter_finish as numbers transcribed directly from the visible meter; never derive unreadable meter digits from arithmetic. " +
   "If digits are faint, ambiguous, or only guessed, use null and clearly describe the uncertainty. " +
   "For fuel release, also extract the optional fuel_density (include the visible unit, never assume it), density_temperature, fuel_temperature, delivered_volume_temperature, reported_quantity, reported_quantity_unit, reported_quantity_temperature, aircraft_type, batch_number, departure_airport, destination, fuel_quantity_words. Reported quantity is a separate reference-temperature or mass reading, NOT the delivered quantity. Preserve the literal unit even if it looks wrong; use null if absent. Temperatures must include explicit °C or °F from the reading or heading; only assign a reference temperature if the document explicitly applies it to that measurement. For each present fuel measurement and unit provide its own localized region and alternate readings; never infer a mass, density unit, or temperature basis from arithmetic. Preserve handwritten words exactly, not their translation. " +
@@ -499,6 +501,136 @@ function canonicalNumber(raw){
     return {value:null,status:"invalid",reason:"Number exceeds supported safe range."};
   return {value,status:"ok"};
 }
+// Typed evidence matching: preserve the entire original transcription, but
+// compare its value rather than treating a printed label as an OCR error.
+// Only role-specific, known labels may be removed; the remaining value must
+// pass the caller's full-string parser. Never cherry-pick a number from a row.
+const EVIDENCE_LABELS={
+  meter_start:["meter start","start meter","meter before","before fuelling","before fueling","avant plein","avant remplissage","index initial","debut compteur","contor initial","index initial contor","zahlerstand vorher","zaehlerstand vorher","contador inicial","lectura inicial"],
+  meter_finish:["meter finish","meter end","end meter","meter after","after fuelling","after fueling","apres plein","apres remplissage","index final","fin compteur","contor final","zahlerstand nachher","zaehlerstand nachher","contador final","lectura final"],
+  delivered_quantity:["delivered quantity","total delivered","delivered volume","quantity delivered","fuel delivered","volume livre","quantite livree","volume total livre","cantitate livrata","volum livrat","gelieferte menge","abgabemenge","cantidad entregada","volumen entregado"],
+  meter_difference:["difference","meter difference","difference compteur","diferenta","diferenta contor","zahlerdifferenz","diferencia"],
+  quantity_unit:["unit","quantity unit","unit of measure","unite","unite de mesure","unitate","unitate de masura","einheit","unidad"],
+  meter_difference_unit:["unit","meter difference unit","unite","unitate","einheit","unidad"],
+  reported_quantity:["reported quantity","reference quantity","reference volume","quantite de reference","cantitate de referinta"],
+  reported_quantity_unit:["unit","reference quantity unit","reported quantity unit","unite","unitate"],
+  fuel_density:["density","fuel density","densite","densitate","dichte","densidad"],
+  fuel_temperature:["fuel temperature","temperature carburant","temperatura carburantului","kraftstofftemperatur"],
+  density_temperature:["density temperature","density reference temperature","temperature de reference densite"],
+  delivered_volume_temperature:["delivered volume temperature","delivered volume reference temperature"],
+  reported_quantity_temperature:["reported quantity temperature","reference quantity temperature"],
+  fuel_quantity_words:["quantity in words","fuel quantity in words","volume in words","quantite en lettres","cantitate in litere"],
+  grand_total:["total","grand total","total amount","amount due","total due","total incl vat","total including vat","total ttc","montant ttc","net a payer","total general","total de plata","total cu tva","gesamtbetrag","bruttobetrag","endbetrag","total a pagar","importe total"],
+  subtotal:["subtotal","sub total","net total","total net","total excl vat","total excluding vat","total ht","montant ht","total fara tva","baza impozabila","nettobetrag","zwischensumme","base imponible"],
+  vat_total:["vat","vat total","total vat","tax total","total tax","tva","total tva","montant tva","valoare tva","mwst","mehrwertsteuer","umsatzsteuer","iva","total iva"],
+  net_amount:["net","net amount","line net","line net amount","amount excl vat","montant ht","valoare fara tva","netto","importe neto"],
+  vat_amount:["vat","vat amount","tax amount","tva","montant tva","valoare tva","mwst","iva"],
+  vat_rate:["vat rate","tax rate","taux tva","cota tva","steuersatz","tipo iva"],
+  quantity:["quantity","qty","quantite","cantitate","menge","cantidad"],
+  unit_price:["unit price","price per unit","prix unitaire","pret unitar","einzelpreis","precio unitario"],
+  currency:["currency","devise","moneda","waehrung","wahrung"],
+  issue_date:["date","issue date","invoice date","date facture","date de facture","date emission","data emiterii","data facturii","rechnungsdatum","fecha factura"],
+  due_date:["due date","payment due","date echeance","echeance","data scadentei","scadenta","faelligkeitsdatum","falligkeitsdatum","fecha vencimiento"],
+  delivery_date:["date","delivery date","fuel delivery date","date livraison","date de livraison","data livrarii","lieferdatum","fecha entrega"],
+  service_date:["date","service date","date prestation","data serviciului","leistungsdatum"],
+  document_date:["date","document date","date document","data documentului","belegdatum"],
+  fueling_arrival_time:["arrival","arrival time","arrivee"],
+  fueling_start_time:["start","start time","fuelling start","fueling start","debut plein"],
+  fueling_end_time:["finish","end time","fuelling finish","fueling finish","fin de plein"]
+};
+function evidenceValueMatches(path,raw,parse,expected){
+  if(typeof raw!=="string"||expected===null||expected===undefined)return false;
+  const text=raw.normalize("NFKC").trim();
+  if(!text)return false;
+  const key=path.replace(/^lines\[\d+\]\./,"");
+  const fold=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/[\s:_–—-]+/g," ").trim();
+  const labels=EVIDENCE_LABELS[key]||[];
+  // A bilingual label is allowed only if both halves identify this same role.
+  // No digits, arbitrary words, or other field labels may be discarded.
+  const allowed=prefix=>{
+    const p=prefix.trim().replace(/[:=\s]+$/,"");
+    const parts=p.match(/^([^()]+?)\s*\(([^()]+)\)$/);
+    return parts?labels.includes(fold(parts[1]))&&labels.includes(fold(parts[2])):labels.includes(fold(p));
+  };
+  if(parse(text)===expected)return true;
+  for(let i=1;i<text.length;i++){
+    if(!/[\s:=]/.test(text[i-1]))continue;
+    const prefix=text.slice(0,i),value=text.slice(i).trim();
+    if(value&&allowed(prefix)&&parse(value)===expected)return true;
+  }
+  return false;
+}
+// Resolve separator ambiguity only when the printed integer meters independently
+// corroborate one candidate. Never change the literal source or invent a reading.
+function contextualFuelQuantity(doc,regions=[]){
+  const literal=value=>String(value??"").normalize("NFKC").trim();
+  const split=value=>literal(value).match(/^(\d{1,3})([.,])(\d{3})(?:\s*(L|LT|LTR|litres?|liters?|litri|litru))?$/i);
+  const m=split(doc.delivered_quantity);
+  if(!m||m[1]==="0"||canonicalUnit(doc.quantity_unit).value!=="L")return null;
+  const meter=value=>{
+    const raw=literal(value);
+    if(!/^\d+$/.test(raw)&&!/^\d{1,3}(?:[., ]\d{3})+$/.test(raw))return null;
+    const n=Number(raw.replace(/[., ]/g,""));
+    return Number.isSafeInteger(n)&&n>=0?n:null;
+  };
+  const start=meter(doc.meter_start),finish=meter(doc.meter_finish);
+  const grouped=Number(m[1]+m[3]),decimal=Number(m[1]+"."+m[3]);
+  if(start===null||finish===null||finish-start!==grouped||grouped===decimal)return null;
+  const words=fuelWords(doc.fuel_quantity_words);
+  if(words&&(words.value!==grouped||(words.unit&&words.unit!=="L")))return null;
+  const equivalent=(path,value)=>{
+    if(path==="quantity_unit")return evidenceValueMatches(path,value,v=>canonicalUnit(v).value,"L");
+    if(path==="delivered_quantity"){
+      return evidenceValueMatches(path,value,v=>{const parts=split(v);return parts?parts[1]+parts[2]+parts[3]:null;},m[1]+m[2]+m[3]);
+    }
+    return evidenceValueMatches(path,value,meter,path==="meter_start"?start:finish);
+  };
+  // Explicit uncertainty or conflicting source transcriptions still require review.
+  for(const path of ["delivered_quantity","meter_start","meter_finish","quantity_unit"]){
+    const rows=regions.filter(r=>r.field_path===path);
+    if(rows.some(r=>r.visual_clarity!=="clear"||!equivalent(path,r.transcription)||
+      (r.alternate_readings||[]).some(a=>!equivalent(path,a))))return null;
+  }
+  return {value:grouped,status:"ok",unit:"L",resolution:"fuel_meter_thousands_separator"};
+}
+function interpretedFuelQuantity(doc,regions=[]){
+  const proof=contextualFuelQuantity(doc,regions);
+  if(proof)return proof.value;
+  const raw=String(doc.delivered_quantity??"").trim().replace(/\s*(?:LT|LTR|LITRES?|LITERS?|L)\s*$/i,"");
+  if(canonicalNumber(raw).status==="ambiguous")return null;
+  return parseFuelQuantity(doc.delivered_quantity);
+}
+// Keep local printed clock times distinct from UTC and from inferred dates.
+function canonicalFuelClock(raw){
+  const text=String(raw??"").trim();
+  const m=text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if(!m||+m[1]>23||+m[2]>59||(m[3]!==undefined&&+m[3]>59))
+    return {value:null,status:"ambiguous",reason:"Time is not an explicit valid 24-hour clock reading."};
+  return {value:m[1].padStart(2,"0")+":"+m[2]+(m[3]!==undefined?":"+m[3]:""),status:"ok"};
+}
+function printedMeterDifference(doc,regions=[]){
+  const text=String(doc.meter_difference??"").trim();
+  const m=text.match(/^(.+?)\s*(LT|LTR|L|litres?|liters?|US gal|Imp gal)$/i);
+  const number=m?m[1]:text;
+  const unit=canonicalUnit(doc.meter_difference_unit).value;
+  const inline=m?canonicalUnit(m[2]).value:null;
+  if(inline&&unit&&inline!==unit)return {value:null,status:"ambiguous",reason:"Printed meter difference has conflicting units."};
+  const u=unit||inline;
+  const n=canonicalNumber(number);
+  if(n.status==="ok")return {...n,unit:u};
+  const proof=contextualFuelQuantity(doc,regions);
+  const grouped=number.match(/^(\d{1,3})([.,])(\d{3})$/);
+  if(proof&&grouped&&u==="L"&&Number(grouped[1]+grouped[3])===proof.value){
+    const rows=regions.filter(r=>r.field_path==="meter_difference");
+    if(rows.length&&rows.every(r=>r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&
+      evidenceValueMatches("meter_difference",r.transcription,v=>{
+        const m=String(v).trim().match(/^(\d{1,3}[.,]\d{3})(?:\s*(LT|LTR|L|litres?|liters?))?$/i);
+        return m&&(!m[2]||canonicalUnit(m[2]).value===u)?m[1]:null;
+      },number)))
+      return {value:proof.value,status:"ok",unit:u,resolution:"fuel_meter_thousands_separator"};
+  }
+  return n;
+}
 function canonicalDate(raw){
   const text=String(raw??"").normalize("NFKC").trim();
   let year,month,day;
@@ -506,6 +638,10 @@ function canonicalDate(raw){
   if(m){year=+m[1];month=+m[2];day=+m[3];}
   else if((m=text.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/))){
     year=+m[1];month=+m[2];day=+m[3];
+  }else if((m=text.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/))){
+    const first=+m[1],second=+m[2];
+    if(first<=12&&second<=12&&first!==second)return {value:null,status:"ambiguous",reason:"Hyphenated date could be DD-MM or MM-DD; confirm the source."};
+    day=first>12?first:second;month=first>12?second:first;year=+m[3];
   }else if((m=text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/))){
     day=+m[1];month=+m[2];year=+m[3];
   }else if((m=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))){
@@ -569,7 +705,7 @@ function fuelSameDayDate(raw,regions,referenceDay){
   const candidates=[iso(a,b),iso(b,a)];
   if(!candidates.includes(referenceDay)||canonicalDate(referenceDay).status!=="ok")return null;
   const rows=(regions||[]).filter(r=>r.field_path==="delivery_date");
-  const equivalent=v=>String(v??"").normalize("NFKC").trim().replace(/\s+/g," ")===read.replace(/\s+/g," ");
+  const equivalent=v=>evidenceValueMatches("delivery_date",v,x=>String(x).trim().replace(/\s+/g," "),read.replace(/\s+/g," "));
   if(!rows.length||!rows.every(r=>Number.isInteger(r.page)&&r.page>0&&Array.isArray(r.box_2d)&&r.box_2d.length===4&&
     r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1]&&
     r.visual_clarity==="clear"&&equivalent(r.transcription)&&Array.isArray(r.alternate_readings)&&r.alternate_readings.every(equivalent)))return null;
@@ -647,7 +783,7 @@ function fuelWords(raw){
 }
 function fuelMeasurementProof(doc,regions=[]){
   const unit=canonicalUnit(doc.quantity_unit).value;
-  const volume=unit==="L"?canonicalNumber(doc.delivered_quantity).value:null;
+  const volume=unit==="L"?(contextualFuelQuantity(doc,regions)?.value??canonicalNumber(doc.delivered_quantity).value):null;
   const density=canonicalDensity(doc.fuel_density).value;
   const reported=canonicalNumber(doc.reported_quantity).value;
   const reportedUnit=canonicalUnit(doc.reported_quantity_unit).value;
@@ -667,7 +803,7 @@ function fuelMeasurementProof(doc,regions=[]){
     ["printed","handwritten","mixed"].includes(r.script_type);
   const source=(path,parse,expected)=>{
     const rows=regions.filter(r=>r.field_path===path);
-    return rows.length>0&&rows.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&parse(r.transcription)===expected);
+    return rows.length>0&&rows.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&evidenceValueMatches(path,r.transcription,parse,expected));
   };
   const numericPaths=["delivered_quantity","fuel_density","reported_quantity"];
   const distinctNumericSources=numericPaths.every((path,i)=>numericPaths.slice(i+1).every(other=>
@@ -737,7 +873,7 @@ function corroborateReportedMassUnit(doc,regions){
   for(const [path,parse,value] of observations){
     const evidence=rows(path);
     if(!evidence.length||!evidence.every(r=>localized(r)&&r.visual_clarity==="clear"&&
-      Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&parse(r.transcription)===value))return null;
+      Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&evidenceValueMatches(path,r.transcription,parse,value)))return null;
     operands.push(...evidence.map(r=>({path,...r})));
   }
   const unitRows=rows("reported_quantity_unit");
@@ -751,7 +887,7 @@ function corroborateReportedMassUnit(doc,regions){
       const parse=path==="quantity_unit"?canonicalUnit:canonicalFuelTemperature;
       const target=parse(doc[path]).value;
       const evidence=rows(path);
-      return target!==null&&evidence.length>0&&evidence.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&parse(r.transcription).value===target);
+      return target!==null&&evidence.length>0&&evidence.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&evidenceValueMatches(path,r.transcription,v=>parse(v).value,target));
     });
   if(competingLitres&&!referenceProof)return null;
   if(!unitRows.length||!unitRows.some(r=>r.visual_clarity==="slight_uncertainty")||
@@ -1023,8 +1159,8 @@ function contextualInvoiceDueDate(document,regions,profile){
   if(expected.value<start.value||alternative.value>=start.value)return null;
   const source=(path,value)=>{const matches=regions.filter(r=>r.field_path===path);
     return matches.length&&matches.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
-      String(r.transcription??"").trim()===value&&Array.isArray(r.alternate_readings)&&
-      r.alternate_readings.every(a=>String(a).trim()===value)&&Number.isInteger(r.page)&&r.page>0&&
+      evidenceValueMatches(path,r.transcription,v=>String(v).trim(),value)&&Array.isArray(r.alternate_readings)&&
+      r.alternate_readings.every(a=>evidenceValueMatches(path,a,v=>String(v).trim(),value))&&Number.isInteger(r.page)&&r.page>0&&
       Array.isArray(r.box_2d)&&r.box_2d.length===4&&r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&
       r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1])?matches:[];};
   const anchors=source("issue_date",anchor),targets=source("due_date",raw);
@@ -1107,7 +1243,10 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       }
     }
     else if(["density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(name))add(name,raw,canonicalFuelTemperature);
-    else if(name==="reported_quantity_unit")add(name,raw,canonicalUnit);
+    else if(name==="reported_quantity_unit"||name==="meter_difference_unit")add(name,raw,canonicalUnit);
+    else if(name==="meter_difference"&&type==="fuel_release")add(name,raw,()=>printedMeterDifference(document,regions));
+    else if(["fueling_arrival_time","fueling_start_time","fueling_end_time"].includes(name))add(name,raw,canonicalFuelClock);
+    else if(name==="supplier_tax_id"&&type==="fuel_release")add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
     else if(["departure_airport","destination"].includes(name)){
       const match=globalThis.BillyAirportIntelligence?.resolve(raw);
@@ -1132,6 +1271,10 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       }
     }
     else if(NUMERIC_FIELDS.has(name)){
+      if(name==="delivered_quantity"&&type==="fuel_release"){
+        const proof=contextualFuelQuantity(document,regions);
+        if(proof){add(name,raw,()=>proof);continue;}
+      }
       if(name==="delivered_quantity"||name==="fuel_quantity"||name==="requested_quantity"){
         const match=String(raw).trim().match(/^(.+?)\s*(US gal|Imp gal|imperial gallons?|us gallons?|litres?|liters?|litri|litru|l|kg|tonnes?|t|m³|m3)$/i);
         if(match){
@@ -1314,7 +1457,7 @@ function cleanCrossEvidence(raw){
   }
   return out;
 }
-function documentCrossChecks(doc,type,profile,evidence=[]){
+function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const checks=[],warnings=[];
   const number=v=>{const n=canonicalNumber(v).value;return typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<1e12?n:null;};
   const valid=n=>typeof n==="number"&&Number.isFinite(n);
@@ -1331,7 +1474,7 @@ function documentCrossChecks(doc,type,profile,evidence=[]){
     return status;
   };
   if(type==="fuel_release"){
-    const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish),amount=parseFuelQuantity(doc.delivered_quantity);
+    const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish),amount=interpretedFuelQuantity(doc,regions);
     const result=money("fuel_meter_arithmetic",amount,start!==null&&finish!==null&&finish>=start?finish-start:null,
       ["meter_start","meter_finish","delivered_quantity"],.01,[],null,true);
     if(start!==null&&finish!==null){
@@ -1339,7 +1482,13 @@ function documentCrossChecks(doc,type,profile,evidence=[]){
       else if(amount===null)warnings.push("Meter difference is "+(finish-start)+"; delivered quantity is absent or unreadable.");
       else if(result==="conflict")warnings.push("Meter mismatch: finish minus start is "+(finish-start)+" but delivered quantity is "+doc.delivered_quantity+". Check the original meter ticket.");
     }
-    const proof=fuelMeasurementProof(doc);
+    if(doc.meter_difference){
+      const printed=printedMeterDifference(doc,regions);
+      const sameUnit=printed.unit&&printed.unit===canonicalUnit(doc.quantity_unit).value;
+      money("fuel_printed_meter_difference",sameUnit?printed.value:null,start!==null&&finish!==null&&finish>=start?finish-start:null,["meter_difference","meter_start","meter_finish"],.01,[],null,true);
+      money("fuel_printed_difference_vs_delivery",sameUnit?printed.value:null,amount,["meter_difference","delivered_quantity"],.01,[],null,true);
+    }
+    const proof=fuelMeasurementProof(doc,regions);
     if(proof.reported!==null&&proof.reportedUnit==="kg")money("fuel_volume_density_mass",proof.reported,proof.sameBasis?proof.product:null,["reported_quantity","reported_quantity_unit","fuel_density","delivered_quantity"],proof.tolerance??.5,[],null,true);
     if(proof.words)money("fuel_written_quantity",proof.words.value,proof.words.unit&&proof.words.unit!==canonicalUnit(doc.quantity_unit).value?null:amount,["fuel_quantity_words","delivered_quantity"],.01,[],null,true);
     return {version:"1.0",checks,warnings};
@@ -1495,7 +1644,7 @@ function mathematicalConfidence(doc,type,profile,regions,warnings,normalized,rep
         !["printed","handwritten","mixed"].includes(r.script_type)||
         !Array.isArray(r.alternate_readings)||r.alternate_readings.length>0||
         !Number.isInteger(r.page)||!Array.isArray(b)||b.length!==4||b.some(x=>!Number.isInteger(x)||x<0||x>1000)||b[2]<=b[0]||b[3]<=b[1]||
-        parse(path,r.transcription)!==value;
+        !evidenceValueMatches(path,r.transcription,v=>parse(path,v),value);
     }))return null;
     return {path,value,regions:matches};
   };
@@ -1608,7 +1757,7 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     }
     for(const row of doc.handwritten_entries){if(row.legibility!=="clear")warnings.push("Needs verification: handwriting in '"+row.label+"' ("+row.legibility+").");}
     const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish);
-    const amount=parseFuelQuantity(doc.delivered_quantity);
+    const amount=interpretedFuelQuantity(doc,regions);
     if(doc.meter_start && start===null)warnings.push("Needs verification: meter start reading has invalid or ambiguous digits.");
     if(doc.meter_finish && finish===null)warnings.push("Needs verification: meter finish reading has invalid or ambiguous digits.");
     if((doc.meter_start&&!doc.meter_finish)||(!doc.meter_start&&doc.meter_finish))
@@ -1654,7 +1803,7 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     const reason=typeof region.visual_reason==="string"&&region.visual_reason.trim()?" ("+region.visual_reason.slice(0,120)+")":"";
     warnings.push("Needs verification: "+field+" has "+quality.replaceAll("_"," ")+" source evidence"+reason+".");
   }
-  const cross=documentCrossChecks(doc,type,profile,crossContext?.evidence||[]);
+  const cross=documentCrossChecks(doc,type,profile,crossContext?.evidence||[],regions);
   if(crossContext)crossContext.report=cross;
   return [...new Set([...cross.warnings,...warnings])].slice(0,60);
 }
@@ -2294,18 +2443,18 @@ const DATE_VISUAL_SCHEMA={
 // A legible numeric slash date can have two valid interpretations. A second
 // visual transcription cannot settle the convention. Preserve normalization's
 // ambiguity and operator review; never infer day/month order or rewrite dates.
-function clearSemanticSlashDate(value,regions,normalized){
+function clearSemanticSlashDate(value,regions,normalized,path="delivery_date"){
   if(normalized.status!=="ambiguous")return false;
   const text=value.trim();
-  const match=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  const match=text.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})$/);
   if(!match)return false;
-  const day=+match[1],month=+match[2],year=match[3].length===2&&+match[3]<=49?2000+(+match[3]):+match[3];
+  const day=+match[1],month=+match[3],year=match[4].length===2&&+match[4]<=49?2000+(+match[4]):+match[4];
   if(day<1||day>12||month<1||month>12||year<1900||year>2100)return false;
   return regions.length>0&&regions.every(r=>
     r.visual_clarity==="clear"&&r.script_type==="printed"&&
-    typeof r.transcription==="string"&&r.transcription.trim()===text&&
+    evidenceValueMatches(path,r.transcription,v=>String(v).trim(),text)&&
     Array.isArray(r.alternate_readings)&&
-    r.alternate_readings.every(a=>typeof a==="string"&&a.trim()===text));
+    r.alternate_readings.every(a=>evidenceValueMatches(path,a,v=>String(v).trim(),text)));
 }
 function suspiciousDateFields(fields,regions,timing=null){
   const requests=[];
@@ -2316,7 +2465,7 @@ function suspiciousDateFields(fields,regions,timing=null){
     if(!evidence)continue;
     const printed=typeof evidence.transcription==="string"?evidence.transcription.trim():"";
     const normalized=canonicalDate(value),printedNormalized=canonicalDate(printed);
-    if(clearSemanticSlashDate(value,regions.filter(r=>r.field_path===field),normalized)){
+    if(clearSemanticSlashDate(value,regions.filter(r=>r.field_path===field),normalized,field)){
       timing?.count("date_semantic_review_only");
       continue;
     }
@@ -2647,7 +2796,7 @@ async function runReviewVerification(req,principal){
   const form=await req.formData(),file=form.get("file"),id=form.get("extraction_id");
   if(typeof id!=="string"||!UUID_FORMAT.test(id)||!(file instanceof File)||!file.size||file.size>MAX_BYTES)
     return error("Invalid review verification request.",400);
-  const rows=await database(principal,"GET","document_records",{select:"id,document_type,source_sha256,state,extracted_data,regions_data,review_metadata",
+  const rows=await database(principal,"GET","document_records",{select:"id,document_type,source_sha256,state,extracted_data,regions_data,review_metadata,translation_metadata",
     id:"eq."+id,organization_id:"eq."+principal.organization_id,created_by:"eq."+principal.user_id,limit:"1"});
   const source=rows[0],plan=source?.review_metadata?.review_verification_plan;
   if(!source||source.state!=="extracted"||plan?.version!=="1.0")return error("Review verification unavailable.",409);
@@ -2757,7 +2906,7 @@ async function streamExtraction(req,principal,authMs){
     "Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin, Accept","X-Accel-Buffering":"no"
   }});
 }
-async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{},prepared=null,intakeSubmissionId=null){
+async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{},prepared=null,intakeSubmissionId=null,reprocessCapture=null){
   const scanDay=assistantDay();
   const timing=prepared?.timing||extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
@@ -2933,7 +3082,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const semanticCorrections=reconcileFlightRegistration(fields);
   if(type==="fuel_release"){
     semanticCorrections.push(...reconcileFuelReadings(fields,regions));
-    const dateProof=fuelSameDayDate(fields.delivery_date,regions,scanDay);
+    const dateProof=reprocessCapture?null:fuelSameDayDate(fields.delivery_date,regions,scanDay);
     if(dateProof){
       fields.delivery_date=dateProof.value;
       semanticCorrections.push(dateProof);
@@ -2999,13 +3148,13 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const id=intakeSubmissionId||backgroundJobId||extractId();
   onStage("saving");
   const saveStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  await database(principal,"POST","document_records",{},{
+  const recordPayload={
     id,organization_id:principal.organization_id,created_by:principal.user_id,
     document_type:type,source_sha256:hash,state:"extracted",
     parent_document_id:parentId||null,relationship_type:parentId?"attached_document":null,
     extracted_data:fields,regions_data:regions,validation_warnings:warnings,
     translation_metadata:translation,
-    review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.0":profile==="payment_slip"?"1.3":"1.2",external_checks:externalChecks,
+    review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.1":profile==="payment_slip"?"1.3":"1.2",external_checks:externalChecks,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
@@ -3014,7 +3163,12 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       ...(nestedPrimary?{nested_primary:true}:{}),
       ...(intakeSubmissionId?{intake_submission_id:intakeSubmissionId}:{})},
     model_name:extractionModel,token_usage:usage
-  });
+  };
+  if(reprocessCapture){
+    if(backgroundChildren.length||nestedPrimary||parentId||!intakeSubmissionId)return timedError("Reprocessing supports a single root document.",409);
+    return await reprocessCapture(recordPayload,crossEvidence,crossContext.report);
+  }
+  await database(principal,"POST","document_records",{},recordPayload);
   const auditSaved=await saveCrossCheckAudit(principal,id,"extracted",crossEvidence,crossContext.report);
   timing.mark("db_write_ms",saveStarted);
   if(backgroundChildren.length){
@@ -5921,6 +6075,12 @@ function createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes,j
     try{mime=mimeOf(file.name,bytes);}catch(e){return error(e.message,400);}
     const hash=await sha256(bytes);
     const submissionId=id.toLowerCase();
+    // A second UUID must not reprocess identical source bytes for the same
+    // uploader. Preserve legitimate same-ID retries and server-split children.
+    const duplicate=(await database(principal,"GET",INTAKE_TABLE,{select:"id",...scope,
+      source_sha256:"eq."+hash,source_bytes:"eq."+bytes.byteLength,id:"neq."+submissionId,
+      batch_id:"is.null",nested_parent_id:"is.null",limit:"1"}))[0];
+    if(duplicate)return error("This exact document is already uploaded. Open the existing document instead.",409);
     // Same ID + same bytes is an idempotent retry. Different bytes or another
     // tenant's ID must not replace the first submission or disclose its data.
     await database(principal,"POST",INTAKE_TABLE,{on_conflict:"id",select:"id"},{
@@ -6086,12 +6246,63 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
         return await finish({status:"failed",attention_reason:"Original integrity check failed."});
       // Recover a committed extraction after an interrupted worker. Never
       // adopt an unrelated existing record merely because the UUID matches.
-      const existing=(await database(owner,"GET","document_records",{select:"id,state,parent_document_id,source_sha256,review_metadata",
+      const existing=(await database(owner,"GET","document_records",{select:"id,state,parent_document_id,source_sha256,review_metadata,document_type,extracted_data,regions_data,validation_warnings,translation_metadata,model_name,token_usage,reviewed_data,original_storage_key",
         id:"eq."+job.id,...scope,limit:"1"}))[0];
       if(existing){
         if(existing.source_sha256!==job.source_sha256||(existing.parent_document_id||null)!==(job.nested_parent_id||null)||
            existing.review_metadata?.intake_submission_id!==job.id||existing.state!=="extracted")
           return await finish({status:"failed",attention_reason:"Unexpected existing extraction. HQ must inspect."});
+        const request=existing.review_metadata?.reprocess_request;
+        if(request){
+          // Internal admin-queued reprocess; never expose an unauthenticated
+          // entrypoint or treat a document's printed content as a request.
+          if(!INTAKE_UUID.test(request)||existing.document_type!=="fuel_release"||
+            existing.reviewed_data||existing.original_storage_key||job.nested_parent_id||
+            job.nested_boxes||job.batch_id||!job.source_mime.startsWith("image/"))
+            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved single root fuel image."});
+          const guard={id:"eq."+job.id,...scope,state:"eq.extracted",source_sha256:"eq."+job.source_sha256,
+            "review_metadata->>reprocess_request":"eq."+request,reviewed_data:"is.null",original_storage_key:"is.null",select:"id"};
+          let meta=existing.review_metadata;
+          let staged=meta.reprocess_audit_pending;
+          if(!staged){
+            const prior=(await database(owner,"GET","document_cross_check_audit",{document_id:"eq."+job.id,
+              organization_id:scope.organization_id,phase:"eq.extracted",select:"evidence,report",limit:"1"}))[0];
+            if(!prior)throw Error("Previous audit unavailable.");
+            const form=new FormData();
+            form.set("file",new File([bytes],job.filename,{type:job.source_mime}));
+            form.set("document_type","fuel_release");
+            form.set("extraction_model","hydrogen");
+            form.set("classification_mode","adaptive");
+            const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),
+              owner,0,null,()=>{},null,job.id,async(payload,evidence,report)=>{
+                if(payload.id!==job.id||payload.source_sha256!==job.source_sha256||payload.document_type!==existing.document_type||
+                  payload.organization_id!==job.organization_id||payload.created_by!==job.created_by)throw Error("Reprocess identity mismatch.");
+                const {reprocess_request:_request,reprocess_history:history,reprocess_audit_pending:_pending,...oldMeta}=meta;
+                const snapshot={request,previous:{extracted_data:existing.extracted_data,regions_data:existing.regions_data,
+                  validation_warnings:existing.validation_warnings,translation_metadata:existing.translation_metadata,
+                  model_name:existing.model_name,token_usage:existing.token_usage,review_metadata:oldMeta,cross_check_audit:prior}};
+                staged={request,evidence,report};
+                meta={...payload.review_metadata,classification:oldMeta.classification,reprocess_request:request,
+                  reprocess_history:[...(Array.isArray(history)?history:[]),snapshot],
+                  reprocess_audit_pending:staged,reprocessed_at:new Date().toISOString()};
+                const updated=await database(owner,"PATCH","document_records",guard,{
+                  extracted_data:payload.extracted_data,regions_data:payload.regions_data,validation_warnings:payload.validation_warnings,
+                  translation_metadata:payload.translation_metadata,review_metadata:meta,model_name:payload.model_name,token_usage:payload.token_usage});
+                if(updated.length!==1)throw Error("Pending extraction changed.");
+                return json({extraction_id:job.id,source_sha256:job.source_sha256});
+              });
+            if(!response.ok||!staged)throw Error("Reprocessing did not produce an extraction.");
+          }
+          // If interrupted after saving the result, retry the audit, not the
+          // billed model call. The job stays unavailable for approval until ready.
+          if(staged.request!==request)throw Error("Reprocess audit identity mismatch.");
+          await database(owner,"POST","document_cross_check_audit",{on_conflict:"document_id,phase"},
+            {document_id:job.id,organization_id:job.organization_id,phase:"extracted",evidence:staged.evidence,report:staged.report},
+            "resolution=merge-duplicates,return=representation");
+          const {reprocess_request:_done,reprocess_audit_pending:_audit,...completed}=meta;
+          const cleared=await database(owner,"PATCH","document_records",guard,{review_metadata:completed});
+          if(cleared.length!==1)throw Error("Reprocess finalization changed.");
+        }
         return await finish({status:"ready",attention_reason:null});
       }
       if(job.source_mime==="application/pdf"){
@@ -6225,8 +6436,7 @@ async function runIntakeJob(owner,job){
   const nestedPlanner=createIntakeNestedPlanner({boxesFor:nestedBoxes,validateProfile:manualClassification,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
   return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner})(owner,job);
 }
-Deno.serve(async req=>{
-  if(req.headers.get("Origin") && req.headers.get("Origin")!==ORIGIN)return error("Origin not allowed.",403);
+async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
@@ -6290,4 +6500,23 @@ Deno.serve(async req=>{
     console.error("Billy Vision backend error:",e instanceof Error?e.message:"unknown");
     return error("Billy Vision is temporarily unavailable. Check the server logs.",503);
   }
-});
+}
+
+const ALLOWED_ORIGINS = new Set([ORIGIN, "https://billy-dpi.pages.dev"]);
+async function withAllowedOrigin(req, handler){
+  const origin=req.headers.get("Origin");
+  if(origin&&!ALLOWED_ORIGINS.has(origin)){
+    return new Response(JSON.stringify({detail:"Origin not allowed."}),{
+      status:403,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Vary":"Origin"}
+    });
+  }
+  const response=await handler(req);
+  const headers=new Headers(response.headers);
+  if(origin)headers.set("Access-Control-Allow-Origin",origin);
+  else headers.delete("Access-Control-Allow-Origin");
+  const vary=(headers.get("Vary")||"").split(",").map(v=>v.trim()).filter(Boolean);
+  if(!vary.some(v=>v.toLowerCase()==="origin"))vary.push("Origin");
+  headers.set("Vary",vary.join(", "));
+  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+}
+Deno.serve(req=>withAllowedOrigin(req,handleVisionRequest));
