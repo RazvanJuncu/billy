@@ -355,41 +355,48 @@
     compact.append(intro);
     if(group){
       const section=create("section","ramp-attachment-group");
-      section.append(create("h4","ramp-heading",result.parent_document_id?"Attached to invoice":"Document group"));
-      const fmtMoney=x=>x?.amount!==null&&x?.amount!==undefined&&x.currency?String(x.amount.toFixed(2))+" "+x.currency:"Amount not verified";
+      section.setAttribute("aria-label","Document relationships");
+      const fmtMoney=x=>Number.isFinite(x?.amount)&&x.currency?
+        new Intl.NumberFormat(undefined,{style:"currency",currency:x.currency}).format(x.amount):"Amount unverified";
       for(const child of group.children||[]){
+        if(result.parent_document_id&&child.id!==result.extraction_id)continue;
         const p=child.payment,i=child.invoice;
         const row=create("div","ramp-attachment-row");
-        if(result.parent_document_id&&child.id!==result.extraction_id)continue;
-        if(!p)row.append(create("p","ramp-intro","Attachment "+child.slot+" · "+child.status.replaceAll("_"," ")));
-        else{
-          row.append(create("p","ramp-profile",(p.profile||"attachment").replaceAll("_"," ")+" · "+fmtMoney(p)));
-          if(p.vendor)row.append(create("p","ramp-intro",p.vendor));
-          if(p.card_last4)row.append(create("p","ramp-intro","Card •••• "+p.card_last4));
-          if(p.issue_date||p.printed_date)row.append(create("p","ramp-intro","Date: "+(p.issue_date||p.printed_date+" (verify order)")));
-          if(p.transaction_reference)row.append(create("p","ramp-intro","Reference: "+p.transaction_reference));
-          if(p.authorization_code)row.append(create("p","ramp-intro","Authorization: "+p.authorization_code));
-          if(p.transaction_type||p.transaction_status)row.append(create("p","ramp-intro",[p.transaction_type,p.transaction_status].filter(Boolean).join(" · ")));
-          const state={proposed:"Same-photo amount, currency and date match. Proposed link only.",conflict:"Payment evidence conflicts; inspect both documents.",needs_review:"Payment match requires review.",multiple_candidates:"Multiple possible payments; review the correct one.",not_applicable:"Separate attached document."};
-          row.append(create("p","ramp-intro",state[child.candidate]||"Review attachment evidence."));
-          if(i)row.append(create("p","ramp-intro","Parent: "+[fmtMoney(i),i.registration,i.flight,i.airport].filter(Boolean).join(" · ")));
-        }
-        section.append(row);
+        const header=create("div","ramp-attachment-header");
+        const name=result.parent_document_id?"Attached to invoice":p?.profile==="payment_slip"?"Attached payment slip":
+          p?"Attached "+p.profile.replaceAll("_"," "):"Attachment "+child.slot;
+        header.append(create("span","ramp-attachment-title",name));
+        if(p)header.append(create("span","ramp-attachment-amount",fmtMoney(p)));
+        row.append(header);
+        const status={proposed:"Payment match proposed",conflict:"Payment evidence conflicts",needs_review:"Payment match needs review",
+          multiple_candidates:"Multiple possible payments",not_applicable:"Separate attachment"};
+        const dateUnresolved=p?.profile==="payment_slip"&&(!p.issue_date||!i?.issue_date);
+        const statusText=!p?String(child.status||"pending").replaceAll("_"," "):
+          child.candidate==="needs_review"&&dateUnresolved?"Payment date needs confirmation":
+          status[child.candidate]||"Review attachment";
+        const detail=[p?.card_last4?"Card •••• "+p.card_last4:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
+        const meta=create("div","ramp-attachment-meta");
+        if(detail)meta.append(create("span","ramp-attachment-context",detail));
+        const tone=child.candidate==="conflict"?"conflict":child.candidate==="proposed"?"proposed":
+          ["needs_review","multiple_candidates"].includes(child.candidate)?"attention":"neutral";
+        const indicator=create("span","ramp-attachment-status ramp-attachment-"+tone,statusText);
+        meta.append(indicator);
+        row.append(meta);section.append(row);
       }
-      if(groupBlocked)section.append(create("p","ramp-intro",result.parent_document_id?"You can inspect this attachment now. Approve and archive the parent before approving it.":"Finish processing or resolve attention on attachments, then reopen this review."));
-      compact.append(section);
+      if(section.childElementCount)compact.append(section);
     }
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
       "Billy checked "+externalChecks.length+" unclear public reference(s) online. Review original and sources where needed."));
     // Category is accounting context, independent of the extraction schema.
     const categoryOptions=[["fuel","Fuel"],["handling","Handling"],["taxi","Taxi"],["city_tax","City tax"],["catering","Catering"],["hotel","Hotel"],["pax_gifts","PAX gifts"],["parking","Parking"],["crew_expenses","Crew expenses"],["aircraft_supplies","Aircraft supplies"],["other","Other"],["unknown","Unassigned"]];
-    const categoryAllowed=!!result.classification&&type==="invoice"&&!["supplier_statement","generic_document"].includes(profile);
+    const attachedPayment=profile==="payment_slip"&&!!result.parent_document_id;
+    const categoryAllowed=!!result.classification&&type==="invoice"&&!attachedPayment&&!["supplier_statement","generic_document"].includes(profile);
     const suggestedCategory=categoryOptions.some(([key])=>key===result.classification?.expense_category)?result.classification.expense_category:"unknown";
     let reviewedCategory=categoryAllowed?(profile==="payment_slip"?"":suggestedCategory):null;
     let categorySelect=null;
     if(result.classification){
       const title=profile.replaceAll("_"," ").replace(/\b\w/g,letter=>letter.toUpperCase());
-      compact.append(create("p","ramp-profile",categoryAllowed?title:title+" · "+suggestedCategory.replaceAll("_"," ")));
+      compact.append(create("p","ramp-profile",categoryAllowed||attachedPayment?title:title+" · "+suggestedCategory.replaceAll("_"," ")));
     }
     if(categoryAllowed){
       const wrapper=create("div","ramp-category-row");
