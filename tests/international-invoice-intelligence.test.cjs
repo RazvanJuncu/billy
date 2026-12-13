@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const read=p=>fs.readFileSync(path.join(__dirname,"..",p),"utf8");
 const edge=read("supabase/functions/billy-vision/index.ts"),ctx={};
 vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
-  "\nthis.number=canonicalNumber;this.parse=parseAmount;this.normalize=normalizeDocument;this.check=documentCrossChecks;this.tax=taxIdAssessment;this.move=reconcileHandlingMovement;this.station=handlingStationCandidate;",ctx);
+  "\nthis.number=canonicalNumber;this.parse=parseAmount;this.normalize=normalizeDocument;this.check=documentCrossChecks;this.tax=taxIdAssessment;this.move=reconcileHandlingMovement;this.station=handlingStationCandidate;this.markerRequests=missingVatMarkerRegions;this.recoverMarkers=applyRecoveredVatMarkers;",ctx);
 test("Strict Swiss grouped amounts work in the canonical parser and legacy fuel amount path",()=>{
   for(const raw of ["1'241.80","1’241.80","1ʼ241.80","CHF 1'241.80","1'241.80 CHF","1 241,80","1.241,80","1,241.80"]){
     assert.equal(ctx.number(raw).value,1241.8,raw);
@@ -110,4 +110,40 @@ test("Explicit exemption remains distinct from genuine zero rating and is restor
   assert.equal(ctx.normalize(doc,"invoice","handling_invoice",noMarker).line_items[0].values.vat_treatment,"zero_rate");
   assert.equal(ctx.normalize({...doc,notes:[]},"invoice","handling_invoice",r).line_items[0].values.vat_treatment,"zero_rate");
   assert.equal(doc.lines[0].vat_rate,"0%");
+});
+
+test("Missing VAT marker is flagged and only localized positive reread restores exemption",()=>{
+  const {d,r}=mixedVatSample();
+  d.notes=[") VAT exempted in accordance with Article 23"];
+  for(let i=0;i<4;i++){d.lines[i].vat_rate="";r[i+1].transcription="";}
+  const before=ctx.normalize(d,"invoice","handling_invoice",r);
+  assert.equal(before.issues.filter(i=>i.code==="vat_marker_missing").length,4);
+  assert.equal(before.fields["lines[4].vat_rate"].status,"ambiguous");
+  const requests=ctx.markerRequests(d,r);
+  assert.equal(requests.length,4);
+  assert.equal(ctx.recoverMarkers(d,r,requests,requests.map(x=>({field_path:x.field_path,page:x.page,value:"*",clarity:"unclear"}))).length,0);
+  assert.equal(ctx.recoverMarkers(d,r,requests,requests.map(x=>({field_path:x.field_path,page:x.page,value:"*",clarity:"clear"}))).length,4);
+  const after=ctx.normalize(d,"invoice","handling_invoice",r);
+  assert.equal(after.fields["lines[4].vat_rate"].value,8.1);
+  assert.equal(after.line_items[0].values.vat_treatment,"exempt");
+  assert.equal(after.issues.filter(i=>i.code==="vat_marker_missing").length,0);
+  assert.equal(d.notes[0],") VAT exempted in accordance with Article 23");
+  const unresolved=r.map(x=>({...x,visual_reason:null}));
+  assert.equal(ctx.normalize(d,"invoice","handling_invoice",unresolved).fields["lines[4].vat_rate"].status,"ambiguous");
+});
+test("Missing marker recovery requires aligned localized tax heading and a matching exemption note",()=>{
+  const {d,r}=mixedVatSample();
+  d.lines[0].vat_rate="";r[1].transcription="";
+  assert.equal(ctx.markerRequests({...d,notes:[]},r).length,0);
+  assert.equal(ctx.markerRequests(d,r.map((x,i)=>i===1?{...x,box_2d:[150,100,170,130]}:x)).length,0);
+  assert.equal(ctx.markerRequests(d,r.filter(x=>x.field_path!=="vat_column_heading")).length,0);
+});
+test("A localized POS transaction date provides a canonical payment date without changing raw data",()=>{
+  const d={issue_date:"01.12.2026",currency:"CHF",grand_total:"875.00"};
+  const r=[vatRegion("issue_date",d.issue_date,[100,100,120,200])];
+  assert.equal(ctx.normalize(d,"invoice","payment_slip",r).values.payment_date,"2026-12-01");
+  assert.equal(d.payment_date,undefined);
+  assert.equal(ctx.normalize(d,"invoice","payment_slip",[]).values.payment_date,undefined);
+  assert.equal(ctx.normalize(d,"invoice","handling_invoice",r).values.payment_date,undefined);
+  assert.equal(ctx.normalize({...d,payment_date:"02.12.2026"},"invoice","payment_slip",r).values.payment_date,"2026-12-02");
 });
