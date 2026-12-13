@@ -72,3 +72,42 @@ test("Payment date is distinct and business review fields are exposed",()=>{
   assert.equal(read("site/airport-intelligence.js"),read("supabase/functions/billy-vision/airport-intelligence.js"));
   assert.match(read("site/ramp-review.js"),/Checksum-valid alternatives/);
 });
+
+const vatRegion=(field_path,transcription,box_2d,page=1)=>({field_path,transcription,box_2d,page,visual_clarity:"clear",script_type:"printed",alternate_readings:[]});
+function mixedVatSample(){
+  const lines=[320,682,5,154.8,74].map((net,i)=>({net_amount:String(net),quantity:"1",unit_price:String(net),vat_rate:i===4?"8.1":"*"}));
+  const d={vat_column_heading:"VAT",currency:"CHF",subtotal:"1'235.80",vat_total:"6.00",grand_total:"1'241.80",lines,notes:["*) VAT exempted in accordance with Article 23"]};
+  const r=[vatRegion("vat_column_heading","VAT",[100,900,120,950]),...lines.map((l,i)=>vatRegion("lines["+i+"].vat_rate",l.vat_rate,[150+i*30,908,170+i*30,944]))];
+  return {d,r};
+}
+test("A bare decimal VAT rate in a generic tax column needs localized aligned header, marked exemptions and consistent independent totals",()=>{
+  const {d,r}=mixedVatSample();
+  const n=ctx.normalize(d,"invoice","handling_invoice",r);
+  assert.equal(n.fields["lines[4].vat_rate"].value,8.1);
+  assert.equal(n.fields["lines[4].vat_rate"].raw,"8.1");
+  assert.equal(n.fields["lines[4].vat_rate"].unit,"%");
+  assert.equal(n.fields["lines[4].vat_rate"].resolution,"tax_column_and_invoice_arithmetic");
+  assert.equal(n.line_items[0].values.vat_treatment,"exempt");
+  assert.equal(n.line_items[0].values.vat_rate,undefined);
+  assert.equal(n.line_items[0].derived.basis,"explicit_exemption_and_net_amount");
+  assert.ok(["consistent","rounding"].includes(ctx.check(d,"invoice","handling_invoice",[],r).checks.find(c=>c.id==="invoice_mixed_vat_expected").status));
+  for(const [doc,regions] of [[d,[]],[d,r.slice(1)],[d,r.map((x,i)=>i===5?{...x,page:2}:x)],[d,r.map((x,i)=>i===5?{...x,box_2d:[270,500,290,540]}:x)],[{...d,vat_total:"8.10",grand_total:"1243.90"},r],[{...d,notes:[]},r],[{...d,lines:d.lines.map((l,i)=>i===0?{...l,vat_rate:null}:l)},r]]){
+    assert.equal(ctx.normalize(doc,"invoice","handling_invoice",regions).fields["lines[4].vat_rate"].status,"ambiguous");
+  }
+  assert.equal(d.lines[4].vat_rate,"8.1");
+});
+test("Explicit rate headings support bare integers, generic VAT labels do not turn tax codes into rates",()=>{
+  const d={currency:"EUR",vat_column_heading:"VAT %",lines:[{net_amount:"100",vat_rate:"19"}]};
+  const r=[vatRegion("vat_column_heading","VAT %",[100,900,120,950]),vatRegion("lines[0].vat_rate","19",[150,908,170,944])];
+  assert.equal(ctx.normalize(d,"invoice","generic_invoice",r).fields["lines[0].vat_rate"].value,19);
+  assert.equal(ctx.normalize({...d,vat_column_heading:"VAT"}, "invoice","generic_invoice",[ {...r[0],transcription:"VAT"},r[1]]).fields["lines[0].vat_rate"].status,"ambiguous");
+});
+test("Explicit exemption remains distinct from genuine zero rating and is restored only from localized marker evidence",()=>{
+  const {d,r}=mixedVatSample();
+  const doc={...d,lines:d.lines.map((l,i)=>i===0?{...l,vat_rate:"0%"}:l)};
+  assert.equal(ctx.normalize(doc,"invoice","handling_invoice",r).line_items[0].values.vat_treatment,"exempt");
+  const noMarker=r.map((x,i)=>i===1?{...x,transcription:"0%"}:x);
+  assert.equal(ctx.normalize(doc,"invoice","handling_invoice",noMarker).line_items[0].values.vat_treatment,"zero_rate");
+  assert.equal(ctx.normalize({...doc,notes:[]},"invoice","handling_invoice",r).line_items[0].values.vat_treatment,"zero_rate");
+  assert.equal(doc.lines[0].vat_rate,"0%");
+});
