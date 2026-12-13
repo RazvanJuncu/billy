@@ -205,3 +205,18 @@
 .ramp-category-select{flex:1;min-width:0;max-width:100%;padding:9px 12px;border:1px solid #474d51;border-radius:7px;background:#25292c;color:#f1f2f3;font:inherit;font-size:13px;color-scheme:dark;cursor:pointer}
 .ramp-category-select.ramp-category-pending{border-color:#ebc66a;color:#ebc66a}
 .ramp-category-select:focus-visible{outline:2px solid #72aff4;outline-offset:2px}
+
+
+/* Document relationships: two compact lines, with extracted fields kept in jars. */
+.ramp-attachment-group{display:grid;gap:8px;margin:0 0 14px}
+.ramp-attachment-row{padding:10px 12px;border:1px solid #34383b;border-radius:10px;background:#1a1d1f;min-width:0}
+.ramp-attachment-header,.ramp-attachment-meta{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
+.ramp-attachment-header{font-size:13px;font-weight:650;line-height:1.35;color:#f1f2f3}
+.ramp-attachment-amount{font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
+.ramp-attachment-meta{margin-top:5px;font-size:11px;line-height:1.4;color:#aaaeb3}
+.ramp-attachment-context{min-width:0;overflow-wrap:anywhere}
+.ramp-attachment-status{display:inline-flex;align-items:center;gap:5px;color:#b6bcc2}
+.ramp-attachment-status:before{content:"";width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:currentColor}
+.ramp-attachment-attention{color:#ebc66a}
+.ramp-attachment-conflict{color:#e67872}
+.ramp-attachment-proposed{color:#75c79b}

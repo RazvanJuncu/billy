@@ -374,3 +374,18 @@ test("Accounting category can be reviewed without changing the extraction profil
   assert.match(ramp,/!categoryAllowed\|\|!!reviewedCategory/);
   assert.match(review,/reviewed_category:window\.BillyReview/);
 });
+
+
+test("Attached payment reviews keep a compact relationship summary and no independent expense category",()=>{
+  const a=ramp.indexOf("    if(group){"),b=ramp.indexOf("    if(externalChecks.length)",a);
+  assert.ok(a>=0&&b>a);
+  const group=ramp.slice(a,b);
+  assert.match(group,/ramp-attachment-header/);
+  assert.match(group,/ramp-attachment-meta/);
+  assert.match(group,/Payment date needs confirmation/);
+  assert.doesNotMatch(group,/ramp-heading|p\.authorization_code|p\.transaction_reference|p\.vendor/);
+  assert.match(ramp,/const attachedPayment=profile==="payment_slip"&&!!result\.parent_document_id/);
+  assert.match(ramp,/const categoryAllowed=[^;]+&&!attachedPayment/);
+  assert.match(ramp,/readyToApprove=\(\)=>!busy&&allResolved\(\)&&!groupBlocked/);
+  assert.match(ramp,/Approve and archive the parent first/);
+});
