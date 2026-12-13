@@ -360,3 +360,22 @@ test("Intake child claims allow extracted parents without broadening approval or
   assert.ok(backend.includes('if(!parents[0]?.original_storage_key)return error("Approve and archive the parent'));
   assert.ok(backend.includes('if(group&&!group.ready)return error("Finish processing'));
 });
+
+
+test("A verified cropped overlay can target its foreground without suppressing independent paper boundaries",()=>{
+  const start=backend.indexOf("function nestedCropClassification(");
+  const end=backend.indexOf("function manualClassification(",start);
+  assert.ok(start>=0&&end>start);
+  const target=vm.runInNewContext(backend.slice(start,end)+"\n;nestedCropClassification",{PROFILE_NAMES:["payment_slip","handling_invoice","unknown"]});
+  const c={status:"confident",profile:"payment_slip",multiple_documents_visible:true,documents:[],nested_documents:[]};
+  const resolved=target(c,"payment_slip");
+  assert.equal(resolved.multiple_documents_visible,false);
+  assert.equal(resolved.original_multiple_documents_visible,true);
+  assert.equal(resolved.nested_crop_background_visible,true);
+  assert.equal(c.multiple_documents_visible,true);
+  for(const [input,hint] of [[c,null],[c,"handling_invoice"],[{...c,status:"ambiguous"},"payment_slip"],[{...c,documents:[{}]},"payment_slip"],[{...c,nested_documents:[{}]},"payment_slip"],[{...c,documents:undefined},"payment_slip"]]){
+    assert.equal(target(input,hint),input);
+  }
+  assert.ok(backend.includes('intakeSubmissionId&&parentId?form.get("nested_child_hint"):null'));
+  assert.ok(backend.includes("Extract ONLY the foreground"));
+});
