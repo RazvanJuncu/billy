@@ -136,7 +136,7 @@ test("Piggy marker only decorates duplicate root families and links to their ori
   assert.match(css,/--billy-duplicate-tone:#656565/);
   assert.match(css,/pointer-events:none/);
   assert.match(css,/#simpleUploaded \.billy-duplicate-wrap\{/);
-  assert.match(html,/documents-index\.js\?v=2\.3\.4/);
+  assert.match(html,/documents-index\.js\?v=2\.3\.5/);
   assert.match(html,/document-preview\.js\?v=1\.5\.5/);
   assert.match(preview,/Duplicate document/);
   assert.match(preview,/Open original/);
@@ -187,12 +187,21 @@ test("All families use a neutral non-record group header, with equal member rows
   const b=node("ticket-b","ticket-a"),p=node("pos","ticket-a");
   const shared=api.familySummary({root,children:[b,p],missingParent:false});
   assert.equal(shared.subtitle,"2 tickets · 1 shared payment");
-  assert.equal(shared.amount,"68.00 CHF");
+  assert.equal(shared.amount,undefined);
   const plain=api.familySummary({root:{...root,__billyRecord:{}},children:[p],missingParent:false});
   assert.equal(plain.subtitle,"2 related documents");
-  assert.equal(plain.amount,"");
+  assert.equal(plain.amount,undefined);
   assert.match(index,/const members=\[root,\.\.\.children\]/);
   assert.match(index,/nested\.hidden=!open/);
   assert.match(css,/\.billy-family-members\[hidden\]\{display:none!important/);
   assert.match(index,/header\.addEventListener\("click",\(\)=>setExpanded\(nested\.hidden\)\)/);
+});
+
+test("Group headers have no exceptional totals and share the external action gutter",()=>{
+  assert.doesNotMatch(index,/billy-family-total/);
+  assert.match(css,/--billy-family-gutter:calc\(var\(--billy-archive-delete-width\) \+ var\(--billy-archive-delete-gap\)\)/);
+  assert.match(css,/\.billy-family-header\{[^}]*width:calc\(100% - var\(--billy-family-gutter\)\)/);
+  assert.match(css,/\.billy-doc-family-group \.simple-document-delete\{[^}]*width:var\(--billy-archive-delete-width\)!important;[^}]*min-height:50px!important/);
+  assert.match(css,/inset:0 var\(--billy-family-gutter\) 0 0!important/);
+  assert.doesNotMatch(index,/header\.append\(.*simple-document-delete/);
 });

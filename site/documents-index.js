@@ -283,7 +283,6 @@
     const count=members.length;
     return {title:missingParent?"Related document · parent unavailable":info.title||"Related documents",
       subtitle:isShared?shared.expense_count+" tickets · 1 shared payment":count+" related document"+(count===1?"":"s"),
-      amount:isShared&&Number.isFinite(shared.amount_minor)?(shared.amount_minor/100).toFixed(2)+" "+shared.currency:"",
       service:info.service||"Unassigned",isShared};
   }
   function familyMemberLabel(node,root,shared){
@@ -309,7 +308,6 @@
     const copy=el("span","billy-family-copy");
     copy.append(el("span","billy-family-title",summary.title),el("span","billy-family-meta",summary.subtitle));
     header.append(serviceIcon(summary.service),copy);
-    if(summary.amount)header.append(el("span","billy-family-total",summary.amount));
     const chevron=el("span","billy-family-chevron","›");chevron.setAttribute("aria-hidden","true");header.append(chevron);
     const nested=el("div","billy-doc-family-children billy-family-members");
     const members=[root,...children].sort((a,b)=>{

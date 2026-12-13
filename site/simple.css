@@ -1601,41 +1601,49 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
   .billy-processing-bubble[data-status="running"] .billy-processing-ring{animation:none!important}
 }
 
-/* Unified, neutral document group. Group heading only expands/collapses;
-   document preview and deletion remain per-record. One continuous surface. */
+/* Unified archive geometry: the same external action column on every row.
+   Group headers have no destructive action, so reserve that column, not a fake X. */
 #simpleUploaded .billy-doc-family.billy-doc-family-group,
 #simpleUploaded .billy-doc-family.billy-doc-family-group:has(.simple-document-delete){
-  background:#191b1d!important;border-radius:8px!important;padding:0!important;gap:0!important;
-  isolation:auto;
+  --billy-family-gutter:calc(var(--billy-archive-delete-width) + var(--billy-archive-delete-gap));
+  position:relative;isolation:isolate;
+  background:transparent!important;border-radius:6px!important;padding:0!important;gap:0!important;
 }
-#simpleUploaded .billy-doc-family.billy-doc-family-group::before{content:none!important;display:none!important}
+#simpleUploaded .billy-doc-family.billy-doc-family-group::before{
+  content:""!important;display:block!important;position:absolute;z-index:-1;pointer-events:none;
+  inset:0 var(--billy-family-gutter) 0 0!important;background:#191b1d;border-radius:6px;
+}
 #simpleUploaded .billy-family-header{
-  display:flex;align-items:center;gap:12px;width:100%;min-height:58px;
-  padding:12px 15px!important;margin:0!important;border:0!important;border-radius:8px!important;
+  display:flex;align-items:center;gap:12px;width:calc(100% - var(--billy-family-gutter));min-height:58px;
+  padding:12px 14px!important;margin:0!important;border:0!important;border-radius:6px!important;
   background:transparent!important;color:inherit!important;box-shadow:none!important;text-align:left;cursor:pointer;
 }
 #simpleUploaded .billy-family-header:focus-visible{outline:1px solid #92999d;outline-offset:-2px}
 #simpleUploaded .billy-family-copy{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
 #simpleUploaded .billy-family-title{font-size:13px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #simpleUploaded .billy-family-meta{font-size:11px;color:#a6a9ac}
-#simpleUploaded .billy-family-total{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 #simpleUploaded .billy-family-chevron{font-size:19px;color:#b9bdc1;line-height:1;flex:none;transition:transform .15s ease}
 #simpleUploaded .billy-family-header[aria-expanded="true"] .billy-family-chevron{transform:rotate(90deg)}
 #simpleUploaded .billy-doc-family-group .billy-family-members{
-  display:flex;flex-direction:column;gap:0!important;padding:0 9px 5px 15px!important;
-  margin:0!important;border:0!important;
+  display:flex;flex-direction:column;gap:var(--billy-archive-delete-gap)!important;
+  padding:var(--billy-archive-delete-gap) 0 0!important;margin:0!important;border:0!important;
 }
 #simpleUploaded .billy-doc-family-group .billy-family-members[hidden]{display:none!important}
-#simpleUploaded .billy-doc-family-group .billy-doc-family-child>.simple-document-item{margin-right:0!important}
-#simpleUploaded .billy-doc-family-group .billy-doc-family-child .simple-document-item{min-height:42px!important;padding:8px 8px!important}
-#simpleUploaded .billy-doc-family-group .simple-document-delete{
-  align-self:center!important;flex:0 0 30px!important;width:30px!important;min-width:30px!important;
-  min-height:32px!important;opacity:.65;background:#292b2d!important;
+#simpleUploaded .billy-doc-family-group .billy-doc-family-child{width:100%;padding:0!important}
+#simpleUploaded .billy-doc-family-group .simple-document-row{gap:var(--billy-archive-delete-gap)!important;align-items:stretch}
+#simpleUploaded .billy-doc-family-group .billy-doc-family-child>.simple-document-item{
+  width:calc(100% - var(--billy-family-gutter))!important;margin-right:var(--billy-family-gutter)!important;
 }
-#simpleUploaded .billy-doc-family-group .simple-document-delete:hover,
-#simpleUploaded .billy-doc-family-group .simple-document-delete:focus-visible{opacity:1}
+#simpleUploaded .billy-doc-family-group .billy-doc-family-child .simple-document-item{
+  min-height:50px!important;padding:12px 14px 12px 22px!important;
+}
+#simpleUploaded .billy-doc-family-group .simple-document-delete{
+  align-self:stretch!important;flex:0 0 var(--billy-archive-delete-width)!important;
+  width:var(--billy-archive-delete-width)!important;min-width:var(--billy-archive-delete-width)!important;
+  min-height:50px!important;border-radius:6px!important;opacity:1;
+}
 @media(max-width:720px){
   #simpleUploaded .billy-family-header{padding:10px 12px!important;gap:8px}
   #simpleUploaded .billy-family-title{white-space:normal;overflow-wrap:anywhere}
-  #simpleUploaded .billy-doc-family-group .billy-family-members{padding-left:8px!important}
+  #simpleUploaded .billy-doc-family-group .billy-doc-family-child .simple-document-item{padding-left:16px!important}
 }
