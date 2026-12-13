@@ -1457,15 +1457,7 @@ function reconcileHandlingMovement(doc,regions){
   return [{field_path:"service_reference",original:null,value:raw,reason:"printed_numeric_movement_reference"},{field_path:"flight_number",original:raw,value:null,reason:"printed_numeric_movement_reference"}];
 }
 function handlingStationCandidate(doc){
-  const catalog=globalThis.BillyAirportIntelligence;
-  const name=String(doc?.supplier_name??"").normalize("NFKC").trim();
-  const city=String(doc?.merchant_city??"").trim();
-  const country=String(doc?.merchant_country??"").trim().toUpperCase();
-  if(!catalog||!city||!country||!/\b(?:airport|aéroport|aeroport|flughafen)\b/i.test(name))return null;
-  const legal=name.replace(/\s+(?:AG|SA|S\.A\.|GmbH|Ltd\.?|PLC|SRL)\.?$/i,"").trim();
-  if(!catalog.fold(legal).split(" ").includes(catalog.fold(city))&&!catalog.fold(legal).includes(" "+catalog.fold(city)))return null;
-  const a=catalog.resolve(legal);
-  return a.status==="resolved"&&a.airport.country===country&&a.airport.icao?a.airport:null;
+  return globalThis.BillyAirportIntelligence?.supplierAirportCandidate(doc)??null;
 }
 function reconcileFuelFlightReference(doc,regions){
   const raw=String(doc.flight_number??"").trim();
