@@ -24,7 +24,7 @@ const invoiceProfiles={
     ["airport_icao","Airport (ICAO)"],["service_date","Service date"]],entries:"Handling charges"},
   taxi_receipt:{title:"Taxi Receipt",fields:[...receiptFields,
     ["service_date","Travel date"],["route_from","From"],["route_to","To"],
-    ["payment_method","Payment method"]],entries:"Transport charges"},
+    ["payment_method","Payment method"],["merchant_city","Merchant city"],["merchant_postcode","Postcode"],["merchant_country","Country (printed)"],["licensing_municipality","Licensing municipality"],["trip_departure_time","Departure (local)"],["trip_arrival_time","Arrival (local)"],["trip_distance_km","Trip distance (km)"],["trip_duration_minutes","Printed trip duration (minutes)"],["tax_rate","VAT rate"],["subtotal","Net total"],["vat_total","VAT total"]],entries:"Transport charges"},
   city_tax_receipt:{title:"City Tax",fields:[...receiptFields,
     ["property_name","Property"],["guest_name","Guest"],["stay_start","Stay from"],
     ["stay_end","Stay to"],["night_count","Taxable nights"],["tax_rate","Tax rate"]],entries:"Tourist tax charges"},
@@ -61,7 +61,7 @@ const invoiceProfiles={
   supplier_statement:{title:"Supplier Statement",fields:invoiceFieldKeys,entries:"Statement entries"},
   generic_document:{title:"Document",fields:receiptFields,entries:"Document rows"}
 };
-const invoiceLineKeys = [["description","Description"],["quantity","Quantity"],["unit_price","Unit price"],["net_amount","Net"],["vat_rate","VAT %"],["vat_amount","VAT"]];
+const invoiceLineKeys = [["description","Description"],["quantity","Quantity"],["unit_price","Unit price"],["net_amount","Net"],["gross_amount","Gross (incl. VAT)"],["vat_rate","VAT %"],["vat_amount","VAT"]];
 const fuelFieldKeys = [["release_number","Release #"],["supplier_name","Fuel supplier"],["supplier_tax_id","Supplier VAT / tax ID"],["fuel_service_operator","Fuel service provider"],["meter_difference","Printed meter difference"],["meter_difference_unit","Meter difference unit"],["fueling_arrival_time","Fuelling arrival (local)"],["fueling_start_time","Fuelling start (local)"],["fueling_end_time","Fuelling finish (local)"],["operator_name","Operator"],["airport","Airport"],["aircraft_registration","Registration"],["flight_number","Flight"],["delivery_date","Delivery date"],["fuel_type","Fuel type"],["requested_quantity","Requested fuel"],["delivered_quantity","Delivered fuel"],["quantity_unit","Unit"],["truck_identifier","Truck"],["fueler_name","Fueler"],["receiver_name","Receiver"],["meter_start","Meter start"],["meter_finish","Meter finish"],["fuel_density","Fuel density (unit)"],["density_temperature","Density reference temperature"],["fuel_temperature","Fuel temperature"],["delivered_volume_temperature","Delivered volume reference temperature"],["reported_quantity","Reference quantity"],["reported_quantity_unit","Reference quantity unit"],["reported_quantity_temperature","Reference quantity temperature"],["aircraft_type","Aircraft type"],["batch_number","Batch number"],["departure_airport","Departure airport"],["destination","Destination"],["fuel_quantity_words","Fuel quantity in words"]];
 const handwritingKeys = [["label","Original field label"],["transcription","Raw handwriting"],["legibility","Legibility"],["interpreted_as","Interpreted as"]];
 const translatedHandwritingKeys = [

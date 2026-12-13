@@ -28,7 +28,7 @@
     fuel_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",
       service_date:"Delivery date",fuel_quantity:"Fuel volume",fuel_unit:"Fuel unit",fuel_density:"Fuel density"},
     handling_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",service_date:"Service date"},
-    taxi_receipt:{service_date:"Travel date",route_from:"From",route_to:"To",payment_method:"Payment method"},
+    taxi_receipt:{service_date:"Travel date",route_from:"From",route_to:"To",payment_method:"Payment method",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",licensing_municipality:"Licensing municipality",trip_departure_time:"Departure (local)",trip_arrival_time:"Arrival (local)",trip_distance_km:"Trip distance (km)",trip_duration_minutes:"Printed trip duration (minutes)",tax_rate:"VAT rate"},
     city_tax_receipt:{property_name:"Property",guest_name:"Guest",stay_start:"Stay from",
       stay_end:"Stay to",night_count:"Taxable nights",tax_rate:"Tax rate"},
     catering_bill:{service_date:"Service date",delivery_location:"Delivery location",
@@ -91,7 +91,7 @@
         const name=match[1]==="lines"?"Line":"Handwriting";
         const row=doc[match[1]]?.[Number(match[2])];
         return name+" "+(Number(match[2])+1)+" · "+
-          (match[3]==="transcription"?(row?.label||"Transcription"):match[3].replaceAll("_"," "));
+          (match[3]==="transcription"?(row?.label||"Transcription"):match[3]==="gross_amount"?"Gross (incl. VAT)":match[3].replaceAll("_"," "));
       }
     }
     return (type==="invoice"?{...invoiceFields,...(profileFields[profile]||{})}:fuelFields)[path]||path.replaceAll("_"," ");
@@ -115,7 +115,7 @@
       if(substantive(doc[key])||needed.includes(key))items.push(key);
     }
     const array=type==="invoice"?"lines":"handwritten_entries";
-    const keys=type==="invoice"?["description","quantity","unit_price","net_amount","vat_rate","vat_amount"]:["transcription"];
+    const keys=type==="invoice"?["description","quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"]:["transcription"];
     (doc[array]||[]).forEach((row,i)=>{
       for(const key of keys)if(substantive(row[key]))
         items.push(array+"["+i+"]."+key);
@@ -152,6 +152,9 @@
     };
     let level="green",reason="No issue flagged by the first AI pass. Still review before final approval.",
       signal="no_flag";
+    if(profile==="payment_slip"&&path==="transaction_status"&&/^(?:débit|debit)$/i.test(String(value).trim())){
+      level="yellow";reason="Confirm the debit transaction from the original POS slip before recording payment.";signal="payment_outcome_needs_operator";
+    }
     const matches=regions.filter(region=>region.field_path===path);
     if(matches.length){
       for(const region of matches){

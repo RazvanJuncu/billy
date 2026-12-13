@@ -282,3 +282,60 @@ test("Labeled source evidence is typed, not a substring match; supports fuel and
     assert.ok(!has(promotions(mcaDoc,invoiceRegions.map(r=>r.field_path===path?{...r,transcription}:r)),path),transcription);
   }
 });
+
+
+test("VAT-inclusive retail or transport charges use gross sums without weakening net-invoice checks",()=>{
+  const doc={currency:"EUR",subtotal:"20.00",vat_total:"2.00",grand_total:"22.00",lines:[{gross_amount:"4.00"},{gross_amount:"18.00"}]};
+  const result=ctx.run(doc,"invoice","taxi_receipt");
+  assert.equal(byId(result,"invoice_line_gross_sum").status,"consistent");
+  assert.equal(byId(result,"invoice_line_net_sum").status,"inconclusive");
+  assert.equal(result.warnings.length,0);
+  doc.lines[1].gross_amount="17.00";
+  assert.equal(byId(ctx.run(doc,"invoice","generic_receipt"),"invoice_line_gross_sum").status,"conflict");
+  assert.equal(byId(ctx.run({...doc,lines:[{gross_amount:"4.00"},{net_amount:"18.00"}]},"invoice","generic_receipt"),"invoice_line_gross_sum").status,"inconclusive");
+  assert.equal(byId(ctx.run({...doc,lines:[{net_amount:"22.00"}]},"invoice","generic_invoice"),"invoice_line_net_sum").status,"conflict");
+});
+test("Taxi distances, printed elapsed duration, VAT and regional date suggestions retain raw evidence",()=>{
+  const doc={currency:"EUR",subtotal:"20.00",vat_total:"2.00",grand_total:"22.00",tax_rate:"10%",
+    trip_departure_time:"10:20",trip_arrival_time:"10:31",trip_duration_minutes:"00:11",trip_distance_km:"8.5 km",
+    issue_date:"03/04/2026",service_date:"03/04/2026",merchant_city:"Example",merchant_postcode:"75000",
+    lines:[{gross_amount:"4.00"},{gross_amount:"18.00",quantity:"8.5km"}]};
+  const regions=["issue_date","service_date"].map(field_path=>({field_path,visual_clarity:"clear",transcription:"03/04/2026"}));
+  const norm=ctx.normalize(doc,"invoice","taxi_receipt",regions,"fr");
+  assert.equal(norm.fields.issue_date.suggested_value,"2026-04-03");
+  assert.equal(norm.fields.service_date.suggested_value,"2026-04-03");
+  assert.equal(norm.fields.issue_date.value,null);
+  assert.equal(norm.values.trip_duration_minutes,11);
+  assert.equal(norm.fields.trip_duration_minutes.raw,"00:11");
+  assert.equal(norm.values.trip_distance_km,8.5);
+  assert.equal(norm.line_items[1].values.quantity_unit,"km");
+  assert.equal(norm.line_items[1].values.gross_amount.value,18);
+  const checks=ctx.run(doc,"invoice","taxi_receipt");
+  assert.equal(byId(checks,"taxi_duration").status,"consistent");
+  assert.equal(byId(checks,"taxi_printed_vat_rate").status,"consistent");
+  assert.equal(byId(ctx.run({...doc,trip_duration_minutes:"00:09"},"invoice","taxi_receipt"),"taxi_duration").status,"conflict");
+  assert.equal(byId(ctx.run({...doc,trip_arrival_time:"00:01"},"invoice","taxi_receipt"),"taxi_duration").status,"inconclusive");
+  assert.equal(ctx.normalize({...doc,merchant_city:null,merchant_postcode:null},"invoice","taxi_receipt",regions,"fr").fields.issue_date.suggested_value,undefined);
+});
+test("Same-photo debit evidence is confirmed only after explicit review and a unique financial match",()=>{
+  const source=edge.slice(edge.indexOf("function cardPaymentMethod("),edge.indexOf("async function reconcilePhotoBatch("));
+  const money=edge.slice(edge.indexOf("function assistantMoney("),edge.indexOf("function assistantAggregate("));
+  const c={};
+  vm.runInNewContext(edge.slice(edge.indexOf("// Billy Normalization Engine 1.0"),edge.indexOf("async function saveCrossCheckAudit("))+source+money+
+    "\nthis.status=financialTransactionStatus;this.candidate=photoBatchCandidate;this.pairs=uniquePhotoPairs;",c);
+  const record=(id,profile,values)=>({id,state:"approved",reviewed_data:{supplier_name:"Synthetic Transport",issue_date:"2026-04-03",...values},
+    review_metadata:{classification:{profile},normalization:{approved:{values:{grand_total:22,currency:"EUR",issue_date:"2026-04-03"}}}}});
+  const expense=record("e","taxi_receipt",{trip_arrival_time:"10:31"});
+  const payment=record("p","payment_slip",{transaction_status:"DÉBIT",card_last4:"1234",payment_method:"CARTE BANCAIRE",authorization_code:"654321",transaction_time:"10:31:17"});
+  payment.review_metadata.card_intelligence={last4_status:"ai_source_evidence"};
+  assert.equal(c.status(payment),"unverified");
+  payment.review_metadata.field_provenance=[{field_path:"transaction_status",source:"operator_verified",action:"confirmed"}];
+  assert.equal(c.status(payment),"confirmed");
+  const pair=c.candidate(expense,payment);
+  assert.equal(pair.amount_minor,2200);assert.equal(pair.payment_result,"confirmed");
+  assert.equal(pair.evidence.seconds_after_trip_end,17);
+  assert.equal(c.pairs([expense,payment,{...payment,id:"p2"}]).length,0);
+  assert.equal(c.candidate(expense,{...payment,reviewed_data:{...payment.reviewed_data,transaction_status:"declined"}}),null);
+  assert.equal(c.status({...payment,reviewed_data:{...payment.reviewed_data,authorization_code:null}}),"unverified");
+  assert.equal(c.candidate(expense,{...payment,state:"extracted"}),null);
+});
