@@ -3622,7 +3622,11 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const reviewPlan=form.get("review_time_verification")==="1"&&!backgroundJobId&&!parentId&&!nestedPrimary?
     makeReviewVerificationPlan(fields,regions,identityHints,type,profile):null;
   const verificationStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  const [dateVisualCorrections,externalChecks,taxVisualReview,taxCompanyReview]=await Promise.all([
+  const taxReviews=Promise.all([
+    nestedPrimary||nestedHint?Promise.resolve({status:"skipped_layout",readings:[]}):visuallyRecheckTaxIds(bytes,mime,fields,regions,timing),
+    corroborateTaxCompany(fields,regions,timing)
+  ]);
+  const [dateVisualCorrections,externalChecks]=await Promise.all([
     (async()=>{
       const started=(typeof performance==="undefined"?Date.now():performance.now());
       try{if(reviewPlan||nestedHint||nestedPrimary)return [];return await visuallyRecheckDates(bytes,mime,fields,regions,timing);}
@@ -3639,10 +3643,9 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
         timing.count("entity_lookup_calls",result.attempts);
         return result;
       }finally{timing.mark("entity_verification_ms",started);}
-    })(),
-    nestedPrimary||nestedHint?Promise.resolve({status:"skipped_layout",readings:[]}):visuallyRecheckTaxIds(bytes,mime,fields,regions,timing),
-    corroborateTaxCompany(fields,regions,timing)
+    })()
   ]);
+  const [taxVisualReview,taxCompanyReview]=await taxReviews;
   timing.mark("verification_wall_ms",verificationStarted);
   const validationStarted=(typeof performance==="undefined"?Date.now():performance.now());
   const crossContext={evidence:crossEvidence};
