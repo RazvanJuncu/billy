@@ -519,3 +519,32 @@ test("Explicit zero VAT supports derived gross and VAT amounts, not independent 
  assert.equal(out.line_items[0].values.gross_amount,undefined);
  assert.equal(n.convert({currency:"EUR",lines:[{net_amount:"123.45",vat_rate:"20%"}]},"invoice").line_items[0].derived,undefined);
 });
+
+
+test("Printed issuer country plus independently localized billed handling station corroborate calendar order",()=>{
+ const n=normalizer();
+ const doc={issue_date:"02-12-2026",service_date:"01-12-2026",merchant_country:"Romania",supplier_name:"Example Handling",airport_icao:"LROP",arrival_airport:"LFLB",currency:"EUR"};
+ const rows=["issue_date","service_date","supplier_name","airport_icao"].map(field_path=>({field_path,transcription:doc[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+ const convert=(d=doc,r=rows,p="handling_invoice")=>n.convert(d,"invoice",p,r);
+ assert.equal(convert().values.issue_date,"2026-12-02");
+ assert.equal(convert().values.service_date,"2026-12-01");
+ assert.equal(convert().fields.issue_date.raw,doc.issue_date);
+ assert.equal(convert().fields.issue_date.resolution,"issuer_country_corroborated_by_printed_handling_station");
+ assert.equal(convert({...doc,merchant_country:"United States"}).fields.issue_date.status,"ambiguous");
+ assert.equal(convert(doc,rows.filter(r=>r.field_path!=="airport_icao")).fields.issue_date.status,"ambiguous");
+ assert.equal(convert(doc,rows.filter(r=>r.field_path!=="supplier_name")).fields.issue_date.status,"ambiguous");
+ assert.equal(convert(doc,rows,"generic_invoice").fields.issue_date.status,"ambiguous");
+ assert.equal(convert(doc,rows.map(r=>r.field_path==="service_date"?{...r,visual_clarity:"slight_uncertainty"}:r)).fields.service_date.status,"ambiguous");
+ assert.equal(convert(doc,[...rows,{field_path:"merchant_country",transcription:"Romania",script_type:"printed",visual_clarity:"slight_uncertainty",alternate_readings:[]}]).fields.issue_date.status,"ambiguous");
+});
+test("A single localized POS transaction date also normalizes the identical payment-date alias",()=>{
+ const n=normalizer(),doc={issue_date:"02/12/2026",payment_date:"02/12/2026",merchant_country:"Romania"};
+ const rows=["issue_date","merchant_country"].map(field_path=>({field_path,transcription:doc[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+ const out=n.convert(doc,"invoice","payment_slip",rows);
+ assert.equal(out.values.issue_date,"2026-12-02");
+ assert.equal(out.values.payment_date,"2026-12-02");
+ assert.equal(out.fields.payment_date.resolution,"printed_pos_transaction_date");
+ assert.equal(out.issues.some(r=>r.field_path==="payment_date"),false);
+ const different=n.convert({...doc,payment_date:"03/12/2026"},"invoice","payment_slip",rows);
+ assert.equal(different.fields.payment_date.status,"ambiguous");
+});
