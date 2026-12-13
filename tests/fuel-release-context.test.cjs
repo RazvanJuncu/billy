@@ -108,3 +108,37 @@ test("New fuel fields are available in both review interfaces",()=>{
   }
   assert.match(read("site/ramp-review.js"),/Suggested release reference:/);
 });
+
+test("Multilingual supplier countries resolve to airport catalog codes without changing raw data",()=>{
+  for(const name of ["CH","Switzerland","Schweiz","Suisse","Svizzera","Elveția","Suiza"]){
+    const d={supplier_name:"AIRPORT ALTENRHEIN AG",merchant_city:"ALTENRHEIN",merchant_country:name};
+    for(const [type,profile,path] of [["fuel_release","fuel_release","airport"],["invoice","handling_invoice","airport_icao"]]){
+      const n=ctx.normalize(d,type,profile);
+      assert.equal(n.fields[path]?.suggested_value,"LSZR",name);
+      assert.equal(n.values.airport_icao,undefined);
+    }
+    assert.equal(d.merchant_country,name);
+  }
+  for(const name of ["Austria","unknown","CH / AT",""]){
+    const n=ctx.normalize({supplier_name:"Airport Altenrhein AG",merchant_city:"Altenrhein",merchant_country:name},"fuel_release","fuel_release");
+    assert.equal(n.fields.airport,undefined,name);
+  }
+});
+test("Country matching supports other operators, not a document-specific exception",()=>{
+  const d={supplier_name:"Linate Airport",merchant_city:"Linate",merchant_country:"Italia"};
+  assert.equal(ctx.normalize(d,"invoice","handling_invoice").fields.airport_icao?.suggested_value,"LIML");
+  const invalid={...d,merchant_country:"Deutschland"};
+  assert.equal(ctx.normalize(invalid,"invoice","handling_invoice").fields.airport_icao,undefined);
+});
+test("Airport is always available in compact aviation review even when no extraction or suggestion exists",()=>{
+  const s=read("site/ramp-review.js");
+  const start=s.indexOf("  const invoiceFields="),end=s.indexOf("  // Confidence Engine v1",start);
+  assert.ok(start>=0&&end>start);
+  const sandbox={};
+  vm.runInNewContext(s.slice(start,end)+"\nthis.paths=fieldsFor;",sandbox);
+  for(const [type,profile,path] of [["fuel_release","fuel_release","airport"],["invoice","handling_invoice","airport_icao"],["invoice","fuel_invoice","airport_icao"]]){
+    assert.ok(sandbox.paths({},type,profile).includes(path));
+  }
+  assert.ok(!sandbox.paths({},"invoice","taxi_receipt").includes("airport_icao"));
+  assert.match(s,/supplierAirportCandidate\?\.\(doc\)/);
+});
