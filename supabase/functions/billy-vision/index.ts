@@ -299,6 +299,8 @@ function cleanDoc(value,type) {
     if(k==="card_last4"){
       const masked=typeof field==="string"?field.trim().replace(/[•*xX\s-]/g,""):null;
       doc[k]=masked&&/^\d{4}$/.test(masked)?masked:null;
+    }else if(["payment_evidence","payment_amount"].includes(k)){
+      doc[k]=safeRecoveredText(field)?field.trim():null;
     }else doc[k]=typeof field==="string"?field.trim():null;
   }
   const listKey=type==="invoice"?"lines":"handwritten_entries";
@@ -403,13 +405,14 @@ function cleanRegions(raw,type) {
     if(!Array.isArray(b)||b.length!==4||b.some(v=>!Number.isInteger(v)||v<0||v>1000)||b[2]<=b[0]||b[3]<=b[1])continue;
     const k=item.page+":"+item.field_path;
     if(seen.has(k))continue;seen.add(k);
+    const paymentDetail=["payment_evidence","payment_amount"].includes(item.field_path);
     regions.push({
       field_path:item.field_path,page:item.page,box_2d:b,
-      transcription:typeof item.transcription==="string"?item.transcription.slice(0,500):null,
+      transcription:typeof item.transcription==="string"&&(!paymentDetail||safeRecoveredText(item.transcription))?item.transcription.slice(0,500):null,
       visual_clarity:["clear","slight_uncertainty","ambiguous","unreadable"].includes(item.visual_clarity)?item.visual_clarity:"unassessed",
       script_type:["handwritten","printed","mixed","unknown"].includes(item.script_type)?item.script_type:"unknown",
-      alternate_readings:Array.isArray(item.alternate_readings)?item.alternate_readings.filter(x=>typeof x==="string").slice(0,3).map(x=>x.slice(0,100)):[],
-      visual_reason:typeof item.visual_reason==="string"?item.visual_reason.slice(0,240):null
+      alternate_readings:Array.isArray(item.alternate_readings)?item.alternate_readings.filter(x=>typeof x==="string"&&(!paymentDetail||safeRecoveredText(x))).slice(0,3).map(x=>x.slice(0,100)):[],
+      visual_reason:paymentDetail?null:typeof item.visual_reason==="string"?item.visual_reason.slice(0,240):null
     });
     if(regions.length>=180)break;
   }
@@ -2810,8 +2813,8 @@ function mergeCompletenessReadings(doc,regions,type,profile,targets,rows){
   }
   return recovered;
 }
-async function recheckMissingFields(bytes,mime,fields,regions,type,profile,timing,foregroundOnly=false){
-  const targets=completenessTargets(fields,type,profile);
+async function recheckMissingFields(bytes,mime,fields,regions,type,profile,timing,foregroundOnly=false,limitedTargets=null){
+  const targets=limitedTargets||completenessTargets(fields,type,profile);
   if(!targets.length)return {version:"1.0",status:"not_needed",targets:[],recovered:[]};
   const started=typeof performance==="undefined"?Date.now():performance.now();
   timing?.count("completeness_recheck_calls");
@@ -2820,6 +2823,7 @@ async function recheckMissingFields(bytes,mime,fields,regions,type,profile,timin
       "Return only requested fields that are visibly present, with exact printed value, source transcription and tight source region. "+
       "Do not infer missing data, calculate totals, fill dates from current time, guess aircraft/flight, or copy unrelated papers. "+
       "The field role must be explicitly supported by a printed label or its clear document layout. "+
+      "For payment_evidence read only the printed payment label, not account identifiers. For payment_amount read a separate explicitly paid or debited full amount, not the invoice total, a deposit, a partial payment or an amount due. Never infer payment from a standalone DEBIT marker. "+
       "Use role=labelled for this; omit absent or illegible fields. "+
       "For POS transaction_reference, require an explicit transaction reference label. Leave unlabelled grouped identifiers absent. "+
       "Never use authorization codes (No AUTO, AUTH), card digits, terminal/merchant IDs or AIDs as transaction references. "+
@@ -3430,9 +3434,21 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   // Do not re-read overlays or multi-document sources outside their explicit
   // boundaries. A cropped attachment can be handled in its own extraction.
   const foregroundPayment=nestedHint==="payment_slip"&&profile==="payment_slip"&&!classification.multiple_documents_visible;
-  const completenessAudit=nestedPrimary||(!foregroundPayment&&(nestedHint||classification.nested_crop_background_visible))||classification.multiple_documents_visible||backgroundChildren.length||mime==="application/pdf"?
-    {version:"1.0",status:"skipped_layout",targets:[],recovered:[]}:
-    await recheckMissingFields(bytes,mime,fields,regions,type,profile,timing,foregroundPayment);
+  const blockedLayout=nestedPrimary||(!foregroundPayment&&(nestedHint||classification.nested_crop_background_visible))||classification.multiple_documents_visible||backgroundChildren.length;
+  let completenessAudit={version:"1.0",status:"skipped_layout",targets:[],recovered:[]};
+  if(!blockedLayout&&mime!=="application/pdf"){
+    completenessAudit=await recheckMissingFields(bytes,mime,fields,regions,type,profile,timing,foregroundPayment);
+  }else if(!blockedLayout&&profile==="taxi_receipt"&&mime==="application/pdf"&&
+      (!fields.payment_method||fields.payment_method.toLowerCase()==="account debit")){
+    // A standalone one-page taxi PDF is safe for a narrowly scoped second
+    // visual read. Do not mix payment information across grouped PDF pages.
+    const targets=["payment_evidence","payment_amount"].filter(k=>!String(fields[k]??"").trim());
+    if(targets.length){
+      let single=false;
+      try{single=(await loadIntakePdf(bytes)).getPageCount()===1;}catch{}
+      if(single)completenessAudit=await recheckMissingFields(bytes,mime,fields,regions,type,profile,timing,false,targets);
+    }
+  }
   const semanticCorrections=reconcileFlightRegistration(fields);
   if(type==="invoice")semanticCorrections.push(...reconcileNamedAccountDebit(fields,regions));
   if(profile==="payment_slip")semanticCorrections.push(...separatePosTransactionType(fields,regions));
