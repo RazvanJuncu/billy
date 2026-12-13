@@ -389,3 +389,12 @@ test("Attached payment reviews keep a compact relationship summary and no indepe
   assert.match(ramp,/readyToApprove=\(\)=>!busy&&allResolved\(\)&&!groupBlocked/);
   assert.match(ramp,/Approve and archive the parent first/);
 });
+
+test("Attachment and category surfaces use fills instead of decorative outlines",()=>{
+  for(const name of ["ramp-attachment-row","ramp-category-row","ramp-category-select"]){
+    const rule=css.match(new RegExp("\\."+name+"\\{([^}]+)\\}"));
+    assert.ok(rule,name);
+    assert.match(rule[1],/border:0(?:;|$)/);
+  }
+  assert.match(css,/\.ramp-category-select:focus-visible\{outline:/);
+});
