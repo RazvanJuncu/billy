@@ -116,6 +116,7 @@
     return ["auto","invoice","fuel_release"].includes(value)?value:null;
   }
   function startAutomaticProcessing() {
+    if(resumedBackground||resumedHQ){pendingAutoProcess=false;return;}
     if(!activeFile)return;
     $("documentType").value="auto";
     delete $("documentType").dataset.profileOverride;
@@ -125,6 +126,7 @@
     maybeStartProcessing();
   }
   function chooseManualProfile() {
+    if(resumedBackground||resumedHQ){pendingAutoProcess=false;return;}
     if(!activeFile)return;
     const profile=$("simpleManualProfile").value;
     syncManualCategory();
@@ -160,6 +162,7 @@
   }
 
   function maybeStartProcessing() {
+    if(resumedBackground||resumedHQ){pendingAutoProcess=false;return;}
     if (!pendingAutoProcess || body.dataset.billyScreen !== "process" ||
         !window.BillyApp?.isOnline() || window.BillyApp?.isBusy?.()) return;
     pendingAutoProcess = false;
@@ -167,6 +170,7 @@
   }
 
   function startProcessing() {
+    if(resumedBackground||resumedHQ){pendingAutoProcess=false;return;}
     if (!activeFile || !selectedDocumentType()) { showScreen("new"); return; }
     if (!window.BillyApp?.isOnline()) { updateProcess(); return; }
     if (window.BillyApp?.isBusy?.()) return;

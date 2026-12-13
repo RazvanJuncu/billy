@@ -171,7 +171,9 @@ test("Resuming a queued attachment uses its exact saved extraction, not another 
   assert.match(resume,/renderResult\(\)/);
   assert.match(resume,/billy:ocr-ready/);
   assert.doesNotMatch(resume,/scanInvoice\(|fetch\(/);
-  assert.match(simple,/if\(resumedBackground\)\{pendingAutoProcess=false;return;\}/);
+  const record= simple.slice(simple.indexOf("function recordFile("),simple.indexOf("function recordFile(")+4500);
+  assert.match(record,/if\(resumedBackground\)\{[\s\S]*?sessionFiles\.splice[\s\S]*?pendingAutoProcess=false;[\s\S]*?return;/);
+  assert.match(simple,/if\(resumedBackground\|\|resumedHQ\)\{pendingAutoProcess=false;return;\}/);
   assert.match(background,/resumeExtraction\?\.\(file,data\.result\)/);
   assert.match(background,/BillyOriginals\?\.save\(job\.id,file\)/);
   assert.doesNotMatch(background,/localStorage|sessionStorage/);
@@ -232,4 +234,33 @@ test("Worker claims only authorized jobs, preserves child linkage and retries sa
   const unauthorized=await run({authorized:false});
   assert.equal(unauthorized.response.status,401);
   assert.equal(unauthorized.calls.length,1);
+});
+
+test("Resumed HQ and attachment scans cannot initiate a new primary inference",()=>{
+  const vm=require("node:vm");
+  const simple=read("site/simple.js");
+  const start=simple.indexOf("function startAutomaticProcessing()");
+  const end=simple.indexOf("function showManualClassification(",start);
+  const processingStart=simple.indexOf("function maybeStartProcessing()");
+  const processingEnd=simple.indexOf("\n  function ",simple.indexOf("function startProcessing()")+10);
+  assert.ok(start>0&&end>start&&processingStart>0&&processingEnd>processingStart);
+  let clicks=0;
+  const nodes={scanButton:{click(){clicks++;}},simpleRunProcess:{disabled:false}};
+  const ctx={resumedBackground:true,resumedHQ:false,pendingAutoProcess:true,
+    activeFile:{},selectedDocumentType:()=>"invoice",body:{dataset:{billyScreen:"process"}},
+    window:{BillyApp:{isOnline:()=>true,isBusy:()=>false}},$:id=>nodes[id],
+    reviewAvailable:true,reviewedType:"invoice",reviewedProfile:{},showScreen:()=>{throw Error("resumed document changed screen");}};
+  vm.runInNewContext(simple.slice(start,end)+"\n"+simple.slice(processingStart,processingEnd),ctx);
+  for(const [background,hq] of [[true,false],[false,true]]){
+    ctx.resumedBackground=background;ctx.resumedHQ=hq;
+    for(const action of ["startAutomaticProcessing","chooseManualProfile","maybeStartProcessing","startProcessing"]){
+      ctx.pendingAutoProcess=true;
+      ctx[action]();
+      assert.equal(ctx.pendingAutoProcess,false,action);
+      assert.equal(clicks,0,action);
+    }
+  }
+  ctx.resumedBackground=false;ctx.resumedHQ=false;
+  ctx.startProcessing();
+  assert.equal(clicks,1,"New local documents can still be processed");
 });

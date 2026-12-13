@@ -166,6 +166,11 @@ function mockBackend(opts={}) {
     throw Error("Unexpected endpoint in test: "+url.href);
   };
   const sandbox={
+    // Freeze only explicitly time-dependent fixtures, not the live implementation.
+    ...(opts.now?{Date:class extends Date{
+      constructor(...args){super(...(args.length?args:[opts.now]));}
+      static now(){return new Date(opts.now).getTime();}
+    }}:{}),
     Deno:{env:{get:key=>({
       SUPABASE_URL:"https://synthetic.supabase.co",
       SUPABASE_SERVICE_ROLE_KEY:"super_secret_server_only",
@@ -184,7 +189,7 @@ function mockBackend(opts={}) {
 }
 
 test("Authenticated Financial P0 links one approved nested POS and allows audited unlink request",async()=>{
-  const {handler,call,stored,financialLinks}=mockBackend();
+  const {handler,call,stored,financialLinks}=mockBackend({now:"2026-11-15T12:00:00Z"});
   const parentId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const childId="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const parentDoc={...doc,supplier_name:"Bacau Airport",grand_total:"367.20",
@@ -222,6 +227,7 @@ test("Authenticated Financial P0 links one approved nested POS and allows audite
   assert.equal(summary.status,200);
   const data=await summary.json();
   assert.equal(data.counts.linked,1);
+  assert.equal(data.trend.end_date,"2026-11-15");
   assert.equal(data.trend.groups.find(x=>x.currency==="EUR").total_minor,36720,
     "Approved POS is not a second expense");
   const detail=await handler(call("/api/vision/financial?record_id="+parentId));

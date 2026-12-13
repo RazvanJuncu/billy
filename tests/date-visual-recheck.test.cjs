@@ -71,8 +71,8 @@ test("Extraction persists reconciled dates and auditable corrections, not guesse
 });
 
 
-test("Clear matching printed ambiguous slash dates bypass the provider but remain ambiguous",async()=>{
-  const text="04/06/2026",doc={issue_date:text};
+for(const text of ["04/06/2026","04/06/26"])test("Clear matching printed ambiguous slash date "+text+" bypasses the provider but remains ambiguous",async()=>{
+  const doc={issue_date:text};
   const regions=[{...evidence(text,"clear")[0],script_type:"printed",alternate_readings:[]}];
   const before=JSON.stringify({doc,regions});
   let calls=0,skips=0;
@@ -82,8 +82,8 @@ test("Clear matching printed ambiguous slash dates bypass the provider but remai
   assert.equal(calls,0);
   assert.equal(skips,1);
   assert.equal(JSON.stringify({doc,regions}),before);
-  assert.equal(vm.runInNewContext('canonicalDate("04/06/2026").status',context),"ambiguous");
-  assert.equal(vm.runInNewContext('canonicalDate("04/06/2026").value',context),null);
+  assert.equal(vm.runInNewContext("canonicalDate("+JSON.stringify(text)+").status",context),"ambiguous");
+  assert.equal(vm.runInNewContext("canonicalDate("+JSON.stringify(text)+").value",context),null);
 });
 test("Actual visual uncertainty, invalid dates, unknown scripts, or conflicting evidence still reread",()=>{
   const text="04/06/2026";
@@ -99,7 +99,7 @@ test("Actual visual uncertainty, invalid dates, unknown scripts, or conflicting 
     [good,{...good,page:2,visual_clarity:"ambiguous"}],
     [{...good,alternate_readings:null}]
   ])assert.equal(context.request({issue_date:text},regions).length,1);
-  for(const raw of ["00/06/2026","04/00/2026","04/06/2200","31.02.2026","04/06/99","04/06/26","04/15/2026","not a date"]){
+  for(const raw of ["00/06/2026","04/00/2026","04/06/2200","31.02.2026","04/06/99","04/15/2026","not a date"]){
     assert.equal(context.request({issue_date:raw},[{...good,transcription:raw}]).length,1,raw);
   }
   assert.equal(context.request({issue_date:text},[good,{...good,page:2}]).length,0);

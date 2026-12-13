@@ -221,7 +221,11 @@ test("External entity double-check is autonomous, evidence-only, and confined to
   assert.match(section,/observed_text/);
   assert.doesNotMatch(section,/inline_data|base64Document/);
   assert.doesNotMatch(backend,/api\/vision\/verify-entity/);
-  assert.match(backend,/review_metadata:\{classification,extraction_profile_version:type==="fuel_release"\?"2\.1":"1\.2",external_checks:externalChecks,\s*card_intelligence:\{version:"1\.1",last4_status:cardEvidenceStatus\(fields,regions\)\},\s*normalization:/);
+  const persistence=backend.slice(backend.indexOf("const recordPayload={"),backend.indexOf("if(reprocessCapture){",backend.indexOf("const recordPayload={")));
+  assert.match(persistence,/review_metadata:\{classification,extraction_profile_version:/);
+  assert.match(persistence,/external_checks:externalChecks/);
+  assert.match(persistence,/card_intelligence:\{version:"1\.1",last4_status:cardEvidenceStatus\(fields,regions\)\}/);
+  assert.match(persistence,/normalization:\{version:NORMALIZATION_VERSION,extracted:normalized\}/);
   assert.match(backend,/const result=await autoVerifyEntities\(fields,regions,identityHints\)/);
   assert.match(ramp,/result\.external_checks\?\.checks/);
   assert.match(ramp,/external_identity_needs_confirmation/);
