@@ -7056,7 +7056,7 @@ async function cropIntakeImage(bytes,mime,boxes,reviewCrop=false){
 }
 
 // Root intake worker: same extraction pipeline, independent of the browser.
-function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner}){
+function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner,regressionPlanner,regressionReader,regressionSafeText}){
   return async function runIntakeJob(owner,job){
     const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
     const lease={id:"eq."+job.id,status:"eq.running",lease_token:"eq."+job.lease_token,...scope};
@@ -7130,11 +7130,11 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
                   validation_warnings:existing.validation_warnings,translation_metadata:existing.translation_metadata,
                   model_name:existing.model_name,token_usage:existing.token_usage,review_metadata:oldMeta,cross_check_audit:prior}};
                 const priorVersions=[existing,...(Array.isArray(history)?history.slice().reverse().map(h=>h.previous):[])];
-                const regressionPlan=extractionRegressionPlan(payload.extracted_data,priorVersions,existing.document_type);
-                const regressionRead=!regressionPlan.length?{status:"not_needed",readings:[]}:job.nested_boxes||job.nested_parent_id?{status:"skipped_layout",readings:[]}:await localizedReviewRead(bytes,job.source_mime,regressionPlan,null,"regression_recheck");
+                const regressionPlan=regressionPlanner?regressionPlanner(payload.extracted_data,priorVersions,existing.document_type):[];
+                const regressionRead=!regressionPlan.length?{status:"not_needed",readings:[]}:job.nested_boxes||job.nested_parent_id?{status:"skipped_layout",readings:[]}:regressionReader?await regressionReader(bytes,job.source_mime,regressionPlan,null,"regression_recheck"):{status:"unavailable",readings:[]};
                 for(const item of regressionPlan){
                   const reading=(regressionRead.readings||[]).filter(r=>r.field_path===item.field_path&&r.page===item.page);
-                  const candidate=reading.length===1&&reading[0].clarity==="clear"&&safeRecoveredText(reading[0].value)?reading[0].value.trim():null;
+                  const candidate=reading.length===1&&reading[0].clarity==="clear"&&regressionSafeText?.(reading[0].value)?reading[0].value.trim():null;
                   item.visual_candidate=candidate;
                   item.status=candidate&&String(item.current_value??"").trim()===candidate?"current_confirmed":"needs_review";
                   if(item.status==="current_confirmed")continue;
@@ -7416,7 +7416,7 @@ async function runIntakeJob(owner,job){
   const pdfPreflight=createIntakePdfPreflight({loadPdf:loadIntakePdf,mapPdf:mapPdfDocuments,sha256,b64,maxBytes:MAX_BYTES,database});
   const nestedPlanner=createIntakeNestedPlanner({boxesFor:nestedBoxes,validateProfile:manualClassification,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
   const photoPlanner=createIntakePhotoPlanner({validateBox:validDocumentBox,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
-  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner})(owner,job);
+  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner,regressionPlanner:extractionRegressionPlan,regressionReader:localizedReviewRead,regressionSafeText:safeRecoveredText})(owner,job);
 }
 async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);
