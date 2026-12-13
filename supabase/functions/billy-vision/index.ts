@@ -6889,6 +6889,24 @@ async function finishIntakeArchive(principal,job){
 }
 // Preview candidates using extracted data only. This function never creates
 // a financial link, promotes OCR confidence or treats an unapproved payment as paid.
+// An attached receipt can inherit a calendar-date SUGGESTION, never an approved
+// date, from a paid parent with the same amount and currency. Keep OCR intact.
+function attachedPaymentDateSuggestion(parent,child,invoice,payment){
+  if(!parent||!child||!invoice?.issue_date||payment?.issue_date||!payment?.printed_date||
+     parent.id!==child.parent_document_id||!parent.id||!invoice.currency||
+     invoice.currency!==payment.currency||invoice.amount!==payment.amount||!(invoice.amount>0))return null;
+  const doc=parent.reviewed_data||parent.extracted_data||{};
+  if(!/^(?:paid|approved|successful|success|completed|accepted|settled)$/i.test(String(doc.transaction_status||"").trim())||
+     !cardPaymentMethod(doc.payment_method))return null;
+  const raw=payment.printed_date;
+  if(!dateEvidenceClear(child.regions_data||[],"issue_date",raw))return null;
+  const m=String(raw).trim().match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
+  if(!m||(m[4].length===2&&+m[4]>49))return null;
+  const year=m[4].length===2?"20"+m[4]:m[4];
+  const iso=(month,day)=>year+"-"+month.padStart(2,"0")+"-"+day.padStart(2,"0");
+  const possible=[...new Set([iso(m[1],m[3]),iso(m[3],m[1])])].filter(v=>canonicalDate(v).status==="ok");
+  return possible.includes(invoice.issue_date)?invoice.issue_date:null;
+}
 function intakeGroupPreview(parent,child){
   const summary=record=>{
     if(!record)return null;
@@ -6915,6 +6933,10 @@ function intakeGroupPreview(parent,child){
     else if(knownAmount&&knownDate&&invoice.amount>0)candidate="proposed";
     else candidate="needs_review";
   }
+  if(candidate==="needs_review"&&invoice&&payment){
+    const suggested=attachedPaymentDateSuggestion(parent,child,invoice,payment);
+    if(suggested){payment.suggested_date=suggested;payment.suggested_date_basis="Same-photo paid invoice, matching currency and amount, compatible printed date. Confirm actual transaction date.";}
+  }
   return {invoice,payment,candidate};
 }
 async function intakeGroupContext(principal,job,record){
@@ -6929,7 +6951,7 @@ async function intakeGroupContext(principal,job,record){
   const children=[];
   for(const entry of jobs){
     const extracted=["ready","done"].includes(entry.status)?(await database(principal,"GET","document_records",{
-      select:"id,state,parent_document_id,review_metadata,reviewed_data,extracted_data",
+      select:"id,state,parent_document_id,review_metadata,reviewed_data,extracted_data,regions_data",
       ...scope,id:"eq."+entry.id,parent_document_id:"eq."+parentId,source_sha256:"eq."+entry.source_sha256,limit:"1"}))[0]:null;
     const valid=extracted?.review_metadata?.intake_submission_id===entry.id?extracted:null;
     children.push({id:entry.id,slot:entry.nested_slot,status:entry.status,...intakeGroupPreview(parent,valid)});
@@ -6954,6 +6976,15 @@ async function intakeReviewDetail(principal,id){
   const meta=record.review_metadata||{};
   const crossAudit=await loadCrossCheckAudit(principal,id);
   const related_group=await intakeGroupContext(principal,job,record);
+  // Only a review suggestion: no persistence or automatic financial approval.
+  const normalized=structuredClone(meta.normalization?.extracted||null);
+  const relatedPayment=related_group?.children?.find(c=>c.id===id)?.payment;
+  if(record.parent_document_id&&relatedPayment?.suggested_date&&normalized?.fields?.issue_date?.status==="ambiguous"){
+    normalized.fields.issue_date.suggested_value=relatedPayment.suggested_date;
+    normalized.fields.issue_date.reason=relatedPayment.suggested_date_basis;
+    const issue=normalized.issues?.find(i=>i.field_path==="issue_date");
+    if(issue){issue.suggested_value=relatedPayment.suggested_date;issue.message=relatedPayment.suggested_date_basis;}
+  }
   const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
@@ -6961,7 +6992,7 @@ async function intakeReviewDetail(principal,id){
     fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
     validation_warnings:record.validation_warnings,regions:record.regions_data,
     confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
-    external_checks:meta.external_checks,normalized_data:meta.normalization?.extracted,
+    external_checks:meta.external_checks,normalized_data:normalized,
     semantic_corrections:meta.semantic_corrections,fleet_assessment:meta.fleet_assessment,
     confidence_arbitration:meta.confidence_arbitration,translation:record.translation_metadata,
     handwriting_training_capture_enabled:false};
