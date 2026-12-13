@@ -1353,6 +1353,14 @@ function taxiRouteAirport(raw){
     const named=catalog.resolve(name),coded=suffix?catalog.resolve(suffix[1]):null;
     if(named.status==="ambiguous"||coded&&coded.status!=="resolved")return null;
     if(named.status==="resolved"&&coded&&named.airport.key!==coded.airport.key)return null;
+    // A code does not overrule a contradictory printed name merely because
+    // the catalog has the longer official spelling rather than the short one.
+    if(coded&&named.status!=="resolved"){
+      const generic=new Set(["AIRPORT","AEROPORT","AEROPORTUL","AEROPORTO","FLUGHAFEN","AEROPUERTO","INTERNATIONAL","INTERNACIONAL","INTERNATIONALER","INTERNATIONALEN","TERMINAL","DE","DA","DO","THE"]);
+      const words=v=>String(v??"").normalize("NFKD").replace(/\p{M}/gu,"").toUpperCase().split(/[^A-Z0-9]+/).filter(w=>w&&!generic.has(w)&&!/^\d+$/.test(w)&&w!==coded.airport.iata&&w!==coded.airport.icao);
+      const printed=words(name),official=new Set(words(coded.airport.name));
+      if(printed.length&&!printed.every(w=>official.has(w)))return null;
+    }
     const airport=coded?.airport||named.airport;
     if(airport)found.push(airport);
   }
