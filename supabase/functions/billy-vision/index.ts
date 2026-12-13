@@ -3237,7 +3237,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       created_by:"eq."+principal.user_id,limit:"1"
     });
     timing.mark("parent_check_ms",started);
-    if(parents.length!==1||(!["approved",...((backgroundJobId||intakeSubmissionId)?["extracted"]:[])].includes(parents[0].state))||parents[0].parent_document_id)
+    if(parents.length!==1||(!["approved",...(backgroundJobId?["extracted"]:[]),...(intakeSubmissionId?["extracted"]:[])].includes(parents[0].state))||parents[0].parent_document_id)
       return timedError("Parent document must be available and owned by your team account.",409);
   }
   // Explicit overrides skip an extra classifier invocation.
