@@ -24,7 +24,7 @@ const invoiceProfiles={
     ["airport_icao","Airport (ICAO)"],["service_date","Service date"]],entries:"Handling charges"},
   taxi_receipt:{title:"Taxi Receipt",fields:[...receiptFields,
     ["service_date","Travel date"],["route_from","From"],["route_to","To"],
-    ["payment_method","Payment method"],["merchant_city","Merchant city"],["merchant_postcode","Postcode"],["merchant_country","Country (printed)"],["licensing_municipality","Licensing municipality"],["trip_departure_time","Departure (local)"],["trip_arrival_time","Arrival (local)"],["trip_distance_km","Trip distance (km)"],["subtotal","Net total"],["vat_total","VAT total"]],entries:"Transport charges"},
+    ["payment_method","Payment method"],["merchant_city","Merchant city"],["merchant_postcode","Postcode"],["merchant_country","Country (printed)"],["licensing_municipality","Licensing municipality"],["trip_departure_time","Departure (local)"],["trip_arrival_time","Arrival (local)"],["trip_distance_km","Trip distance (km)"],["trip_duration_minutes","Printed trip duration (minutes)"],["tax_rate","VAT rate"],["subtotal","Net total"],["vat_total","VAT total"]],entries:"Transport charges"},
   city_tax_receipt:{title:"City Tax",fields:[...receiptFields,
     ["property_name","Property"],["guest_name","Guest"],["stay_start","Stay from"],
     ["stay_end","Stay to"],["night_count","Taxable nights"],["tax_rate","Tax rate"]],entries:"Tourist tax charges"},
