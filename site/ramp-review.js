@@ -27,7 +27,7 @@
   const profileFields={
     fuel_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",
       service_date:"Delivery date",fuel_quantity:"Fuel volume",fuel_unit:"Fuel unit",fuel_density:"Fuel density"},
-    handling_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",service_date:"Service date"},
+    handling_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",service_date:"Service date",aircraft_type:"Aircraft type",service_reference:"Handling reference",arrival_airport:"Inbound origin",departure_destination:"Outbound destination",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",arrival_pax:"Arrival PAX",departure_pax:"Departure PAX",outstanding_balance:"Outstanding balance"},
     taxi_receipt:{service_date:"Travel date",route_from:"From",route_to:"To",payment_method:"Payment method",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",licensing_municipality:"Licensing municipality",trip_departure_time:"Departure (local)",trip_arrival_time:"Arrival (local)",trip_distance_km:"Trip distance (km)",trip_duration_minutes:"Printed trip duration (minutes)",tax_rate:"VAT rate"},
     city_tax_receipt:{property_name:"Property",guest_name:"Guest",stay_start:"Stay from",
       stay_end:"Stay to",night_count:"Taxable nights",tax_rate:"Tax rate"},
@@ -260,6 +260,8 @@
     const warnings=Array.isArray(result.validation_warnings)?result.validation_warnings:[];
     const externalChecks=Array.isArray(result.external_checks?.checks)?result.external_checks.checks:[];
     const normalizedData=result.normalized_data||null;
+    const group=result.hq_intake===true?result.related_group:null;
+    const groupBlocked=!!group&&(result.parent_document_id?!group.parent_approved:!group.ready);
     const fleetAssessment=result.fleet_assessment||null;
     const fuelUnitCorrection=(result.semantic_corrections||[]).find(c=>c.reason==="fuel_unit_corroboration");
     const arbitration=new Map((result.confidence_arbitration?.decisions||[]).map(d=>[d.field_path,d]));
@@ -351,6 +353,32 @@
       create("p","ramp-intro","Grey = checking. Yellow/red = needs attention. Blue ✓ = operator-checked. Green = no flagged issue, not proof of accuracy.")
     );
     compact.append(intro);
+    if(group){
+      const section=create("section","ramp-attachment-group");
+      section.append(create("h4","ramp-heading",result.parent_document_id?"Attached to invoice":"Document group"));
+      const fmtMoney=x=>x?.amount!==null&&x?.amount!==undefined&&x.currency?String(x.amount.toFixed(2))+" "+x.currency:"Amount not verified";
+      for(const child of group.children||[]){
+        const p=child.payment,i=child.invoice;
+        const row=create("div","ramp-attachment-row");
+        if(result.parent_document_id&&child.id!==result.extraction_id)continue;
+        if(!p)row.append(create("p","ramp-intro","Attachment "+child.slot+" · "+child.status.replaceAll("_"," ")));
+        else{
+          row.append(create("p","ramp-profile",(p.profile||"attachment").replaceAll("_"," ")+" · "+fmtMoney(p)));
+          if(p.vendor)row.append(create("p","ramp-intro",p.vendor));
+          if(p.card_last4)row.append(create("p","ramp-intro","Card •••• "+p.card_last4));
+          if(p.issue_date||p.printed_date)row.append(create("p","ramp-intro","Date: "+(p.issue_date||p.printed_date+" (verify order)")));
+          if(p.transaction_reference)row.append(create("p","ramp-intro","Reference: "+p.transaction_reference));
+          if(p.authorization_code)row.append(create("p","ramp-intro","Authorization: "+p.authorization_code));
+          if(p.transaction_type||p.transaction_status)row.append(create("p","ramp-intro",[p.transaction_type,p.transaction_status].filter(Boolean).join(" · ")));
+          const state={proposed:"Same-photo amount, currency and date match. Proposed link only.",conflict:"Payment evidence conflicts; inspect both documents.",needs_review:"Payment match requires review.",multiple_candidates:"Multiple possible payments; review the correct one.",not_applicable:"Separate attached document."};
+          row.append(create("p","ramp-intro",state[child.candidate]||"Review attachment evidence."));
+          if(i)row.append(create("p","ramp-intro","Parent: "+[fmtMoney(i),i.registration,i.flight,i.airport].filter(Boolean).join(" · ")));
+        }
+        section.append(row);
+      }
+      if(groupBlocked)section.append(create("p","ramp-intro",result.parent_document_id?"You can inspect this attachment now. Approve and archive the parent before approving it.":"Finish processing or resolve attention on attachments, then reopen this review."));
+      compact.append(section);
+    }
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
       "Billy checked "+externalChecks.length+" unclear public reference(s) online. Review original and sources where needed."));
     // Category is accounting context, independent of the extraction schema.
@@ -503,7 +531,7 @@
     const allResolved=()=>state.size>0&&(!categoryAllowed||!!reviewedCategory)&&[...state.values()]
       .every(entry=>entry.level==="green"||entry.level==="blue");
     // Preserve all client confirmations only as metadata. They are not OCR confidence.
-    const readyToApprove=()=>!busy&&allResolved();
+    const readyToApprove=()=>!busy&&!groupBlocked&&allResolved();
     window.BillyReview.canApprove=readyToApprove;
     window.BillyReview.rampAudit=()=>({
       ai_recheck_count:0, // No post-confirmation AI review; deferred checks have their own backend audit.
@@ -567,6 +595,7 @@
       finish.disabled=busy;
       if(categorySelect){categorySelect.disabled=busy||approvalStarted;categorySelect.classList.toggle("ramp-category-pending",!reviewedCategory);}
       if(busy)feedback.textContent="Saving approved document…";
+      else if(groupBlocked)feedback.textContent=result.parent_document_id?"Approve and archive the parent first.":"Resolve attachment processing before approval; reopen this review.";
       else if(categoryAllowed&&!reviewedCategory)feedback.textContent="Select an expense category (or Unassigned) before approval.";
       else if(needsReview.length)
         feedback.textContent="Verify "+needsReview.length+" highlighted field(s), then approve.";
