@@ -111,3 +111,10 @@ test("Explicit local currency on the payment amount cannot reconcile against a d
   assert.equal(paymentCheck(d).status,"inconclusive");
   assert.equal(paymentCheck({...d,currency:"TRY"}).status,"consistent");
 });
+
+test("Public transport ticket fields preserve reference and validity separately from travel times",()=>{
+  const j=schema.schema("public_transport_ticket");
+  for(const k of ["ticket_reference","ticket_valid_from","ticket_valid_until","route_from","route_to","route_via","travel_class","fare_type","transport_mode","journey_type","tax_rate"])assert.ok(j.properties[k],k);
+  assert.equal(j.properties.trip_departure_time,undefined);
+  assert.match(edge,/public_transport_ticket:"other"/);
+});

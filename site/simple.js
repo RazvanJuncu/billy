@@ -91,13 +91,13 @@
   }
 
   const manualProfiles=[
-    "generic_invoice","fuel_release","fuel_invoice","handling_invoice","taxi_receipt",
+    "generic_invoice","fuel_release","fuel_invoice","handling_invoice","taxi_receipt","public_transport_ticket",
     "city_tax_receipt","catering_bill","hotel_bill","pax_gifts_receipt",
     "parking_receipt","crew_expense_receipt","aircraft_supplies_invoice",
     "other_expense","generic_receipt","payment_slip","supplier_statement","generic_document"
   ];
   const forcedCategories={
-    fuel_release:"fuel",fuel_invoice:"fuel",handling_invoice:"handling",taxi_receipt:"taxi",
+    fuel_release:"fuel",fuel_invoice:"fuel",handling_invoice:"handling",taxi_receipt:"taxi",public_transport_ticket:"other",
     city_tax_receipt:"city_tax",catering_bill:"catering",hotel_bill:"hotel",
     pax_gifts_receipt:"pax_gifts",parking_receipt:"parking",
     crew_expense_receipt:"crew_expenses",aircraft_supplies_invoice:"aircraft_supplies",

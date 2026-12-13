@@ -133,6 +133,7 @@
       return [attached?"Payment":name?name+" · Payment":"Payment Slip",last4?"•••• "+last4:""].filter(Boolean).join(" · ");
     }
     const brand=tidy(d.commercial_brand);
+    if(profile==="public_transport_ticket")return [name||"Public Transport",tidy(d.route_from),tidy(d.route_to)].filter(Boolean).join(" · ");
     if(profile==="taxi_receipt"&&brand&&!m.organization_overrides?.vendor)return [brand,"Taxi",airport].filter(Boolean).join(" · ");
     const aviation=["fuel_release","fuel_invoice","handling_invoice","aircraft_supplies_invoice","catering_bill"].includes(profile)||record.document_type==="fuel_release";
     const deliveryProvider=profile==="fuel_release"&&!m.organization_overrides?.vendor?tidy(d.fuel_service_operator||d.delivery_document_issuer):"";

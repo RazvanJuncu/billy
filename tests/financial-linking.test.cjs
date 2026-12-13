@@ -297,3 +297,15 @@ test("Photo batch reconciliation waits for every paper and retains operator unli
   await x.batchReconcile(principal,receipt.id);
   assert.equal(links.length,1);
 });
+
+test("Shared ticket payment proposal preserves two separate expenses and never claims settlement",()=>{
+  const x=mount();
+  const fn=vm.runInNewContext(source.slice(source.indexOf("function sharedTicketPaymentCandidate("),source.indexOf("function uniquePhotoPairs("))+"\nsharedTicketPaymentCandidate",{financialProfile:r=>r.review_metadata.classification.profile,assistantMoney:x.assistantMoney,financialDay:r=>r.reviewed_data.issue_date,financialTransactionStatus:x.status});
+  const ticket=(id,ref)=>{const r=record(id,"public_transport_ticket","34.00","CHF");Object.assign(r.reviewed_data,{ticket_reference:ref,route_from:"Airport",route_to:"Town",supplier_name:"Rail Company"});r.review_metadata.normalization.approved.values.ticket_valid_from="2026-11-09T00:00";return r;};
+  const a=ticket("a","100001"),b=ticket("b","100002"),p=record("p","payment_slip","68.00","CHF");
+  const proposal=fn([a,b,p]);assert.equal(proposal.status,"proposal_only");assert.equal(proposal.payment_result,"unverified");assert.equal(proposal.allocations.length,2);assert.equal(proposal.allocations[0].amount_minor,3400);
+  assert.equal(fn([a,ticket("b","100001"),p]),null);
+  assert.equal(fn([a,b,record("p","payment_slip","67.00","CHF")]),null);
+  assert.equal(fn([a,b,record("p","payment_slip","68.00","EUR")]),null);
+  p.reviewed_data.transaction_status="DECLINED";assert.equal(fn([a,b,p]),null);
+});

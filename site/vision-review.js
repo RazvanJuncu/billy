@@ -25,6 +25,7 @@ const invoiceProfiles={
   taxi_receipt:{title:"Taxi Receipt",fields:[...receiptFields,
     ["service_date","Travel date"],["route_from","From"],["route_to","To"],["pickup_city","Pickup city"],["dropoff_city","Drop-off city"],["pickup_country","Pickup country (printed)"],["dropoff_country","Drop-off country (printed)"],
     ["payment_method","Payment method"],["merchant_city","Merchant city"],["merchant_postcode","Postcode"],["merchant_country","Country (printed)"],["licensing_municipality","Licensing municipality"],["trip_departure_time","Departure (local)"],["trip_arrival_time","Arrival (local)"],["trip_distance_km","Trip distance (km)"],["trip_duration_minutes","Printed trip duration (minutes)"],["tax_rate","VAT rate"],["subtotal","Net total"],["vat_total","VAT total"]],entries:"Transport charges"},
+  public_transport_ticket:{title:"Public Transport Ticket",fields:[...receiptFields,["ticket_reference","Ticket reference"],["route_from","From"],["route_to","To"],["route_via","Via"],["ticket_valid_from","Valid from (local)"],["ticket_valid_until","Valid until (local)"],["travel_class","Travel class"],["fare_type","Fare type"],["transport_mode","Transport mode"],["journey_type","Journey type"],["tax_rate","VAT rate"]],entries:"Travel fares"},
   city_tax_receipt:{title:"City Tax",fields:[...receiptFields,
     ["property_name","Property"],["guest_name","Guest"],["stay_start","Stay from"],
     ["stay_end","Stay to"],["night_count","Taxable nights"],["tax_rate","Tax rate"]],entries:"Tourist tax charges"},

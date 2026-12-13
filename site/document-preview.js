@@ -154,7 +154,7 @@
     const documentLabel=item=>{
       const profile=item.review_metadata?.classification?.profile||item.document_type||"Document";
       const names={handling_invoice:"Handling Invoice",fuel_release:"Fuel Release",
-        fuel_invoice:"Fuel Invoice",payment_slip:"Payment Slip",taxi_receipt:"Taxi Receipt",
+        fuel_invoice:"Fuel Invoice",payment_slip:"Payment Slip",taxi_receipt:"Taxi Receipt",public_transport_ticket:"Public Transport Ticket",
         generic_invoice:"Invoice",pos_receipt:"Payment Slip"};
       return names[profile]||String(profile).replaceAll("_"," ").replace(/\b\w/g,char=>char.toUpperCase());
     };

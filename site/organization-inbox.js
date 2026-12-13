@@ -65,7 +65,7 @@
   function label(record){
     const profile=record.review_metadata?.classification?.profile||record.document_type||"Document";
     const known={handling_invoice:"Handling Invoice",fuel_release:"Fuel Release",
-      fuel_invoice:"Fuel Invoice",payment_slip:"Payment Slip",taxi_receipt:"Taxi Receipt"};
+      fuel_invoice:"Fuel Invoice",payment_slip:"Payment Slip",taxi_receipt:"Taxi Receipt",public_transport_ticket:"Public Transport Ticket"};
     return known[profile]||String(profile).replaceAll("_"," ").replace(/\b\w/g,x=>x.toUpperCase());
   }
   async function loadPreview(record,holder){

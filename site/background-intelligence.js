@@ -4,7 +4,7 @@
   let requestVersion=0,refreshTimer=null,sourceUrl=null,inspecting=false;
   let jobsSnapshot=[],bubbleHost=null,selectedBubble=null,scopeKey=null;
   const uploads=new Map();
-  const profileCategory={fuel_release:"Fuel",fuel_invoice:"Fuel",handling_invoice:"Handling",taxi_receipt:"Taxi",city_tax_receipt:"City Tax",catering_bill:"Catering",hotel_bill:"Hotel",pax_gifts_receipt:"Pax Gifts",parking_receipt:"Parking",crew_expense_receipt:"Crew Expenses",aircraft_supplies_invoice:"Aircraft Supplies",payment_slip:"Receipt",generic_receipt:"Receipt"};
+  const profileCategory={fuel_release:"Fuel",fuel_invoice:"Fuel",handling_invoice:"Handling",taxi_receipt:"Taxi",public_transport_ticket:"Other",city_tax_receipt:"City Tax",catering_bill:"Catering",hotel_bill:"Hotel",pax_gifts_receipt:"Pax Gifts",parking_receipt:"Parking",crew_expense_receipt:"Crew Expenses",aircraft_supplies_invoice:"Aircraft Supplies",payment_slip:"Receipt",generic_receipt:"Receipt"};
   function mergeBubbleJobs(uploads,attachments,intake){
     const live=uploads.filter(u=>!intake.some(j=>j.id===u.id));
     const active=attachments.filter(j=>["queued","running","ready","needs_type","failed"].includes(j.status))
@@ -17,7 +17,7 @@
   const activeJobs=()=>mergeBubbleJobs([...uploads.values()],jobsSnapshot,window.BillyHQ?.bubbleJobs?.()||[]);
   const $=id=>document.getElementById(id);
   const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;};
-  const profiles=["generic_invoice","fuel_release","fuel_invoice","handling_invoice","taxi_receipt",
+  const profiles=["generic_invoice","fuel_release","fuel_invoice","handling_invoice","taxi_receipt","public_transport_ticket",
     "city_tax_receipt","catering_bill","hotel_bill","pax_gifts_receipt","parking_receipt",
     "crew_expense_receipt","aircraft_supplies_invoice","other_expense","generic_receipt",
     "payment_slip","supplier_statement","generic_document"];

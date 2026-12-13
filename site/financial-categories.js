@@ -4,6 +4,7 @@
   const definitions={
     catering_bill:["CATERING","catering"],
     taxi_receipt:["TAXI","taxi"],
+    public_transport_ticket:["PUBLIC TRANSPORT","document"],
     city_tax_receipt:["CITY TAX","city"],
     crew_expense_receipt:["CREW EXPENSES","crew"],
     hotel_bill:["HOTEL","hotel"],

@@ -44,6 +44,7 @@
       flight_number:"Flight",payment_method:"Payment method"},
     aircraft_supplies_invoice:{aircraft_registration:"Registration",part_number:"Part number",
       purchase_order_number:"Purchase order",service_date:"Purchase date"},
+    public_transport_ticket:{ticket_reference:"Ticket reference",route_from:"From",route_to:"To",route_via:"Via",ticket_valid_from:"Valid from (local)",ticket_valid_until:"Valid until (local)",travel_class:"Travel class",fare_type:"Fare type",transport_mode:"Transport mode",journey_type:"Journey type",tax_rate:"VAT rate",pickup_city:"Origin city",dropoff_city:"Destination city",pickup_country:"Origin country (printed)",dropoff_country:"Destination country (printed)"},
     other_expense:{service_date:"Expense date",expense_purpose:"Purpose",payment_method:"Payment method"},
     payment_slip:{supplier_name:"Merchant",issue_date:"Transaction date",transaction_time:"Transaction time (local)",authorization_code:"Authorization code",transaction_reference:"Transaction reference",terminal_id:"Terminal ID",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",merchant_identifier:"Merchant identifier"}
   };
@@ -51,6 +52,7 @@
     fuel_invoice:["supplier_name","grand_total","fuel_quantity","fuel_unit","airport_icao"],
     handling_invoice:["supplier_name","grand_total","invoice_number","airport_icao"],
     taxi_receipt:["grand_total","supplier_name"],
+    public_transport_ticket:["grand_total","supplier_name","ticket_reference"],
     city_tax_receipt:["grand_total"],
     catering_bill:["supplier_name","grand_total"],
     hotel_bill:["supplier_name","grand_total"],
