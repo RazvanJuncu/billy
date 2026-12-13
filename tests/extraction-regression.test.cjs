@@ -69,3 +69,30 @@ test("Explicit labelled note candidates are matched conservatively and reconcile
   assert.equal(helpers.notes({...d,vat_total:"5"},"taxi_receipt").length,0);
   assert.equal(helpers.gaps(d,"payment_slip").length,0);
 });
+
+
+test("Semantic migrations require the same localized printed ticket evidence and a clean target",()=>{
+  const helper={};
+  vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+"\nthis.migrate=semanticRegressionMigration;this.plan=extractionRegressionPlan;",helper);
+  const oldRegion=(field,transcription,box_2d)=>({field_path:field,transcription,box_2d,page:1,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const old={extracted_data:{invoice_number:"273 1855519697 01120817",service_date:"01.12.2026"},review_metadata:{classification:{profile:"taxi_receipt"}},regions_data:[oldRegion("invoice_number","273 1855519697 01120817",[926,75,952,476]),oldRegion("service_date","01.12.2026",[154,417,181,653])]};
+  const payload={extracted_data:{ticket_reference:old.extracted_data.invoice_number,ticket_valid_from:"01.12.2026 00:00"},review_metadata:{classification:{profile:"public_transport_ticket"},normalization:{extracted:{fields:{ticket_reference:{status:"unchanged",value:old.extracted_data.invoice_number},ticket_valid_from:{status:"normalized",value:"2026-12-01T00:00"}},issues:[]}}},regions_data:[oldRegion("ticket_reference",old.extracted_data.invoice_number,[928,72,951,471]),oldRegion("ticket_valid_from","01.12.2026 00:00",[153,415,181,828])]};
+  const plan=helper.plan(payload.extracted_data,[old],"invoice");
+  assert.equal(plan.length,2);
+  const id=plan.find(x=>x.field_path==="invoice_number"),date=plan.find(x=>x.field_path==="service_date");
+  assert.equal(helper.migrate(id,payload,[old]).migration_target,"ticket_reference");
+  assert.equal(helper.migrate(date,payload,[old]).migration_target,"ticket_valid_from");
+  assert.equal(helper.migrate(id,{...payload,regions_data:[]},[old]),null);
+  const copy=()=>JSON.parse(JSON.stringify(payload));
+  let p=copy();p.regions_data[1].box_2d=[350,415,380,828];assert.equal(helper.migrate(date,p,[old]),null);
+  p=copy();p.regions_data[1].page=2;assert.equal(helper.migrate(date,p,[old]),null);
+  p=copy();p.regions_data[1].visual_clarity="slight_uncertainty";assert.equal(helper.migrate(date,p,[old]),null);
+  p=copy();p.extracted_data.ticket_reference="273 1855519696 01120817";assert.equal(helper.migrate(id,p,[old]),null);
+  p=copy();p.review_metadata.normalization.extracted.issues=[{field_path:"ticket_valid_from"}];assert.equal(helper.migrate(date,p,[old]),null);
+  p=copy();p.review_metadata.classification.profile="generic_invoice";assert.equal(helper.migrate(id,p,[old]),null);
+  p=copy();p.extracted_data.service_date="02.12.2026";assert.equal(helper.migrate(date,p,[old]),null);
+  assert.equal(helper.migrate({...date,kind:"changed"},payload,[old]),null);
+  assert.equal(helper.migrate(date,payload,[]),null);
+  const newer={...old,extracted_data:payload.extracted_data,regions_data:payload.regions_data,review_metadata:payload.review_metadata};
+  assert.ok(helper.plan({ticket_reference:null},[newer],"invoice").some(x=>x.field_path==="ticket_reference"&&x.kind==="missing"));
+});

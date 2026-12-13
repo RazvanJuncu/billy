@@ -1628,8 +1628,56 @@ function lineRegressionPlan(current,previousVersions){
 }
 // Only consider exact same-document, previously localized scalar values.
 // Prior OCR is a comparison baseline, never a source of automatic truth.
+// Explicit semantic migrations, never arbitrary equality between unrelated fields.
+// Same-document, same-page, same printed location and a clean normalized target
+// are required. The old interpretation remains in the reprocessing history.
+function semanticRegressionMigration(item,payload,previousVersions){
+  if(item.kind!=="missing"||payload?.review_metadata?.classification?.profile!=="public_transport_ticket")return null;
+  const rules={invoice_number:{target:"ticket_reference",kind:"exact_identifier"},service_date:{target:"ticket_valid_from",kind:"validity_start_date"}};
+  const rule=rules[item.field_path];
+  if(!rule)return null;
+  const doc=payload.extracted_data||{},norm=payload.review_metadata?.normalization?.extracted;
+  const target=rule.target,raw=doc[target],field=norm?.fields?.[target];
+  if(doc[item.field_path]!=null&&String(doc[item.field_path]).trim()!==""||typeof raw!=="string"||!raw.trim()||
+     !field||!["unchanged","normalized"].includes(field.status)||field.value==null||
+     norm.issues?.some(i=>i.field_path===target))return null;
+  const compact=v=>String(v??"").normalize("NFKC").trim().toUpperCase().replace(/\s+/g,"");
+  const boxOk=b=>Array.isArray(b)&&b.length===4&&b.every(n=>Number.isInteger(n)&&n>=0&&n<=1000)&&b[2]>b[0]&&b[3]>b[1];
+  const clear=r=>r?.visual_clarity==="clear"&&r.script_type==="printed"&&
+    Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&Number.isInteger(r.page)&&boxOk(r.box_2d);
+  if(!boxOk(item.box_2d)||!Number.isInteger(item.page))return null;
+  const prior=previousVersions.find(v=>{
+    const oldProfile=v?.review_metadata?.classification?.profile;
+    return ["taxi_receipt","other_expense","generic_receipt","generic_invoice","public_transport_ticket"].includes(oldProfile)&&
+      compact(v.extracted_data?.[item.field_path])===compact(item.previous_value)&&
+      (v.regions_data||[]).some(r=>r.field_path===item.field_path&&clear(r)&&r.page===item.page&&
+        r.box_2d.every((n,i)=>n===item.box_2d[i])&&compact(r.transcription)===compact(item.previous_value));
+  });
+  if(!prior)return null;
+  const matches=(payload.regions_data||[]).filter(r=>r.field_path===target);
+  if(matches.length!==1||!clear(matches[0])||matches[0].page!==item.page||
+     compact(matches[0].transcription)!==compact(raw))return null;
+  const a=item.box_2d,b=matches[0].box_2d;
+  const aa=(a[2]-a[0])*(a[3]-a[1]),bb=(b[2]-b[0])*(b[3]-b[1]);
+  const overlap=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))*
+    Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+  // The validity field can include a time beside the earlier date crop.
+  // Reject broad/adjacent crops and accidental equal dates elsewhere.
+  if(overlap/aa<.8||overlap/bb<(rule.kind==="exact_identifier"?.8:.25))return null;
+  if(rule.kind==="exact_identifier"){
+    if(compact(raw)!==compact(item.previous_value)||compact(field.value)!==compact(raw))return null;
+  }else{
+    const match=raw.trim().match(/^(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if(!match)return null;
+    const before=canonicalDate(item.previous_value),after=canonicalDate(match[1]);
+    if(before.status!=="ok"||after.status!=="ok"||before.value!==after.value||
+       String(field.value).slice(0,10)!==after.value)return null;
+  }
+  return {status:"semantic_migration",migration_target:target,migration_value:raw,
+    migration_rule:rule.kind,migration_evidence:{page:matches[0].page,box_2d:matches[0].box_2d,transcription:matches[0].transcription}};
+}
 function extractionRegressionPlan(current,previousVersions,type){
-  const paths=type==="fuel_release"?["release_number","supplier_name","supplier_tax_id","fuel_service_operator","fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_date","aircraft_registration","delivered_quantity","quantity_unit","fuel_density","fuel_temperature","meter_start","meter_finish","fueler_name","fuel_type","truck_identifier","batch_number","parking_stand","fueling_arrival_time","fueling_start_time","fueling_end_time","destination","flight_reference"]:["invoice_number","supplier_name","supplier_tax_id","issuer_tax_id","issue_date","service_date","currency","grand_total","subtotal","vat_total","payment_amount","payment_method","aircraft_registration","airport_icao","route_from","pickup_city"];
+  const paths=type==="fuel_release"?["release_number","supplier_name","supplier_tax_id","fuel_service_operator","fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_date","aircraft_registration","delivered_quantity","quantity_unit","fuel_density","fuel_temperature","meter_start","meter_finish","fueler_name","fuel_type","truck_identifier","batch_number","parking_stand","fueling_arrival_time","fueling_start_time","fueling_end_time","destination","flight_reference"]:["invoice_number","supplier_name","supplier_tax_id","issuer_tax_id","issue_date","service_date","currency","grand_total","subtotal","vat_total","payment_amount","payment_method","aircraft_registration","airport_icao","route_from","pickup_city","ticket_reference","ticket_valid_from","ticket_valid_until","route_to","route_via","travel_class","fare_type"];
   const equivalent=(a,b)=>String(a??"").normalize("NFKC").trim().toUpperCase().replace(/\s+/g,"")===String(b??"").normalize("NFKC").trim().toUpperCase().replace(/\s+/g,"");
   const present=v=>typeof v==="string"&&v.trim()!=="";
   const result=[];
@@ -7571,8 +7619,13 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
                   model_name:existing.model_name,token_usage:existing.token_usage,review_metadata:oldMeta,cross_check_audit:prior}};
                 const priorVersions=[existing,...(Array.isArray(history)?history.slice().reverse().map(h=>h.previous):[])];
                 const regressionPlan=regressionPlanner?regressionPlanner(payload.extracted_data,priorVersions,existing.document_type):[];
-                const regressionRead=!regressionPlan.length?{status:"not_needed",readings:[]}:job.nested_boxes||job.nested_parent_id?{status:"skipped_layout",readings:[]}:regressionReader?await regressionReader(bytes,job.source_mime,regressionPlan,null,"regression_recheck"):{status:"unavailable",readings:[]};
                 for(const item of regressionPlan){
+                  const migration=semanticRegressionMigration(item,payload,priorVersions);
+                  if(migration)Object.assign(item,migration);
+                }
+                const unresolvedPlan=regressionPlan.filter(item=>item.status!=="semantic_migration");
+                const regressionRead=!unresolvedPlan.length?{status:regressionPlan.length?"semantic_migration_only":"not_needed",readings:[]}:job.nested_boxes||job.nested_parent_id?{status:"skipped_layout",readings:[]}:regressionReader?await regressionReader(bytes,job.source_mime,unresolvedPlan,null,"regression_recheck"):{status:"unavailable",readings:[]};
+                for(const item of unresolvedPlan){
                   const reading=(regressionRead.readings||[]).filter(r=>r.field_path===item.field_path&&r.page===item.page);
                   const candidate=reading.length===1&&reading[0].clarity==="clear"&&regressionSafeText?.(reading[0].value)?reading[0].value.trim():null;
                   item.visual_candidate=candidate;
