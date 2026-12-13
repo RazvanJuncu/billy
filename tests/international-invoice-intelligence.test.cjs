@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const read=p=>fs.readFileSync(path.join(__dirname,"..",p),"utf8");
 const edge=read("supabase/functions/billy-vision/index.ts"),ctx={};
 vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
-  "\nthis.number=canonicalNumber;this.parse=parseAmount;this.normalize=normalizeDocument;this.check=documentCrossChecks;this.tax=taxIdAssessment;this.move=reconcileHandlingMovement;this.station=handlingStationCandidate;this.shareUnits=sharedQuantityUnitRegions;this.markerRequests=missingVatMarkerRegions;this.recoverMarkers=applyRecoveredVatMarkers;",ctx);
+  "\nthis.number=canonicalNumber;this.parse=parseAmount;this.normalize=normalizeDocument;this.check=documentCrossChecks;this.tax=taxIdAssessment;this.move=reconcileHandlingMovement;this.station=handlingStationCandidate;this.shareUnits=sharedQuantityUnitRegions;this.sharePaid=sharedPaidSentenceRegions;this.evidenceTargets=missingInvoiceEvidenceTargets;this.mergeEvidence=mergeInvoiceEvidence;this.markerRequests=missingVatMarkerRegions;this.recoverMarkers=applyRecoveredVatMarkers;",ctx);
 test("Strict Swiss grouped amounts work in the canonical parser and legacy fuel amount path",()=>{
   for(const raw of ["1'241.80","1’241.80","1ʼ241.80","CHF 1'241.80","1'241.80 CHF","1 241,80","1.241,80","1,241.80"]){
     assert.equal(ctx.number(raw).value,1241.8,raw);
@@ -185,4 +185,33 @@ test("Shared quantity and unit evidence needs exact numeric and unit agreement",
  assert.equal(ctx.shareUnits({...d,reported_quantity_unit:"kg"},r,"fuel_release").length,1);
  assert.equal(ctx.shareUnits(d,[...r,vatRegion("reported_quantity_unit","kg",[645,749,663,883])],"fuel_release").length,1);
  assert.equal(ctx.shareUnits({...d,reported_quantity:"1484"},r,"fuel_release").length,1);
+});
+
+test("Evidence-only VAT recovery accepts ordered matching rows and rejects overlays or mismatches",()=>{
+ const lines=[0.74,42.4,7.82,314.9,9.5,11,28,760].map((x,i)=>({description:"Charge "+i,net_amount:String(x),vat_rate:"0"}));
+ const d={vat_column_heading:"VAT (%)",currency:"EUR",subtotal:"1174.36",vat_total:"0",grand_total:"1174.36",lines};
+ const base=[vatRegion("vat_column_heading","VAT (%)",[456,849,466,892])];
+ const targets=ctx.evidenceTargets(d,base);
+ const rows=lines.map((l,i)=>({field_path:"lines["+i+"].vat_rate",page:1,box_2d:[474+i*15,902,483+i*15,912],transcription:"0",script_type:"printed",clarity:"clear",row_description:l.description,date_role:null}));
+ const r=base.slice();
+ assert.equal(targets.length,8);
+ assert.equal(ctx.mergeEvidence(d,r,targets,rows).length,8);
+ assert.equal(ctx.normalize(d,"invoice","handling_invoice",r).issues.filter(i=>i.code==="rate_unit_missing").length,0);
+ assert.equal(ctx.mergeEvidence(d,base.slice(),targets,rows.slice(0,7)).length,0);
+ assert.equal(ctx.mergeEvidence(d,base.slice(),targets,rows,[{x1:890,x2:940,y1:470,y2:490}]).length,0);
+ assert.equal(ctx.mergeEvidence(d,base.slice(),targets,rows.map((r,i)=>i===0?{...r,row_description:"Wrong charge"}:r)).length,0);
+ assert.equal(ctx.mergeEvidence(d,base.slice(),targets,rows.map((r,i)=>i===0?{...r,transcription:"5"}:r)).length,0);
+ assert.equal(ctx.mergeEvidence(d,base.slice(),targets,rows.map((r,i)=>i===0?{...r,box_2d:rows[1].box_2d}:r)).length,0);
+ assert.equal(ctx.evidenceTargets(d,r).length,0);
+});
+test("A clear explicit paid sentence supports its date but not contradictory or absent OCR fields",()=>{
+ const d={payment_evidence:"Paid on 01/12/2026 by credit card for 1,174.36€",payment_date:"01/12/2026",payment_method:"credit card",payment_amount:"1,174.36",grand_total:"1174.36",transaction_status:"PAID",merchant_country:"FRANCE"};
+ const r=[vatRegion("payment_evidence",d.payment_evidence,[702,710,713,916]),vatRegion("merchant_country","FRANCE",[900,150,918,181])];
+ const shared=ctx.sharePaid(d,r);
+ assert.equal(shared.length,3);
+ assert.equal(ctx.normalize(d,"invoice","handling_invoice",[...r,...shared]).values.payment_date,"2026-12-01");
+ assert.ok(!ctx.sharePaid({...d,payment_date:"02/12/2026"},r).some(x=>x.field_path==="payment_date"));
+ assert.equal(ctx.sharePaid({...d,payment_amount:"5"},r).length,0);
+ assert.equal(ctx.sharePaid(d,r,[{x1:700,x2:950,y1:700,y2:720}]).length,0);
+ assert.equal(ctx.sharePaid({...d,transaction_status:"DEBIT"},r).length,0);
 });
