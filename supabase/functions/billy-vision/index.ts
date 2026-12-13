@@ -59,7 +59,7 @@ const PROFILE_INSTRUCTIONS = {
 };
 const LINE_FIELDS = ["description","quantity","unit_price","net_amount","vat_rate","vat_amount"];
 const FUEL_FIELDS = ["release_number","supplier_name","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
-const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["webp","image/webp"]]);
+const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["jpe","image/jpeg"],["webp","image/webp"]]);
 const MAX_BYTES = 10*1024*1024;
 const MODEL = "gemini-3.8-flash";
 // Supabase sets DENO_DEPLOYMENT_ID to project_ref_function_id_version.

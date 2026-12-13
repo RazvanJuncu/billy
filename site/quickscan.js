@@ -36,7 +36,7 @@
 
   const isPdf = file => file?.type === "application/pdf" || /\.pdf$/i.test(file?.name || "");
   const isImage = file => /^image\//i.test(file?.type || "") ||
-    /\.(?:jpg|jpeg|png|webp|heic|heif)$/i.test(file?.name || "");
+    /\.(?:jpg|jpeg|jpe|png|webp|heic|heif)$/i.test(file?.name || "");
 
   function message(text, error = false) {
     const el = $("quickscanMessage");
@@ -247,7 +247,7 @@
 
   async function embeddedImage(output, file, compact = false) {
     const type = file.type.toLowerCase();
-    if (!compact && (type === "image/jpeg" || /\.jpe?g$/i.test(file.name)))
+    if (!compact && (type === "image/jpeg" || /\.(?:jpg|jpeg|jpe)$/i.test(file.name)))
       return output.embedJpg(await file.arrayBuffer());
     if (!compact && (type === "image/png" || /\.png$/i.test(file.name)))
       return output.embedPng(await file.arrayBuffer());

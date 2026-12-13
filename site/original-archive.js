@@ -6,7 +6,7 @@
   const outstanding=new Map();
   const scope=()=>window.BillyAccounts?.active?.()?String(window.BillyAccounts.userId?.()||"")+":"+String(window.BillyAccounts.organizationId?.()||""):null;
   const archiveProgress=(item,status)=>{if(!item.scope||item.scope!==scope())return;window.dispatchEvent(new CustomEvent("billy:archive-progress",{detail:{id:item.id,status,profile:item.profile,name:item.file.name,created_at:item.created_at}}));};
-  const TYPES={"pdf":"application/pdf","jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp"};
+  const TYPES={"pdf":"application/pdf","jpg":"image/jpeg","jpeg":"image/jpeg","jpe":"image/jpeg","png":"image/png","webp":"image/webp"};
   function api(){
     const url=window.BILLY_AUTH_CONFIG?.apiUrl;
     if(!url||!window.BillyAccounts?.active?.())throw Error("Billy cloud is not connected.");

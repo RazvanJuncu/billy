@@ -130,6 +130,16 @@ test("QuickScan combines two photos into one PDF instead of making separate draf
   assert.deepEqual(h.shownScreens,["type"]);
 });
 
+test("QuickScan accepts .JPE images even with no browser MIME type",async()=>{
+  const h=harness();
+  h.window.BillyQuickScan.begin();
+  const file={name:"receipt.JPE",type:"",size:250};
+  h.window.BillyQuickScan.acceptPage(file);
+  assert.equal(h.window.BillyQuickScan.getCount(),1);
+  await h.get("quickscanFinish").emit("click");
+  assert.equal(h.openedFiles[0],file);
+});
+
 test("A one-page capture remains a single photo without unnecessary PDF conversion",async()=>{
   const h=harness();
   h.window.BillyQuickScan.begin();

@@ -7,6 +7,15 @@ const block=backend.split("// BEGIN DECEMBER INTAKE")[1].split("// END DECEMBER 
 const {createIntakeHandler,canReviewIntake,createIntakeWorker}=vm.runInNewContext(
   block+"\n;({createIntakeHandler,canReviewIntake,createIntakeWorker})",
   {File,FormData,Request,Response,Uint8Array,atob,Date});
+const mimeSource=backend.match(/^const MIME = new Map\(.*$/m)[0];
+const mimeFunction=backend.slice(backend.indexOf("function mimeOf(name,bytes){"),backend.indexOf("function b64(bytes)"));
+const mimeOf=vm.runInNewContext(mimeSource+"\n"+mimeFunction+"\n;mimeOf");
+test("JPEG aliases are accepted but non-JPEG content is rejected",()=>{
+  for(const name of ["receipt.jpg","receipt.jpeg","receipt.jpe","receipt.JPE"]){
+    assert.equal(mimeOf(name,Uint8Array.from([255,216,1])),"image/jpeg");
+    assert.throws(()=>mimeOf(name,Uint8Array.from([1,2,3])),/contents do not match/);
+  }
+});
 const A={organization_id:"team-a",user_id:"pilot-a",role:"operator"};
 const HQ={organization_id:"team-a",user_id:"hq",role:"reviewer"};
 const B={organization_id:"team-b",user_id:"pilot-b",role:"operator"};
@@ -20,7 +29,7 @@ function fixture(){
   const rows=new Map(),calls=[];
   const json=(data,status=200)=>Response.json(data,{status});
   const handler=createIntakeHandler({maxBytes:10*1024*1024,json,error:(detail,status)=>json({detail},status),
-    safeFileName:s=>s,mimeOf:(name,b)=>{if(!name.endsWith(".jpg")||b[0]!==255||b[1]!==216)throw Error("Bad file");return "image/jpeg";},
+    safeFileName:s=>s,mimeOf,
     sha256:b=>crypto.createHash("sha256").update(b).digest("hex"),b64:b=>Buffer.from(b).toString("base64"),
     database:async(p,method,table,q,body,prefer)=>{
       calls.push({p,method,table,q,prefer});
@@ -36,6 +45,13 @@ test("accepts only after exact source is persisted, without extraction",async()=
   assert.equal(rows.get(ID).source_b64,"/9gB");assert.equal(rows.get(ID).created_by,A.user_id);
   assert.equal(calls[0].prefer,"resolution=ignore-duplicates,return=representation");
   assert.equal(calls[1].method,"GET");assert.ok(!calls[1].q.select.includes("source_b64"));
+});
+test("intake preserves original .jpe filename and JPEG bytes",async()=>{
+  const {handler,rows}=fixture();
+  assert.equal((await handler(req(ID,[255,216,1],"receipt.jpe"),A)).status,202);
+  assert.equal(rows.get(ID).filename,"receipt.jpe");
+  assert.equal(rows.get(ID).source_mime,"image/jpeg");
+  assert.equal(rows.get(ID).source_b64,"/9gB");
 });
 test("retry does not duplicate or overwrite, including across tenants",async()=>{
   const {handler,rows}=fixture();

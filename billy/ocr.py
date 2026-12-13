@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-SUPPORTED_SUFFIXES = frozenset({".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"})
+SUPPORTED_SUFFIXES = frozenset({".pdf", ".png", ".jpg", ".jpeg", ".jpe", ".tif", ".tiff", ".bmp"})
 LATIN_MODEL = "latin_PP-OCRv5_mobile_rec"
 
 

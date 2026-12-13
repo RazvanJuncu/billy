@@ -17,7 +17,7 @@ from typing import Literal
 MODEL_DEFAULT = "gemini-3.8-flash"
 MAX_VISION_BYTES = 10 * 1024 * 1024
 MIME_BY_EXTENSION = {".pdf": "application/pdf", ".png": "image/png",
-                     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+                     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jpe": "image/jpeg", ".webp": "image/webp"}
 GOOGLE_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 class LineItem(BaseModel):

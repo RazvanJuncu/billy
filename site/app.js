@@ -1,7 +1,7 @@
 "use strict";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const ACCEPTED_EXTENSIONS = new Set(["pdf", "png", "jpg", "jpeg", "webp"]);
+const ACCEPTED_EXTENSIONS = new Set(["pdf", "png", "jpg", "jpeg", "jpe", "webp"]);
 const $ = (id) => document.getElementById(id);
 const state = {
   api: "",
@@ -174,6 +174,9 @@ function selectFile(file, resume=false) {
   $("documentType").value = "auto"; // Every new file starts with automatic classification.
   delete $("documentType").dataset.profileOverride;
   delete $("documentType").dataset.categoryOverride;
+  if (extension === "jpe" && file.type !== "image/jpeg") {
+    file = new File([file], file.name, {type:"image/jpeg", lastModified:file.lastModified});
+  }
   state.file = file;
   setStage(2);
   state.result = null;
@@ -190,7 +193,7 @@ function selectFile(file, resume=false) {
     iframe.title = "Original PDF invoice";
     iframe.src = state.previewUrl;
     area.appendChild(iframe);
-  } else if (["jpg", "jpeg", "png", "webp"].includes(extension)) {
+  } else if (["jpg", "jpeg", "jpe", "png", "webp"].includes(extension)) {
     const image = document.createElement("img");
     image.alt = "Original invoice";
     image.src = state.previewUrl;
@@ -219,7 +222,7 @@ function selectFile(file, resume=false) {
 function handlePhotoOrDocument(file) {
   if(!file) return;
   const ext=(file.name.split(".").pop()||"").toLowerCase();
-  if (["jpg","jpeg","png","webp","bmp","tif","tiff","heic","heif"].includes(ext) && window.BillyScanner) {
+  if (["jpg","jpeg","jpe","png","webp","bmp","tif","tiff","heic","heif"].includes(ext) && window.BillyScanner) {
     window.BillyScanner.editFile(file);
   } else {
     selectFile(file);

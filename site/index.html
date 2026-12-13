@@ -622,7 +622,7 @@
 
         <section class="source-panel panel" id="sourcePanel" aria-label="Document canvas">
           <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Document preview">
-            <input type="file" id="filePicker" accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/jpeg,image/png,image/webp" hidden>
+            <input type="file" id="filePicker" accept=".pdf,.png,.jpg,.jpeg,.jpe,.webp,application/pdf,image/jpeg,image/png,image/webp" hidden>
             <div id="emptySource" class="empty-source">
               <div class="scan-target" aria-hidden="true">
                 <div class="scan-corner tl"></div><div class="scan-corner tr"></div><div class="scan-corner br"></div><div class="scan-corner bl"></div>
@@ -653,7 +653,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="m5 17 4.5-5 3.5 3 2-2 4 4"/></svg>
                 Import photo
               </button>
-              <input type="file" id="nativeGallery" accept="image/*,.heic,.heif" hidden>
+              <input type="file" id="nativeGallery" accept="image/*,.jpe,.heic,.heif" hidden>
               <input type="file" id="nativeCapture" accept="image/*" capture="environment" hidden>
             </div>
             <div class="file-row" id="fileRow" hidden>
@@ -826,7 +826,7 @@
     <footer class="quickscan-actions">
       <button type="button" id="quickscanAddCamera" class="quickscan-add-camera">+ Add another page</button>
       <button type="button" id="quickscanImportButton" class="quickscan-import">Import PDF / photo</button>
-      <input type="file" id="quickscanImportInput" accept=".pdf,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" hidden>
+      <input type="file" id="quickscanImportInput" accept=".pdf,.jpe,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" hidden>
       <button type="button" id="quickscanFinish" class="quickscan-finish" disabled>Finish &amp; Process</button>
       <small>Up to 30 pages · 10 MiB per document · Pages stay on this device until you process.</small>
     </footer>
