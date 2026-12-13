@@ -65,7 +65,7 @@
     generic_document:[]
   };
   const fuelFields={
-    release_number:"Release number",supplier_name:"Supplier",supplier_tax_id:"Supplier VAT / tax ID",fuel_service_operator:"Fuel service provider",
+    release_number:"Release number",supplier_name:"Supplier",supplier_tax_id:"Supplier VAT / tax ID",fuel_service_operator:"Fuel service provider",fuel_service_operator_tax_id:"Fuel service provider VAT / tax ID",delivery_document_issuer:"Delivery document issuer",delivery_document_issuer_tax_id:"Issuer VAT / tax ID",delivery_station_code:"Printed station code",flight_reference:"Printed flight reference",parking_stand:"Parking stand",
     meter_difference:"Printed meter difference",meter_difference_unit:"Meter difference unit",fueling_arrival_time:"Fuelling arrival (local)",fueling_start_time:"Fuelling start (local)",fueling_end_time:"Fuelling finish (local)",
     operator_name:"Operator",airport:"Airport",aircraft_registration:"Registration",
     flight_number:"Flight",delivery_date:"Date",fuel_type:"Fuel type",
@@ -764,6 +764,7 @@
         const airport=[routeValues[routePrefix+"_airport_icao"],routeValues[routePrefix+"_airport_iata"],routeValues[routePrefix+"_airport_country"]].filter(Boolean);
         if(airport.length){normalizedHint.hidden=false;normalizedHint.textContent=airport.join(" · ")+" - airport catalog match from printed route.";}
       }
+      if(path==="airport"&&canonical?.airport_candidate&&!valueAt(doc,path)){normalizedHint.hidden=false;normalizedHint.textContent="Suggested delivery airport: "+canonical.airport_candidate.icao+" / "+canonical.airport_candidate.iata+" · Confirm from source or operational records.";} 
       const suggestedDate=suggestedCalendarDate(path);
       if(suggestedDate){normalizedHint.hidden=false;normalizedHint.textContent="Suggested calendar date: "+suggestedDate+" · Confirm or edit to resolve the date order.";}
       if(dateProof){normalizedHint.hidden=false;normalizedHint.textContent="Original OCR: "+dateProof.original+" · Date order resolved using scan day "+dateProof.reference_day+"."; }
