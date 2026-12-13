@@ -1033,7 +1033,29 @@ function contextualInvoiceDueDate(document,regions,profile){
   return {value:expected.value,status:"ok",resolution:"same_page_invoice_date_order_and_chronology"};
 }
 
-function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
+// Context is a review suggestion, not a change to the printed date. Language
+// alone is not proof of regional convention (e.g. French Canadian receipts).
+function paymentDateSuggestion(document,regions,language){
+  const raw=String(document.issue_date??"").trim();
+  const m=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  if(!m||canonicalDate(raw).status!=="ambiguous"||+m[1]>12||+m[2]>12||+m[1]===+m[2])return null;
+  if(m[3].length===2&&+m[3]>49)return null;
+  const evidence=regions.filter(r=>r.field_path==="issue_date");
+  if(!evidence.length||!evidence.every(r=>r.visual_clarity==="clear"&&String(r.transcription??"").trim()===raw))return null;
+  const country=String(document.merchant_country??"").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  const dmyCountries=new Set(["france","fr","romania","ro","germany","de","deutschland","austria","at","osterreich","italy","italia","it","spain","espana","es","united kingdom","uk","gb","australia","au","new zealand","nz","portugal","pt","ireland","ie","belgium","be","netherlands","nl","switzerland","ch"]);
+  const mdyCountries=new Set(["united states","united states of america","usa","us"]);
+  const localized=new Set(["fr","ro","de","it","es","pt","nl"]);
+  const lang=String(language??"").toLowerCase().split("-")[0];
+  const order=dmyCountries.has(country)?"DMY":mdyCountries.has(country)?"MDY":
+    (!country&&localized.has(lang)&&document.merchant_city&&document.merchant_postcode?"DMY":null);
+  if(!order)return null;
+  const year=m[3].length===2?"20"+m[3]:m[3];
+  const iso=year+"-"+String(+(m[order==="DMY"?2:1])).padStart(2,"0")+"-"+String(+(m[order==="DMY"?1:2])).padStart(2,"0");
+  if(canonicalDate(iso).status!=="ok")return null;
+  return {value:iso,reason:country?"printed merchant country: "+country:"document language and merchant location; regional date convention not independently verified"};
+}
+function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
     if(issues.length<100)issues.push({field_path:path,code,message});
@@ -1069,6 +1091,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
     else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
+    else if(name==="transaction_time"&&profile==="payment_slip")add(name,raw,v=>{const m=String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(m[3]===undefined||+m[3]<60)?{value:m[1].padStart(2,"0")+":"+m[2]+(m[3]===undefined?"":":"+m[3]),status:"ok"}:{value:null,status:"ambiguous",reason:"Verify the printed local time; do not infer a timezone or AM/PM."};});
     else if(name==="fuel_density"){
       add(name,raw,canonicalDensity);
       // A clearly transcribed, unitless density is useful raw data, but not a
@@ -1125,6 +1148,16 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
         delete values[name];fields[name].status="invalid";fields[name].value=null;
         fields[name].reason="Expected a non-negative whole number.";issue(name,"invalid",fields[name].reason);
       }
+    }
+  }
+  if(profile==="payment_slip"&&fields.issue_date?.status==="ambiguous"){
+    const suggestion=paymentDateSuggestion(document,regions,language);
+    if(suggestion){
+      const reason="Suggested "+suggestion.value+" ("+suggestion.reason+"). Confirm date order before approval.";
+      fields.issue_date.suggested_value=suggestion.value;
+      fields.issue_date.reason=reason;
+      const dateIssue=issues.find(i=>i.field_path==="issue_date");
+      if(dateIssue){dateIssue.message=reason;dateIssue.suggested_value=suggestion.value;}
     }
   }
   const location=globalThis.BillyAirportIntelligence?.combine([document.airport_icao,document.airport]);
@@ -2264,9 +2297,9 @@ const DATE_VISUAL_SCHEMA={
 function clearSemanticSlashDate(value,regions,normalized){
   if(normalized.status!=="ambiguous")return false;
   const text=value.trim();
-  const match=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  const match=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
   if(!match)return false;
-  const day=+match[1],month=+match[2],year=+match[3];
+  const day=+match[1],month=+match[2],year=match[3].length===2&&+match[3]<=49?2000+(+match[3]):+match[3];
   if(day<1||day>12||month<1||month>12||year<1900||year>2100)return false;
   return regions.length>0&&regions.every(r=>
     r.visual_clarity==="clear"&&r.script_type==="printed"&&
@@ -2654,7 +2687,7 @@ async function runReviewVerification(req,principal){
     const audit=await loadCrossCheckAudit(principal,id);
     const checkContext={evidence:audit.evidence};
     const warnings=validate(source.extracted_data,source.document_type,verifiedRegions,profile,checkContext);
-    const normalized=normalizeDocument(source.extracted_data,source.document_type,profile,verifiedRegions);
+    const normalized=normalizeDocument(source.extracted_data,source.document_type,profile,verifiedRegions,source.translation_metadata?.source_language);
     const confirmed=reviewVerifiedPaths(source.extracted_data,accepted,warnings,normalized,external,plan);
     const dateSuggestions=updates.filter(u=>plan.date_paths.includes(u.field_path)&&u.verified_date!==source.extracted_data[u.field_path])
       .map(u=>({field_path:u.field_path,verified_date:u.verified_date}));
@@ -2940,7 +2973,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const crossContext={evidence:crossEvidence};
   const warnings=validate(fields,type,regions,profile,crossContext);
   warnings.push(...reviewVerificationWarnings(reviewPlan));
-  const normalized=normalizeDocument(fields,type,profile,regions);
+  const normalized=normalizeDocument(fields,type,profile,regions,translation?.source_language);
   if(fuelUnitCorrection)for(let i=warnings.length-1;i>=0;i--)if(/^Needs verification: reported_quantity_unit has (slight uncertainty|ambiguous) source evidence/.test(warnings[i]))warnings.splice(i,1);
   if(fleetAssessment?.status==="corrected"){
     // Only the localized visual-uncertainty warning is resolved by the fleet proof.
@@ -2972,7 +3005,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     parent_document_id:parentId||null,relationship_type:parentId?"attached_document":null,
     extracted_data:fields,regions_data:regions,validation_warnings:warnings,
     translation_metadata:translation,
-    review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.0":"1.2",external_checks:externalChecks,
+    review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.0":profile==="payment_slip"?"1.3":"1.2",external_checks:externalChecks,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
@@ -3256,7 +3289,7 @@ async function approve(req,principal){
   const warnings=validate(checked,data.document_type,approvalRegions,
     source.review_metadata?.classification?.profile,crossContext);
   const approvedNormalized=normalizeDocument(checked,data.document_type,
-    source.review_metadata?.classification?.profile,source.regions_data||[]);
+    source.review_metadata?.classification?.profile,source.regions_data||[],source.translation_metadata?.source_language);
   // An operator confirming a transcription does not resolve an ambiguous calendar date.
   // Keep the gate scoped to the fuel-release delivery date for this release.
   if(data.document_type==="fuel_release"&&checked.delivery_date&&
