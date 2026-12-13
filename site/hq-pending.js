@@ -66,6 +66,43 @@
         catch(e){status.textContent=e.message;}
       };
       if(data.status==="failed")overlay.append(button("Retry processing",()=>void submit({action:"retry"})));
+      if(data.attention_kind==="layout"&&data.classification?.multiple_documents_visible===true&&["image/jpeg","image/png"].includes(data.source_mime)){
+        const editor=el("section");
+        editor.style.cssText="display:grid;gap:8px;max-width:680px";
+        const frame=el("div");frame.style.cssText="position:relative;display:table;margin:auto;max-width:100%";
+        preview.replaceWith(frame);frame.append(preview);
+        preview.style.cssText="display:block;width:auto;max-width:min(76vw,680px);height:auto;max-height:48vh;";
+        const boxes=(data.classification.documents||[]).slice(0,4).map(b=>({...b}));
+        const rows=el("div");rows.style.cssText="display:grid;gap:8px;";
+        const paint=()=>{
+          frame.querySelectorAll("[data-paper-boundary]").forEach(n=>n.remove());
+          boxes.forEach((b,i)=>{
+            const rect=el("div",String(i+1));rect.dataset.paperBoundary="1";
+            rect.style.cssText="position:absolute;pointer-events:none;border:2px solid #61d9aa;color:#fff;text-shadow:0 1px 3px #000;box-sizing:border-box;font-weight:700;left:"+b.x1/10+"%;top:"+b.y1/10+"%;width:"+(b.x2-b.x1)/10+"%;height:"+(b.y2-b.y1)/10+"%;";
+            frame.append(rect);
+          });
+        };
+        const rebuild=()=>{
+          rows.replaceChildren();
+          boxes.forEach((b,i)=>{
+            const row=el("div");row.style.cssText="display:flex;gap:6px;align-items:center;flex-wrap:wrap";
+            row.append(el("strong",(i+1)+". "+String(b.label||"Paper").replaceAll("_"," ")));
+            for(const [key,name] of [["x1","Left"],["y1","Top"],["x2","Right"],["y2","Bottom"]]){
+              const label=el("label",name+" ");const input=el("input");
+              input.type="number";input.min="0";input.max="1000";input.step="1";input.value=b[key];input.style.width="64px";
+              input.setAttribute("aria-label","Paper "+(i+1)+" "+name);
+              input.addEventListener("input",()=>{b[key]=input.value===""?NaN:Number(input.value);paint();});
+              label.append(input);row.append(label);
+            }
+            row.append(button("Remove",()=>{boxes.splice(i,1);rebuild();}));rows.append(row);
+          });
+          paint();
+        };
+        editor.append(el("p","Confirm every full paper is inside its own box. Coordinates are relative to the image (0–1000). Do not split overlapping papers here."),rows,
+          button("Add paper",()=>{if(boxes.length<4){boxes.push({label:"Paper",x1:100,y1:100,x2:500,y2:500});rebuild();}}),
+          button("Confirm boundaries and process",()=>void submit({action:"split_photo",boxes,confirmed:true})));
+        overlay.append(editor);rebuild();
+      }
       if(data.attention_kind==="classification"&&data.classification?.multiple_documents_visible===false){
         const profiles=document.getElementById("simpleManualProfile").cloneNode(true);
         profiles.removeAttribute("id");profiles.setAttribute("aria-label","Document profile");

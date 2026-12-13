@@ -3669,7 +3669,12 @@ async function approve(req,principal){
     vendorRegistration="pending";
   }
   let financialLinking="skipped";
-  try{financialLinking=await reconcileSamePhoto(principal,source.id);}
+  try{financialLinking=await reconcileSamePhoto(principal,source.id);
+    if(intakeAccess&&!source.parent_document_id){
+      const batchLinking=await reconcilePhotoBatch(principal,source.id);
+      if(batchLinking)financialLinking=batchLinking;
+    }
+  }
   catch(e){
     console.warn("Billy financial reconciliation deferred",String(e?.message||"unavailable").slice(0,100));
     financialLinking="pending";
@@ -4056,6 +4061,60 @@ function samePhotoCandidate(expense,payment){
       amount_equal:true,currency_equal:true,date_equal:true,
       date:expenseDate,same_photo:true,unique_candidate:true}};
 }
+function photoBatchCandidate(expense,payment){
+  if(!expense||!payment||expense.id===payment.id||expense.parent_document_id||payment.parent_document_id||
+    expense.state!=="approved"||payment.state!=="approved"||financialProfile(payment)!=="payment_slip"||
+    ["payment_slip","supplier_statement","generic_document","fuel_release"].includes(financialProfile(expense)))return null;
+  const a=assistantMoney(expense),b=assistantMoney(payment);
+  if(!a||!b||a.currency!==b.currency||a.minor!==b.minor||a.minor<=0)return null;
+  const day=financialDay(expense);
+  if(!day||day!==financialDay(payment))return null;
+  const merchant=r=>String(r.reviewed_data?.supplier_name||"").normalize("NFKD").replace(/\p{M}/gu,"").toUpperCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+  if(!merchant(expense)||merchant(expense)!==merchant(payment))return null;
+  const outcome=financialTransactionStatus(payment);
+  if(outcome==="failed")return null;
+  return {currency:a.currency,amount_minor:a.minor,payment_result:outcome==="confirmed"?"confirmed":"unverified",
+    evidence:{version:"1.1",physical_relation:"same_photo_separate_papers",amount_equal:true,currency_equal:true,date_equal:true,merchant_equal:true,date:day,same_photo:true,unique_candidate:true}};
+}
+function uniquePhotoPairs(rows){
+  const pairs=[];
+  for(const expense of rows)for(const payment of rows){
+    const proof=photoBatchCandidate(expense,payment);
+    if(proof)pairs.push({expense,payment,proof});
+  }
+  return pairs.filter(pair=>pairs.filter(p=>p.expense.id===pair.expense.id).length===1&&pairs.filter(p=>p.payment.id===pair.payment.id).length===1);
+}
+async function reconcilePhotoBatch(principal,recordId){
+  const org="eq."+principal.organization_id;
+  const jobs=await database(principal,"GET","billy_intake_jobs",{select:"id,batch_id",id:"eq."+recordId,organization_id:org,limit:"1"});
+  const batch=jobs[0]?.batch_id;
+  if(!batch)return null;
+  const parent=await database(principal,"GET","billy_intake_jobs",{select:"id,source_mime,status",id:"eq."+batch,organization_id:org,limit:"1"});
+  if(parent[0]?.status!=="split"||!["image/jpeg","image/png"].includes(parent[0]?.source_mime))return null;
+  const siblings=await database(principal,"GET","billy_intake_jobs",{select:"id",batch_id:"eq."+batch,organization_id:org,limit:"5"});
+  if(siblings.length<2||siblings.length>4)return "needs_review";
+  const ids=siblings.map(j=>j.id);
+  const rows=await database(principal,"GET","document_records",{select:"id,state,parent_document_id,document_type,reviewed_data,review_metadata",
+    organization_id:org,id:"in.("+ids.join(",")+")",limit:"5"});
+  if(rows.length!==ids.length||rows.some(r=>r.state!=="approved"))return "pending_batch";
+  let linked=0;
+  for(const {expense,payment,proof} of uniquePhotoPairs(rows)){
+    const prior=await database(principal,"GET","billy_financial_links",{select:"id,state",organization_id:org,
+      payment_document_id:"eq."+payment.id,limit:"10"});
+    if(prior.length)continue;
+    const other=await database(principal,"GET","billy_financial_links",{select:"id,state",organization_id:org,
+      expense_document_id:"eq."+expense.id,state:"eq.active",limit:"10"});
+    if(other.length)continue;
+    const result=await database(principal,"POST","billy_financial_links",{select:"id"},{
+      organization_id:principal.organization_id,created_by:principal.user_id,
+      expense_document_id:expense.id,payment_document_id:payment.id,match_method:"same_photo_exact",state:"active",
+      payment_result:proof.payment_result,currency:proof.currency,amount_minor:proof.amount_minor,evidence:proof.evidence
+    });
+    if(result.length===1)linked++;
+  }
+  return linked?"linked":"needs_review";
+}
+
 async function reconcileSamePhoto(principal,recordId){
   const source=await database(principal,"GET","document_records",{
     select:"id,organization_id,created_by,state,parent_document_id,relationship_type,document_type,reviewed_data,review_metadata",
@@ -6302,21 +6361,85 @@ function createIntakeNestedPlanner({boxesFor,validateProfile,cropImage,sha256,b6
     return {updated:committed===true};
   };
 }
+// Separate physical papers are independent root documents in one image batch.
+// Unlike overlays, adjacent receipts do not imply an expense/payment relation.
+function photoSplitBoxes(input,validateBox){
+  if(!Array.isArray(input)||input.length<2||input.length>4)return null;
+  const boxes=input.map(validateBox);
+  if(boxes.some(b=>!b))return null;
+  const overlaps=(a,b)=>Math.min(a.x2,b.x2)>Math.max(a.x1,b.x1)&&Math.min(a.y2,b.y2)>Math.max(a.y1,b.y1);
+  if(boxes.some((b,i)=>boxes.slice(0,i).some(a=>overlaps(a,b))))return null;
+  // Add small margins only when they cannot intrude into another paper.
+  return boxes.map((b,i)=>{
+    const padded={...b,x1:Math.max(0,b.x1-12),y1:Math.max(0,b.y1-12),x2:Math.min(1000,b.x2+12),y2:Math.min(1000,b.y2+12)};
+    return boxes.some((a,j)=>j!==i&&overlaps(a,padded))?b:padded;
+  });
+}
+function createIntakePhotoPlanner({validateBox,cropImage,sha256,b64,maxBytes,database}){
+  return async function stage(owner,job,bytes,classification,manual=false){
+    if(job.batch_id||job.nested_parent_id||job.nested_boxes||
+      !["image/jpeg","image/png"].includes(job.source_mime)||!classification?.multiple_documents_visible||
+      (!manual&&(classification.status!=="confident"||classification.nested_documents?.length)))return null;
+    const boxes=photoSplitBoxes(classification.documents,validateBox);
+    if(!boxes)return null;
+    let crops;
+    try{crops=await cropImage(bytes,job.source_mime,boxes);}catch{return null;}
+    if(!Array.isArray(crops)||crops.length!==boxes.length)return null;
+    const children=[];let total=0;const hashes=new Set();
+    for(let i=0;i<crops.length;i++){
+      const child=crops[i];total+=child.byteLength;
+      if(!child.byteLength||child.byteLength>maxBytes||total>maxBytes*2)return null;
+      const hash=await sha256(child);
+      if(hashes.has(hash))return null;
+      hashes.add(hash);
+      children.push({filename:job.filename.replace(/\.[^.]+$/,"").slice(0,145)+"-paper-"+(i+1)+".jpg",
+        source_sha256:hash,source_bytes:child.byteLength,source_b64:b64(child),slot:i+1});
+    }
+    const committed=await database(owner,"POST","rpc/billy_split_intake_photo",{},
+      {p_job:job.id,p_lease:manual?null:job.lease_token,p_org:owner.organization_id,
+        p_actor:manual?owner.user_id:null,p_boxes:boxes,p_children:children});
+    return {updated:committed===true};
+  };
+}
+// EXIF-bearing JPEGs are safe when the encoded pixels already have orientation 1.
+// Read IFD0 within its APP1 segment; never guess on malformed or rotated data.
+function uprightExif(bytes,start,end){
+  const base=start+6;
+  if(base+8>end)return false;
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const marker=view.getUint16(base),little=marker===0x4949;
+  if(!little&&marker!==0x4d4d)return false;
+  if(view.getUint16(base+2,little)!==42)return false;
+  const dir=base+view.getUint32(base+4,little);
+  if(dir<base+8||dir+2>end)return false;
+  const count=view.getUint16(dir,little);
+  if(dir+2+count*12>end)return false;
+  let found=false;
+  for(let i=0;i<count;i++){
+    const off=dir+2+i*12;
+    if(view.getUint16(off,little)!==0x0112)continue;
+    if(found||view.getUint16(off+2,little)!==3||view.getUint32(off+4,little)!==1||
+      view.getUint16(off+8,little)!==1)return false;
+    found=true;
+  }
+  return true;
+}
+
 async function cropIntakeImage(bytes,mime,boxes){
   // jpeg-js is pure JavaScript; limit decoded image size before creating crops.
   const jpeg=await import("npm:jpeg-js@0.4.4");
   let source;
   if(mime==="image/jpeg"){
-    // Reject EXIF-bearing files conservatively: orientation may not match the
-    // classifier's visual coordinate system. Scanner-normalized JPEGs work.
+    // Require upright encoded coordinates, even when EXIF metadata is present.
     for(let offset=2;offset+4<=bytes.length;){
       if(bytes[offset]!==255)break;
       const marker=bytes[offset+1];
       if(marker===218||marker===217)break;
       const length=(bytes[offset+2]<<8)|bytes[offset+3];
       if(length<2||offset+2+length>bytes.length)throw Error("Invalid JPEG segment.");
-      if(marker===225&&bytes[offset+4]===69&&bytes[offset+5]===120&&bytes[offset+6]===105&&bytes[offset+7]===102)
-        throw Error("EXIF orientation requires HQ layout inspection.");
+      if(marker===225&&length>=8&&bytes[offset+4]===69&&bytes[offset+5]===120&&bytes[offset+6]===105&&bytes[offset+7]===102&&
+        !uprightExif(bytes,offset+4,offset+2+length))
+        throw Error("Rotate or normalize this JPEG before separating documents.");
       offset+=2+length;
     }
     source=jpeg.decode(bytes,{useTArray:true,formatAsRGBA:true,maxResolutionInMP:12,maxMemoryUsageInMB:96});
@@ -6349,7 +6472,7 @@ async function cropIntakeImage(bytes,mime,boxes){
 }
 
 // Root intake worker: same extraction pipeline, independent of the browser.
-function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner}){
+function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner}){
   return async function runIntakeJob(owner,job){
     const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
     const lease={id:"eq."+job.id,status:"eq.running",lease_token:"eq."+job.lease_token,...scope};
@@ -6450,6 +6573,10 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
       if(!response.ok)throw Error("Intake extraction unavailable.");
       const result=await response.json();
       if(result.classification_required){
+        if(photoPlanner&&result.classification?.multiple_documents_visible){
+          const staged=await photoPlanner(owner,job,bytes,result.classification);
+          if(staged)return json({processed:true,updated:staged.updated});
+        }
         if(nestedPlanner&&result.classification?.multiple_documents_visible){
           const staged=await nestedPlanner(owner,job,bytes,result.classification);
           if(staged)return json({processed:true,updated:staged.updated});
@@ -6525,7 +6652,7 @@ async function intakeAttention(principal,id,request){
   if(!INTAKE_UUID.test(id||""))return error("Invalid submission ID.",400);
   const scope={id:"eq."+id,organization_id:"eq."+principal.organization_id};
   const job=(await database(principal,"GET",INTAKE_TABLE,{...scope,
-    select:"id,status,filename,source_mime,source_sha256,source_bytes,source_b64,attention_kind,attention_reason,classification,profile_override,category_override",limit:"1"}))[0];
+    select:"id,status,filename,source_mime,source_sha256,source_bytes,source_b64,attention_kind,attention_reason,classification,profile_override,category_override,batch_id,nested_parent_id,nested_boxes",limit:"1"}))[0];
   if(!job||!["needs_type","failed"].includes(job.status))return error("Document is not awaiting attention.",409);
   if(request.method==="GET"){
     const bytes=Uint8Array.from(atob(job.source_b64||""),c=>c.charCodeAt(0));
@@ -6536,6 +6663,18 @@ async function intakeAttention(principal,id,request){
   }
   let body;
   try{body=await request.json();}catch{return error("Invalid resolution request.",400);}
+  if(body?.action==="split_photo"){
+    if(job.status!=="needs_type"||job.attention_kind!=="layout"||body.confirmed!==true||
+      job.classification?.multiple_documents_visible!==true)
+      return error("Only an identified multi-paper photo can be separated here.",409);
+    const bytes=Uint8Array.from(atob(job.source_b64||""),c=>c.charCodeAt(0));
+    if(bytes.length!==job.source_bytes||await sha256(bytes)!==job.source_sha256||
+      mimeOf(job.filename,bytes)!==job.source_mime)return error("Original integrity check failed.",409);
+    const staged=await createIntakePhotoPlanner({validateBox:validDocumentBox,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database})(
+      principal,job,bytes,{...job.classification,documents:body.boxes},true);
+    if(!staged?.updated)return error("Could not separate photo. Use 2–4 non-overlapping complete paper boundaries on an upright JPEG or PNG.",409);
+    return json({split:true});
+  }
   if(body?.action!=="retry"&&body?.action!=="classify")return error("Unsupported resolution.",400);
   const changes={status:"queued",attempts:0,run_after:new Date().toISOString(),attention_reason:null,attention_kind:null,updated_at:new Date().toISOString()};
   if(body.action==="classify"){
@@ -6560,7 +6699,8 @@ async function intake(req,principal){
 async function runIntakeJob(owner,job){
   const pdfPreflight=createIntakePdfPreflight({loadPdf:loadIntakePdf,mapPdf:mapPdfDocuments,sha256,b64,maxBytes:MAX_BYTES,database});
   const nestedPlanner=createIntakeNestedPlanner({boxesFor:nestedBoxes,validateProfile:manualClassification,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
-  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner})(owner,job);
+  const photoPlanner=createIntakePhotoPlanner({validateBox:validDocumentBox,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
+  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner})(owner,job);
 }
 async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);

@@ -298,3 +298,23 @@ test("Cloudflare and legacy Pages origins are exact, concurrent-safe allowlist e
   const preflight=await wrap(new Request("https://example.test",{method:"OPTIONS",headers:{Origin:hosts[0]}}),async()=>new Response(null,{status:204,headers:{"Access-Control-Allow-Methods":"GET, POST, OPTIONS"}}));
   assert.equal(preflight.status,204);assert.equal(preflight.headers.get("Access-Control-Allow-Origin"),hosts[0]);
 });
+
+test("Independent photo batches separate every nonoverlapping paper and refuse unsafe geometry",async()=>{
+  const geometry=backend.slice(backend.indexOf("function validDocumentBox("),backend.indexOf("function documentBoxes("));
+  const ctx=vm.runInNewContext(geometry+"\n"+block+"\n;({createIntakePhotoPlanner,photoSplitBoxes,validDocumentBox})",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const boxes=[{label:"payment_slip",x1:70,y1:300,x2:450,y2:650},{label:"taxi_receipt",x1:520,y1:180,x2:860,y2:830}];
+  const classified={status:"confident",multiple_documents_visible:true,documents:boxes,nested_documents:[]};
+  const calls=[];const bytes=Uint8Array.from([255,216,1]);
+  const stage=ctx.createIntakePhotoPlanner({validateBox:ctx.validDocumentBox,cropImage:async(_b,_m,rects)=>rects.map((_,i)=>Uint8Array.from([255,216,i+2])),
+    sha256:async b=>String(b[2]).repeat(64),b64:()=>"jpg",maxBytes:100,database:async(...args)=>{calls.push(args);return true;}});
+  const job={id:ID,filename:"photo.jpg",source_mime:"image/jpeg",lease_token:"lease"};
+  assert.equal((await stage(A,job,bytes,classified)).updated,true);
+  assert.equal(calls[0][2],"rpc/billy_split_intake_photo");
+  assert.equal(calls[0][4].p_children.length,2);
+  assert.equal(calls[0][4].p_boxes[0].x1,58);
+  assert.equal(await stage(A,job,bytes,{...classified,documents:[boxes[0],{...boxes[1],x1:400}]}),null);
+  assert.equal(await stage(A,{...job,batch_id:ID},bytes,classified),null);
+  assert.equal(await stage(A,job,bytes,{...classified,status:"uncertain"}),null);
+  assert.equal((await stage(A,job,bytes,{...classified,status:"uncertain"},true)).updated,true);
+  assert.equal(calls[1][4].p_lease,null);
+});
