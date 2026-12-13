@@ -225,7 +225,7 @@ test("External entity double-check is autonomous, evidence-only, and confined to
   assert.match(persistence,/review_metadata:\{classification,extraction_profile_version:/);
   assert.match(persistence,/external_checks:externalChecks/);
   assert.match(persistence,/card_intelligence:\{version:"1\.1",last4_status:cardEvidenceStatus\(fields,regions\)\}/);
-  assert.match(persistence,/normalization:\{version:NORMALIZATION_VERSION,extracted:normalized\}/);
+  assert.match(persistence,/normalization:\{version:NORMALIZATION_VERSION,extracted:normalized,\.\.\.\(postalContext\?\{postal_date_context:postalContext\}:\{\}\)\}/);
   assert.match(backend,/const result=await autoVerifyEntities\(fields,regions,identityHints\)/);
   assert.match(ramp,/result\.external_checks\?\.checks/);
   assert.match(ramp,/external_identity_needs_confirmation/);

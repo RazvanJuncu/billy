@@ -4,7 +4,7 @@ import "./airport-intelligence.js";
    All document data is untrusted; every org/user authorization is server-side.
 */
 // Stage 1/2: profiles are separate from invoice/fuel_release persistence types.
-const BASE_INVOICE_FIELDS = ["supplier_name","supplier_tax_id","customer_name","invoice_number","issue_date","due_date","currency","subtotal","vat_total","grand_total"];
+const BASE_INVOICE_FIELDS = ["supplier_name","supplier_tax_id","customer_name","invoice_number","issue_date","due_date","currency","subtotal","vat_total","grand_total","merchant_city","merchant_postcode","merchant_country"];
 // Safe, nullable fields for card evidence visible on bills AND POS receipts.
 // The full PAN, expiry, IBAN and cardholder identity are never requested.
 const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
@@ -224,7 +224,7 @@ const INSTRUCTIONS =
   "Do not invent missing wording. For uncertain translations, omit the entry, " +
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
-  "For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
+  "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
   "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
   "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
@@ -647,7 +647,7 @@ function canonicalDate(raw){
   }else if((m=text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/))){
     day=+m[1];month=+m[2];year=+m[3];
   }else if((m=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))){
-    if(+m[1]<=12&&+m[2]<=12)
+    if(+m[1]<=12&&+m[2]<=12&&+m[1]!==+m[2])
       return {value:null,status:"ambiguous",reason:"Slash date could be DD/MM or MM/DD; confirm the source."};
     day=+m[1];month=+m[2];year=+m[3];
     if(month>12)return {value:null,status:"ambiguous",reason:"Likely US-style date; review rather than guessing order."};
@@ -657,7 +657,7 @@ function canonicalDate(raw){
     const first=+m[1],second=+m[3],shortYear=+m[4];
     if(shortYear>49)
       return {value:null,status:"ambiguous",reason:"Two-digit year does not establish the century; confirm the source."};
-    if(m[2]==="/"&&first<=12&&second<=12)
+    if(m[2]==="/"&&first<=12&&second<=12&&first!==second)
       return {value:null,status:"ambiguous",reason:"Slash date could be DD/MM or MM/DD; confirm the source."};
     if(second>12)
       return {value:null,status:"ambiguous",reason:"Likely US-style date; review rather than guessing order."};
@@ -1181,6 +1181,93 @@ function contextualInvoiceDueDate(document,regions,profile){
 
 // Context is a review suggestion, not a change to the printed date. Language
 // alone is not proof of regional convention (e.g. French Canadian receipts).
+// Date-order evidence is separate from the OCR transcription. Only an explicit,
+ // clearly read issuer country, or an unambiguous date-order marker, establishes
+ // a convention here. Language and currency alone do not prove a jurisdiction.
+function dateEvidenceClear(regions,key,value){
+  const fold=v=>String(v??"").normalize("NFKC").trim();
+  if(!fold(value))return false;
+  const rows=regions.filter(r=>r.field_path===key);
+  return rows.length>0&&rows.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
+    fold(r.transcription)===fold(value)&&Array.isArray(r.alternate_readings)&&
+    r.alternate_readings.every(v=>fold(v)===fold(value)));
+}
+function frenchPlaceKey(value){
+  return String(value??"").normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu," ").trim().replace(/\bst\b/g,"saint").replace(/\bste\b/g,"sainte");
+}
+function frenchPostalMatch(city,postcode,rows){
+  const key=frenchPlaceKey(city);
+  if(!key||!Array.isArray(rows)||rows.length>200)return null;
+  const candidates=rows.filter(r=>typeof r?.nom==="string"&&/^\d{5}$/.test(r.code||"")&&
+    Array.isArray(r.codesPostaux)&&r.codesPostaux.includes(postcode));
+  const exact=candidates.filter(r=>frenchPlaceKey(r.nom)===key);
+  if(exact.length===1)return exact[0];
+  if(exact.length)return null;
+  // Some POS printers truncate one final letter. A unique long prefix in the
+  // official postcode result may corroborate country, never rewrite the city.
+  const prefix=candidates.filter(r=>key.length>=15&&key.split(" ").at(-1).length>=5&&
+    frenchPlaceKey(r.nom).startsWith(key)&&frenchPlaceKey(r.nom).length===key.length+1);
+  return prefix.length===1?prefix[0]:null;
+}
+function frenchPostalInputs(document,regions,language){
+  if(document.merchant_country||String(language??"").toLowerCase().split("-")[0]!=="fr"||
+     canonicalCurrency(document.currency).value!=="EUR")return null;
+  const postcode=String(document.merchant_postcode??"").trim(),city=String(document.merchant_city??"").trim();
+  if(!/^\d{5}$/.test(postcode)||city.length<3||city.length>85||!dateEvidenceClear(regions,"merchant_city",city)||
+     !dateEvidenceClear(regions,"merchant_postcode",postcode))return null;
+  return {postcode,city};
+}
+async function resolvePostalDateContext(document,regions,language){
+  if(![...DATE_FIELDS].some(path=>document[path]&&canonicalDate(document[path]).status==="ambiguous"))return null;
+  const inputs=frenchPostalInputs(document,regions,language);
+  if(!inputs)return null;
+  // Fixed government endpoint; send only the public postcode, no merchant
+  // name, financial data, city text, or document/customer identifiers.
+  try{
+    const url="https://geo.api.gouv.fr/communes?codePostal="+inputs.postcode+"&fields=nom,code,codesPostaux";
+    const response=await fetch(url,{signal:AbortSignal.timeout(3500),redirect:"error"});
+    if(!response.ok)return null;
+    const match=frenchPostalMatch(inputs.city,inputs.postcode,await response.json());
+    if(!match)return null;
+    return {source:"geo.api.gouv.fr",country:"FR",postcode:inputs.postcode,observed_city:inputs.city,
+      official_city:match.nom,commune_code:match.code};
+  }catch{return null;}
+}
+function verifiedDateOrder(document,regions,path,language=null,postalContext=null){
+  const raw=String(document[path]??"").trim();
+  const clear=(key,value)=>dateEvidenceClear(regions,key,value);
+  if(!clear(path,raw))return null;
+  let country=String(document.merchant_country??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase();
+  let resolution="clear_printed_merchant_country_date_order";
+  if(country){
+    if(!clear("merchant_country",document.merchant_country))return null;
+  }else{
+    const inputs=frenchPostalInputs(document,regions,language);
+    if(!inputs||postalContext?.source!=="geo.api.gouv.fr"||postalContext.country!=="FR"||
+      postalContext.postcode!==inputs.postcode||postalContext.observed_city!==inputs.city||
+      !frenchPostalMatch(inputs.city,inputs.postcode,[{nom:postalContext.official_city,code:postalContext.commune_code,codesPostaux:[inputs.postcode]}]))return null;
+    country="fr";resolution="verified_french_postcode_date_order";
+  }
+  const dmy=new Set(["france","fr","romania","ro","germany","de","deutschland","austria","at","osterreich","italy","italia","it","spain","espana","es","united kingdom","uk","gb","australia","au","new zealand","nz","portugal","pt","ireland","ie","belgium","be","netherlands","nl","switzerland","ch"]);
+  const mdy=new Set(["united states","united states of america","usa","us"]);
+  const order=dmy.has(country)?"DMY":mdy.has(country)?"MDY":null;
+  if(!order)return null;
+  const candidates=raw.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})$/);
+  if(!candidates||(candidates[4].length===2&&+candidates[4]>49))return null;
+  // Do not ignore a different clearly printed date on the same document that
+  // contradicts the regional format. Multi-source documents may mix formats.
+  for(const key of DATE_FIELDS){
+    const value=String(document[key]??"").trim();
+    if(key===path||!clear(key,value))continue;
+    const m=value.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})$/);
+    if(m&&((order==="DMY"&&+m[3]>12)||(order==="MDY"&&+m[1]>12)))return null;
+  }
+  const year=candidates[4].length===2?"20"+candidates[4]:candidates[4];
+  const iso=year+"-"+String(+candidates[order==="DMY"?3:1]).padStart(2,"0")+"-"+String(+candidates[order==="DMY"?1:3]).padStart(2,"0");
+  if(canonicalDate(iso).status!=="ok")return null;
+  return {value:iso,status:"ok",resolution};
+}
 function paymentDateSuggestion(document,regions,language,path="issue_date"){
   const raw=String(document[path]??"").trim();
   const m=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
@@ -1201,7 +1288,7 @@ function paymentDateSuggestion(document,regions,language,path="issue_date"){
   if(canonicalDate(iso).status!=="ok")return null;
   return {value:iso,reason:country?"printed merchant country: "+country:"document language and merchant location; regional date convention not independently verified"};
 }
-function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null){
+function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
     if(issues.length<100)issues.push({field_path:path,code,message});
@@ -1236,7 +1323,12 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       const match=globalThis.BillyAirportIntelligence?.resolve(raw);
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
-    else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
+    else if(DATE_FIELDS.has(name))add(name,raw,v=>{
+      const parsed=canonicalDate(v);
+      if(parsed.status!=="ambiguous")return parsed;
+      const contextual=name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile):null;
+      return contextual||(type==="invoice"?verifiedDateOrder(document,regions,name,language,postalContext):null)||parsed;
+    });
     else if((name==="transaction_time"&&profile==="payment_slip")||["trip_departure_time","trip_arrival_time"].includes(name))add(name,raw,v=>{const m=String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(m[3]===undefined||+m[3]<60)?{value:m[1].padStart(2,"0")+":"+m[2]+(m[3]===undefined?"":":"+m[3]),status:"ok"}:{value:null,status:"ambiguous",reason:"Verify the printed local time; do not infer a timezone or AM/PM."};});
     else if(name==="trip_duration_minutes")add(name,raw,canonicalTripDuration);
     else if(name==="trip_distance_km")add(name,raw,v=>{const parsed=canonicalLineMeasure(v,"quantity");return parsed.status==="ok"&&parsed.value>=0&&(!parsed.unit||parsed.unit==="km")?{...parsed,unit:"km"}:{value:null,status:"ambiguous",reason:"Verify the printed distance in kilometres."};});
@@ -1314,6 +1406,26 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       fields[path].reason=reason;
       const dateIssue=issues.find(i=>i.field_path===path);
       if(dateIssue){dateIssue.message=reason;dateIssue.suggested_value=suggestion.value;}
+    }
+  }
+  // A taxi receipt may expose its one printed date under two field names.
+  // Never apply this to hotel stays, invoices with separate service dates, or
+  // any receipt with contradictory or independently printed service evidence.
+  if(profile==="taxi_receipt"&&fields.issue_date&&fields.service_date&&
+    fields.issue_date.raw===fields.service_date.raw&&
+    !regions.some(r=>r.field_path==="service_date")&&
+    regions.some(r=>r.field_path==="issue_date"&&r.visual_clarity==="clear"&&r.script_type==="printed"&&
+      String(r.transcription??"").trim()===fields.issue_date.raw&&Array.isArray(r.alternate_readings)&&!r.alternate_readings.length)){
+    const source=fields.issue_date,target=fields.service_date;
+    if(source.status==="normalized"||source.status==="unchanged"){
+      fields.service_date={...target,value:source.value,status:source.status,resolution:"same_printed_taxi_date"};
+      delete fields.service_date.reason;
+      values.service_date=source.value;
+      for(let i=issues.length-1;i>=0;i--)if(issues[i].field_path==="service_date")issues.splice(i,1);
+    }else if(source.suggested_value){
+      target.suggested_value=source.suggested_value;
+      const item=issues.find(i=>i.field_path==="service_date");
+      if(item){item.suggested_value=source.suggested_value;item.message="Same printed taxi date as issue_date; confirm the calendar date.";}
     }
   }
   const location=globalThis.BillyAirportIntelligence?.combine([document.airport_icao,document.airport]);
@@ -2962,7 +3074,7 @@ async function runReviewVerification(req,principal){
     const audit=await loadCrossCheckAudit(principal,id);
     const checkContext={evidence:audit.evidence};
     const warnings=validate(source.extracted_data,source.document_type,verifiedRegions,profile,checkContext);
-    const normalized=normalizeDocument(source.extracted_data,source.document_type,profile,verifiedRegions,source.translation_metadata?.source_language);
+    const normalized=normalizeDocument(source.extracted_data,source.document_type,profile,verifiedRegions,source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context);
     const confirmed=reviewVerifiedPaths(source.extracted_data,accepted,warnings,normalized,external,plan);
     const dateSuggestions=updates.filter(u=>plan.date_paths.includes(u.field_path)&&u.verified_date!==source.extracted_data[u.field_path])
       .map(u=>({field_path:u.field_path,verified_date:u.verified_date}));
@@ -3258,7 +3370,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const warnings=validate(fields,type,regions,profile,crossContext);
   warnings.push(...reviewVerificationWarnings(reviewPlan));
   for(const recovered of completenessAudit.recovered)warnings.push("Needs verification: "+recovered.field_path+" — "+(recovered.role==="context_candidate"?"Visible candidate; confirm what the number represents.":"Recovered by independent missing-field audit; confirm against the source."));
-  const normalized=normalizeDocument(fields,type,profile,regions,translation?.source_language);
+  const postalContext=type==="invoice"?await resolvePostalDateContext(fields,regions,translation?.source_language):null;
+  const normalized=normalizeDocument(fields,type,profile,regions,translation?.source_language,postalContext);
   if(fuelUnitCorrection)for(let i=warnings.length-1;i>=0;i--)if(/^Needs verification: reported_quantity_unit has (slight uncertainty|ambiguous) source evidence/.test(warnings[i]))warnings.splice(i,1);
   if(fleetAssessment?.status==="corrected"){
     // Only the localized visual-uncertainty warning is resolved by the fleet proof.
@@ -3292,7 +3405,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     translation_metadata:translation,
     review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.1":profile==="payment_slip"?"1.4":"1.2",external_checks:externalChecks,completeness_audit:completenessAudit,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
-      normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
+      normalization:{version:NORMALIZATION_VERSION,extracted:normalized,...(postalContext?{postal_date_context:postalContext}:{})},
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
       inference:timing.snapshot().inference,
@@ -3590,7 +3703,7 @@ async function approve(req,principal){
   const warnings=validate(checked,data.document_type,approvalRegions,
     source.review_metadata?.classification?.profile,crossContext);
   const approvedNormalized=normalizeDocument(checked,data.document_type,
-    source.review_metadata?.classification?.profile,source.regions_data||[],source.translation_metadata?.source_language);
+    source.review_metadata?.classification?.profile,source.regions_data||[],source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context);
   // An operator confirming a transcription does not resolve an ambiguous calendar date.
   // Keep the gate scoped to the fuel-release delivery date for this release.
   if(data.document_type==="fuel_release"&&checked.delivery_date&&
@@ -5317,6 +5430,29 @@ async function listRecords(principal,req) {
   const known=new Set(page.map(record=>record.id));
   const missing=[...new Set(page.map(record=>record.parent_document_id)
     .filter(id=>id&&UUID_FORMAT.test(id)&&!known.has(id)))].slice(0,50);
+  // Financial links are display relationships, not physical attachments.
+  // Both ends must be approved and visible in this organization; keep the
+  // original parent_document_id and all deletion semantics unchanged.
+  const financialParents=new Map();
+  if(page.length){
+    try{
+      const ids=page.map(r=>r.id).filter(id=>UUID_FORMAT.test(id)).join(",");
+      const links=ids?await database(principal,"GET","billy_financial_links",{
+        select:"expense_document_id,payment_document_id",organization_id:"eq."+principal.organization_id,
+        state:"eq.active",or:"(expense_document_id.in.("+ids+"),payment_document_id.in.("+ids+"))",limit:"501"
+      }):[];
+      if(links.length<501){
+        const counts=new Map();
+        for(const link of links)counts.set(link.payment_document_id,(counts.get(link.payment_document_id)||0)+1);
+        for(const link of links){
+          const e=link.expense_document_id,p=link.payment_document_id;
+          if(e===p||!UUID_FORMAT.test(e)||!UUID_FORMAT.test(p)||counts.get(p)!==1)continue;
+          financialParents.set(p,e);
+          for(const id of [e,p])if(!known.has(id)&&!missing.includes(id)&&missing.length<50)missing.push(id);
+        }
+      }
+    }catch{/* Archive remains accessible when financial relationships cannot be loaded. */}
+  }
   const parents=missing.length?await database(principal,"GET","document_records",{
     select:"id,created_by,document_type,state,created_at,approved_at,model_name,source_sha256,extracted_data,reviewed_data,review_metadata,regions_data,validation_warnings,translation_metadata,original_storage_key,original_mime,original_bytes,original_saved_at,parent_document_id,relationship_type",
     organization_id:"eq."+principal.organization_id,id:"in.("+missing.join(",")+")",limit:"50"
@@ -5326,10 +5462,17 @@ async function listRecords(principal,req) {
   let duplicateById=new Map();
   try{duplicateById=await duplicateAnnotations(principal,[...page,...parents],directory);}
   catch(e){console.warn("Duplicate hints unavailable; archive remains readable.");}
+  const familyRecords=new Map([...page,...parents].map(r=>[r.id,r]));
+  for(const [paymentId,expenseId] of financialParents){
+    const p=familyRecords.get(paymentId),e=familyRecords.get(expenseId);
+    if(p?.state!=="approved"||e?.state!=="approved"||financialProfile(p)!=="payment_slip"||p.parent_document_id||e.parent_document_id||
+       ["payment_slip","supplier_statement","generic_document","fuel_release"].includes(financialProfile(e)))financialParents.delete(paymentId);
+  }
   const visible=record=>{
     const effective=withResolvedAirport(withResolvedVendor(record,directory));
     const {original_storage_key,...rest}=effective;
     return {...rest,has_original:Boolean(original_storage_key),
+      ...(financialParents.has(record.id)?{financial_parent_id:financialParents.get(record.id)}:{}),
       ...(duplicateById.get(record.id)||{}),
       organization_missing_fields:organizationMissing(record,directory),
       original_validation_warnings:validate(record.extracted_data||{},record.document_type,

@@ -204,8 +204,8 @@ test("Inline units, conflicting units, VAT rates, and currency disagreement rema
 });
 
 test("Normalization is recalculated after approval and stored as metadata, not OCR overwrite",()=>{
-  assert.match(edge,/const normalized=normalizeDocument\(fields,type,profile,regions,translation\?\.source_language\)/);
-  assert.match(edge,/normalization:\{version:NORMALIZATION_VERSION,extracted:normalized\}/);
+  assert.match(edge,/const normalized=normalizeDocument\(fields,type,profile,regions,translation\?\.source_language,postalContext\)/);
+  assert.match(edge,/normalization:\{version:NORMALIZATION_VERSION,extracted:normalized,\.\.\.\(postalContext\?\{postal_date_context:postalContext\}:\{\}\)\}/);
   assert.match(edge,/const approvedNormalized=normalizeDocument\(checked,data.document_type/);
   assert.match(edge,/approved:approvedNormalized/);
   assert.match(edge,/normalized_data:approvedNormalized/);
@@ -421,4 +421,47 @@ test("Airport normalization retains OCR and exposes exact code and name",()=>{
   assert.equal(conflict.values.airport,undefined);
   assert.ok(conflict.issues.some(i=>i.field_path==="airport"));
   assert.ok(n.convert({airport:"Bucharest"},"fuel_release","fuel_release").issues.some(i=>i.field_path==="airport"));
+});
+
+
+test("Identical day and month need no regional interpretation",()=>{
+  const n=normalizer();
+  assert.equal(n.date("12/12/2026").value,"2026-12-12");
+  assert.equal(n.date("04/04/26").value,"2026-04-04");
+  assert.equal(n.date("01/12/2026").status,"ambiguous");
+});
+test("Clear issuer country resolves date order across invoice profiles; conflicting or absent evidence fails closed",()=>{
+  const n=normalizer();
+  const doc={issue_date:"03/04/2026",merchant_country:"France"};
+  const region=(field_path,transcription)=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const evidence=[region("issue_date",doc.issue_date),region("merchant_country",doc.merchant_country)];
+  const convert=(d=doc,r=evidence,p="generic_invoice")=>n.convert(d,"invoice",p,r);
+  assert.equal(convert().values.issue_date,"2026-04-03");
+  assert.equal(convert().fields.issue_date.raw,"03/04/2026");
+  assert.equal(convert().fields.issue_date.resolution,"clear_printed_merchant_country_date_order");
+  assert.equal(convert({...doc,merchant_country:"United States"},[evidence[0],region("merchant_country","United States")]).values.issue_date,"2026-03-04");
+  assert.equal(convert(doc,[evidence[0]]).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,[evidence[0],{...evidence[1],visual_clarity:"slight_uncertainty"}]).fields.issue_date.status,"ambiguous");
+  assert.equal(convert({...doc,service_date:"04/23/2026"},[...evidence,region("service_date","04/23/2026")]).fields.issue_date.status,"ambiguous");
+  const taxi=convert({...doc,service_date:doc.issue_date},evidence,"taxi_receipt");
+  assert.equal(taxi.values.service_date,"2026-04-03");
+  assert.equal(taxi.fields.service_date.resolution,"same_printed_taxi_date");
+  assert.equal(convert({...doc,service_date:doc.issue_date},evidence,"hotel_bill").fields.service_date.status,"ambiguous");
+});
+
+
+test("Official postcode evidence resolves French dates without altering the observed text",()=>{
+  const n=normalizer();
+  const doc={issue_date:"03/04/2026",service_date:"03/04/2026",merchant_city:"Example St Pierre",merchant_postcode:"12345",currency:"EUR"};
+  const regions=["issue_date","merchant_city","merchant_postcode"].map(field_path=>({field_path,transcription:doc[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+  const context={source:"geo.api.gouv.fr",country:"FR",postcode:"12345",observed_city:doc.merchant_city,official_city:"Example-Saint-Pierre",commune_code:"12340"};
+  const convert=(d=doc,r=regions,c=context)=>n.convert(d,"invoice","taxi_receipt",r,"fr",c);
+  assert.equal(convert().values.issue_date,"2026-04-03");
+  assert.equal(convert().values.service_date,"2026-04-03");
+  assert.equal(convert().fields.issue_date.resolution,"verified_french_postcode_date_order");
+  assert.equal(convert(doc,regions,null).fields.issue_date.status,"ambiguous");
+  assert.equal(convert({...doc,merchant_postcode:"12346"}).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,regions,{...context,official_city:"Another city"}).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,regions.filter(r=>r.field_path!=="merchant_city")).fields.issue_date.status,"ambiguous");
+  assert.equal(n.convert(doc,"invoice","taxi_receipt",regions,"en",context).fields.issue_date.status,"ambiguous");
 });

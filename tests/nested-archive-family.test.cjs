@@ -162,3 +162,17 @@ test("Duplicate speech sits above Piggy with a discreet tail",()=>{
   assert.match(css,/#simpleUploaded \.billy-duplicate-speech::after\{[^}]*clip-path:polygon\(100% 0,100% 75%,0 100%\)/);
   assert.match(css,/@media\(max-width:1250px\)\{[\s\S]*?#simpleUploaded \.billy-duplicate-speech\{[^}]*transform:translateY\(-6px\)/);
 });
+
+
+test("Financially linked payment evidence is displayed under its expense without changing stored physical parent",()=>{
+  assert.match(index,/node\.__billyParentId=record\.parent_document_id\|\|record\.financial_parent_id\|\|null/);
+  const expense=node("expense",null,{title:"Taxi receipt",service:"Taxi"});
+  const payment=node("payment","expense",{title:"Payment slip"});
+  const families=Array.from(group([payment,expense]));
+  assert.equal(families.length,1);
+  assert.equal(families[0].root,expense);
+  assert.equal(families[0].children[0],payment);
+  assert.match(backend,/financial_parent_id:financialParents\.get\(record\.id\)/);
+  assert.match(backend,/state:"eq.active",or:"\(expense_document_id\.in\./);
+  assert.match(backend,/p\?\.state!=="approved"\|\|e\?\.state!=="approved"/);
+});
