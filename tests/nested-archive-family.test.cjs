@@ -136,7 +136,7 @@ test("Piggy marker only decorates duplicate root families and links to their ori
   assert.match(css,/--billy-duplicate-tone:#656565/);
   assert.match(css,/pointer-events:none/);
   assert.match(css,/#simpleUploaded \.billy-duplicate-wrap\{/);
-  assert.match(html,/documents-index\.js\?v=2\.3\.5/);
+  assert.match(html,/documents-index\.js\?v=2\.3\.6/);
   assert.match(html,/document-preview\.js\?v=1\.5\.5/);
   assert.match(preview,/Duplicate document/);
   assert.match(preview,/Open original/);
@@ -146,18 +146,14 @@ test("Piggy marker only decorates duplicate root families and links to their ori
 });
 
 
-test("Nested archive reserves a shared external delete column without changing record actions",()=>{
-  assert.match(css,/#simpleUploaded\{\s*--billy-archive-delete-width:45px;\s*--billy-archive-delete-gap:5px;/);
-  assert.match(css,/#simpleUploaded \.simple-document-delete\{[^}]*width:var\(--billy-archive-delete-width\)/);
-  assert.match(css,/\.billy-doc-family:has\(\.simple-document-delete\)::before\{[^}]*inset:0 calc\(var\(--billy-archive-delete-width\) \+ var\(--billy-archive-delete-gap\)\) 0 0;[^}]*background:#191b1d/);
-  assert.match(css,/\.billy-doc-family:has\(\.simple-document-delete\) \.simple-document-row\{[^}]*align-items:stretch;gap:var\(--billy-archive-delete-gap\)/);
-  assert.doesNotMatch(css,/\.billy-doc-family \.simple-document-delete\{[^}]*(?:background:transparent|width:34px)/);
-  assert.match(css,/\.billy-doc-family-child>\.simple-document-item,[\s\S]*?margin-right:calc\(var\(--billy-archive-delete-width\) \+ var\(--billy-archive-delete-gap\)\)/);
-  assert.match(simple,/if\(ownsRecord\)\{/);
-  assert.match(simple,/row\.append\(button,deleteButton\)/);
+test("Archive rows use full width without persistent delete buttons",()=>{
+  assert.match(simple,/row\.append\(button\)/);
+  assert.doesNotMatch(simple,/makeDeleteButton/);
+  assert.match(index,/billy-selection-check/);
+  assert.match(css,/\.billy-family-header\{[^}]*width:100%/);
+  assert.match(css,/\.billy-selection-check\[hidden\]/);
   assert.match(simple,/record_id:record\.id/);
 });
-
 
 test("Duplicate speech sits above Piggy with a discreet tail",()=>{
   assert.match(css,/#simpleUploaded \.billy-duplicate-speech\{[^}]*transform:translateY\(-13px\)/);
@@ -197,11 +193,9 @@ test("All families use a neutral non-record group header, with equal member rows
   assert.match(index,/header\.addEventListener\("click",\(\)=>setExpanded\(nested\.hidden\)\)/);
 });
 
-test("Group headers have no exceptional totals and share the external action gutter",()=>{
+test("Group headers have no exceptional totals or destructive selection actions",()=>{
   assert.doesNotMatch(index,/billy-family-total/);
-  assert.match(css,/--billy-family-gutter:calc\(var\(--billy-archive-delete-width\) \+ var\(--billy-archive-delete-gap\)\)/);
-  assert.match(css,/\.billy-family-header\{[^}]*width:calc\(100% - var\(--billy-family-gutter\)\)/);
-  assert.match(css,/\.billy-doc-family-group \.simple-document-delete\{[^}]*width:var\(--billy-archive-delete-width\)!important;[^}]*min-height:50px!important/);
-  assert.match(css,/inset:0 var\(--billy-family-gutter\) 0 0!important/);
+  assert.match(css,/\.billy-family-header\{[^}]*width:100%/);
   assert.doesNotMatch(index,/header\.append\(.*simple-document-delete/);
+  assert.match(index,/const chosen=selectionCandidates\(\)/);
 });

@@ -304,30 +304,20 @@
 
   // Development cleanup. Removing a session entry only forgets this browser's
   // current-session list. Deleting a cloud record is a permanent server action.
-  function makeDocumentRow(button,deleteButton){
+  function makeDocumentRow(button,action=null){
     const row=document.createElement("div");
     row.className="simple-document-row";
-    row.append(button,deleteButton);
+    row.append(button);
+    row.__billyDeleteAction=action;
     return row;
   }
-  function makeDeleteButton(label,onDelete){
-    const button=document.createElement("button");
-    button.type="button";
-    button.className="simple-document-delete";
-    button.textContent="Delete";
-    button.setAttribute("aria-label","Delete "+label);
-    button.title="Delete "+label;
-    button.addEventListener("click",onDelete);
-    return button;
-  }
-
   async function renderUploaded(offset=0,append=false,preserveView=false) {
     // Ignore an older archive request if a newer navigation/refresh has begun.
     const renderVersion=++uploadedRenderVersion;
     const list = append?document.createElement("div"):$("simpleDocumentsList");
     if(!append){
       list.replaceChildren();
-      window.BillyDocumentsIndex?.start?.(list,preserveView);
+      window.BillyDocumentsIndex?.start?.(list,preserveView,()=>renderUploaded(0,false,true));
       $("simpleDocumentsEmpty").hidden = sessionFiles.length > 0;
     }
     $("simpleDocumentsIntro").textContent = "Grouped by approved document date or upload date. Counts and search cover loaded records; load older records to extend the archive. Some older records contain only extracted fields.";
@@ -348,13 +338,11 @@
         window.BillyApp?.openFile(item.file);
       });
       button.disabled=item.status!=="Not processed";
-      const remove=makeDeleteButton(item.file.name,()=>{
-        if(!window.confirm("Remove '"+item.file.name+"' from this browser session?\nThe original file on your device will not be deleted."))return;
+      const row=makeDocumentRow(button,{label:item.file.name,kind:"session",run:async()=>{
         const index=sessionFiles.indexOf(item);
-        if(index>=0)sessionFiles.splice(index,1);
-        if(body.dataset.billyScreen==="uploaded")renderUploaded(0,false,true);
-      });
-      const row=makeDocumentRow(button,remove);
+        if(index<0)throw Error("Session entry is no longer available.");
+        sessionFiles.splice(index,1);
+      }});
       window.BillyDocumentsIndex?.session(row,item);
       list.appendChild(row);
     }
@@ -416,37 +404,20 @@
         }
         // Team members can view the shared ledger; only the creator can delete a record.
         const ownsRecord=record.created_by===window.BillyAccounts?.userId?.();
-        if(ownsRecord){
-          const remove=makeDeleteButton(name.textContent,async()=>{
-            if(remove.disabled)return;
-            const message="Permanently delete this Billy cloud record?\n\n"+
-              name.textContent+"\n\nThis permanently deletes this document's extracted and approved data. It cannot be undone.";
-            if(!window.confirm(message))return;
-            remove.disabled=true;remove.textContent="Deleting…";
-            try{
-              const latestHeaders=await window.BillyAccounts.sessionHeaders();
-              const response=await fetch(api+"/api/vision/delete",{
-                method:"POST",
-                headers:{"Content-Type":"application/json",...latestHeaders},
-                body:JSON.stringify({record_id:record.id})
-              });
-              const outcome=await response.json();
-              if(!response.ok||outcome.deleted!==true)
-                throw Error(outcome.detail||"Could not delete this record.");
-              if(body.dataset.billyScreen==="uploaded")await renderUploaded(0,false,true);
-            }catch(error){
-              remove.disabled=false;remove.textContent="Delete";
-              const info=$("simpleDocumentsIntro");
-              info.textContent="Deletion failed: "+(error.message||"Unknown error")+". The record is still saved.";
-            }
+        const protectedIntake=Boolean(record.review_metadata?.intake_submission_id);
+        const action=ownsRecord&&!protectedIntake?{label:name.textContent,kind:"cloud",run:async()=>{
+          const latestHeaders=await window.BillyAccounts.sessionHeaders();
+          const response=await fetch(api+"/api/vision/delete",{
+            method:"POST",headers:{"Content-Type":"application/json",...latestHeaders},
+            body:JSON.stringify({record_id:record.id})
           });
-          const row=makeDocumentRow(button,remove);
-          window.BillyDocumentsIndex?.tag(row,record);
-          list.appendChild(row);
-        }else{
-          window.BillyDocumentsIndex?.tag(button,record);
-          list.appendChild(button);
-        }
+          const outcome=await response.json();
+          if(!response.ok||outcome.deleted!==true)throw Error(outcome.detail||"Could not delete this record.");
+        }}:null;
+        const row=makeDocumentRow(button,action);
+        row.__billySelectionBlocked=protectedIntake?"Protected HQ intake record":!ownsRecord?"Only the creator can delete this record":"";
+        window.BillyDocumentsIndex?.tag(row,record);
+        list.appendChild(row);
       }
       // Load additional pages cumulatively, keeping the active archive view and family groups.
       const navigation=document.createElement("div");

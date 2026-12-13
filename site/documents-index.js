@@ -41,7 +41,7 @@
     return svg;
   }
   const modes=["All","Aircraft","Services","Airports","Vendors","Flights"];
-  const state={mode:"Home",aircraft:null,flightAircraft:"",query:"",descending:true,records:[],host:null,list:null,navigation:null,opened:new Set(),monthOpened:new Map(),monthLimits:new Map(),familyOpened:new Set(),flightOptions:null};
+  const state={mode:"Home",aircraft:null,flightAircraft:"",query:"",descending:true,records:[],host:null,list:null,navigation:null,opened:new Set(),monthOpened:new Map(),monthLimits:new Map(),familyOpened:new Set(),flightOptions:null,selecting:false,selected:new Set(),deleting:false,selectionMessage:"",reload:null};
   const el=(tag,cls,content)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(content!==undefined)n.textContent=content;return n;};
   const text=value=>typeof value==="string"?value.trim():"";
   const value=(data,...paths)=>{for(const p of paths){const v=data?.[p];if(text(v))return text(v);}return "";};
@@ -180,6 +180,86 @@
       vendor:vendor||"Unassigned",title,typeLabel,date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
       amount:amount?(amount+" "+currency).trim():"",status:record.state==="approved"?"Approved":"Incomplete",search,flight};
   };
+  function selectionKey(node){return node.__billyRecordId||node;}
+  function selectionCandidates(){
+    return state.records.filter(n=>state.selected.has(selectionKey(n))&&n.__billyDeleteAction);
+  }
+  function updateSelection(){
+    const active=state.selecting;
+    if(state.list)state.list.dataset.selecting=String(active);
+    for(const node of state.records){
+      const check=node.__billySelectionCheck;if(!check)continue;
+      check.hidden=!active;check.disabled=state.deleting||!node.__billyDeleteAction;
+      check.checked=state.selected.has(selectionKey(node));
+      node.classList.toggle("billy-archive-selected",active&&check.checked);
+    }
+    const bar=state.host?.querySelector(".billy-selection-bar");
+    const toggle=state.host?.querySelector(".billy-selection-toggle");
+    if(toggle){toggle.textContent=active?"Cancel":"Select";toggle.disabled=state.deleting;toggle.setAttribute("aria-pressed",String(active));}
+    if(bar){
+      bar.hidden=!active;
+      const count=selectionCandidates().length;
+      bar.querySelector(".billy-selection-count").textContent=count+" selected";
+      const remove=bar.querySelector(".billy-selection-remove");
+      remove.disabled=state.deleting||!count;
+      remove.textContent=state.deleting?"Deleting…":"Delete selected";
+      bar.querySelector(".billy-selection-note").textContent=state.selectionMessage||
+        (state.records.some(n=>n.__billySelectionBlocked==="Protected HQ intake record")?"HQ intake records are protected from deletion.":"Select individual documents.");
+    }
+  }
+  function clearSelection(){state.selecting=false;state.selected.clear();state.selectionMessage="";}
+  function toggleSelection(node){
+    if(!state.selecting||state.deleting||!node.__billyDeleteAction)return;
+    const key=selectionKey(node);
+    if(state.selected.has(key))state.selected.delete(key);else state.selected.add(key);
+    state.selectionMessage="";updateSelection();
+  }
+  function bindSelection(node,button){
+    if(!button||node.__billySelectionCheck)return;
+    const check=el("input","billy-selection-check");
+    check.type="checkbox";check.hidden=true;
+    check.setAttribute("aria-label","Select "+(node.__billyDocument?.title||"document"));
+    if(!node.__billyDeleteAction)check.title=node.__billySelectionBlocked||"Deletion unavailable";
+    check.disabled=!node.__billyDeleteAction;
+    check.addEventListener("change",()=>toggleSelection(node));
+    // Capture before the existing preview/open-file handler; browsing remains unchanged.
+    button.addEventListener("click",event=>{
+      if(!state.selecting)return;
+      event.preventDefault();event.stopImmediatePropagation();
+      toggleSelection(node);
+    },true);
+    node.prepend(check);node.__billySelectionCheck=check;
+  }
+  async function deleteSelected(){
+    if(!state.selecting||state.deleting)return;
+    const chosen=selectionCandidates();
+    if(!chosen.length)return;
+    // Children first. The server still enforces ownership, protected intake
+    // and existing physical-parent constraints. No group header is deletable.
+    const byId=new Map(chosen.filter(n=>n.__billyRecordId).map(n=>[n.__billyRecordId,n]));
+    const depth=n=>{let count=0,p=n.__billyRecord?.parent_document_id;const seen=new Set();
+      while(p&&byId.has(p)&&!seen.has(p)){seen.add(p);count++;p=byId.get(p).__billyRecord?.parent_document_id;}return count;};
+    chosen.sort((a,b)=>depth(b)-depth(a));
+    const cloud=chosen.filter(n=>n.__billyDeleteAction.kind==="cloud").length;
+    const message="Delete "+chosen.length+" selected document"+(chosen.length===1?"":"s")+"?\n\n"+
+      chosen.map(n=>n.__billyDeleteAction.label).join("\n")+"\n\n"+
+      (cloud?"Cloud deletion is permanent and cannot be undone. ":"")+
+      (cloud<chosen.length?"Session entries will be removed; original device files are not deleted.":"");
+    if(!window.confirm(message))return;
+    state.deleting=true;updateSelection();
+    const failures=[];let deleted=0;
+    for(const node of chosen){
+      try{await node.__billyDeleteAction.run();deleted++;}
+      catch(error){failures.push(node.__billyDeleteAction.label+": "+(error.message||"Deletion failed"));}
+    }
+    state.deleting=false;clearSelection();
+    const result=deleted+" removed"+(failures.length?"; "+failures.length+" failed: "+failures.join(" · "):".");
+    try{if(state.reload)await state.reload();}catch{/* The completed actions remain authoritative. */}
+    state.selectionMessage=result;
+    const notice=state.host?.querySelector(".billy-selection-result");
+    if(notice){notice.textContent=result;notice.hidden=false;}
+    updateSelection();
+  }
   function tag(node,record){
     node.dataset.docEntry="1";node.__billyDocument=info(record);
     const button=node.matches("button")?node:node.querySelector(".simple-document-item");
@@ -190,6 +270,7 @@
     const profile=record.review_metadata?.classification?.profile;
     const icon=profile==="payment_slip"||profile==="pos_receipt"?"Payment":profile==="public_transport_ticket"?"Public Transport":node.__billyDocument.service;
     if(button)button.prepend(serviceIcon(icon));
+    bindSelection(node,button);
     if(profile==="public_transport_ticket"&&record.state==="approved"){
       const norm=record.review_metadata?.normalization?.approved;
       const validity=isoFlightDate(value(norm?.values,"ticket_valid_from"));
@@ -199,7 +280,7 @@
       }
     }
   }
-  function session(node,item){node.dataset.docEntry="1";node.__billyDocument={aircraft:"Unassigned",service:"Unassigned",airport:"Unassigned",vendor:"Unassigned",title:item.file.name,date:Date.now(),archiveDate:archiveDay(Date.now()),status:"Session",amount:"",flight:{key:"",number:"",date:"",from:"",to:"",aircraft:"Unassigned"}};}
+  function session(node,item){node.dataset.docEntry="1";node.__billyDocument={aircraft:"Unassigned",service:"Unassigned",airport:"Unassigned",vendor:"Unassigned",title:item.file.name,date:Date.now(),archiveDate:archiveDay(Date.now()),status:"Session",amount:"",flight:{key:"",number:"",date:"",from:"",to:"",aircraft:"Unassigned"}};bindSelection(node,node.querySelector(".simple-document-item"));}
   function label(record){return info(record).title;}
   function install(list){
     state.list=list;
@@ -221,14 +302,22 @@
     });
     const tools=el("div","billy-doc-tools");
     const search=el("input","billy-doc-search");search.type="search";search.placeholder="Search documents…";search.setAttribute("aria-label","Search documents");search.value=state.query;
-    search.addEventListener("input",()=>{state.query=search.value;refresh();});
+    search.addEventListener("input",()=>{if(state.deleting)return;state.selected.clear();state.query=search.value;refresh();});
     const sort=el("button","billy-doc-sort","↓");sort.type="button";sort.title="Newest first";sort.setAttribute("aria-label","Toggle date sorting");
     sort.addEventListener("click",()=>{state.descending=!state.descending;refresh();});
     const flightAircraft=el("select","billy-doc-flight-aircraft");
     flightAircraft.setAttribute("aria-label","Filter flights by aircraft");
     flightAircraft.hidden=true;
     flightAircraft.addEventListener("change",()=>{state.flightAircraft=flightAircraft.value;refresh();});
-    tools.append(search,flightAircraft,sort);host.append(tabs,tools);list.before(host);state.host=host;
+    const select=el("button","billy-selection-toggle","Select");select.type="button";select.setAttribute("aria-pressed","false");
+    select.addEventListener("click",()=>{if(state.deleting)return;if(state.selecting)clearSelection();else state.selecting=true;updateSelection();});
+    const bar=el("div","billy-selection-bar");bar.hidden=true;
+    const count=el("span","billy-selection-count","0 selected");
+    const remove=el("button","billy-selection-remove","Delete selected");remove.type="button";remove.disabled=true;
+    remove.addEventListener("click",deleteSelected);
+    const note=el("span","billy-selection-note");bar.append(count,remove,note);
+    const result=el("p","billy-selection-result");result.hidden=true;result.setAttribute("role","status");
+    tools.append(search,flightAircraft,sort,select);host.append(tabs,tools,bar,result);list.before(host);state.host=host;
     window.BillyDocumentsHub?.mount(list,host);
   }
   // Build family units before applying any category filter or search: a child
@@ -368,6 +457,7 @@
   }
   function refresh(){
     const list=state.list;if(!list||!list.isConnected)return;
+    updateSelection();
     const tabs=state.host.querySelectorAll("[data-mode]");
     tabs.forEach(t=>t.setAttribute("aria-pressed",String(t.dataset.mode===state.mode)));
     const sort=state.host.querySelector(".billy-doc-sort");sort.textContent=state.descending?"↓":"↑";sort.title=state.descending?"Newest first":"Oldest first";
@@ -494,6 +584,8 @@
     refresh();
   }
   function navigate(mode,aircraft=null){
+    if(state.deleting)return;
+    clearSelection();
     state.mode=["Home","Attention",...modes].includes(mode)?mode:"Home";
     state.aircraft=state.mode==="Aircraft"?aircraft:null;
     state.flightAircraft="";
@@ -511,7 +603,8 @@
     else navigate("Home");
     return true;
   }
-  function start(list,preserveView=false){
+  function start(list,preserveView=false,reload=null){
+    clearSelection();state.reload=reload;
     // Do not repopulate a newly cleared archive with DOM nodes from its last
     // visit while the fresh cloud request is still in flight.
     state.records=[];
