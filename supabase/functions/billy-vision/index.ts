@@ -301,7 +301,7 @@ function cleanDoc(value,type) {
     if(k==="card_last4"){
       const masked=typeof field==="string"?field.trim().replace(/[•*xX\s-]/g,""):null;
       doc[k]=masked&&/^\d{4}$/.test(masked)?masked:null;
-    }else if(["payment_evidence","payment_amount"].includes(k)){
+    }else if(["payment_evidence","payment_amount","bank_reference","pos_transaction_number"].includes(k)){
       doc[k]=safeRecoveredText(field)?field.trim():null;
     }else doc[k]=typeof field==="string"?field.trim():null;
   }
@@ -407,7 +407,7 @@ function cleanRegions(raw,type) {
     if(!Array.isArray(b)||b.length!==4||b.some(v=>!Number.isInteger(v)||v<0||v>1000)||b[2]<=b[0]||b[3]<=b[1])continue;
     const k=item.page+":"+item.field_path;
     if(seen.has(k))continue;seen.add(k);
-    const paymentDetail=["payment_evidence","payment_amount"].includes(item.field_path);
+    const paymentDetail=["payment_evidence","payment_amount","bank_reference","pos_transaction_number"].includes(item.field_path);
     regions.push({
       field_path:item.field_path,page:item.page,box_2d:b,
       transcription:typeof item.transcription==="string"&&(!paymentDetail||safeRecoveredText(item.transcription))?item.transcription.slice(0,500):null,
@@ -463,6 +463,14 @@ function canonicalCurrency(raw){
   return ISO_CURRENCIES.has(normalized)?
     {value:normalized,status:"ok"}:
     {value:null,status:"ambiguous",reason:"Currency is missing, ambiguous or not a recognized ISO 4217 code."};
+}
+// A separately printed currency on an amount cannot be ignored during
+// reconciliation, even when it uses a local symbol rather than an ISO code.
+function printedAmountCurrency(raw){
+  const text=String(raw??"").normalize("NFKC").trim();
+  const match=text.match(/^([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})\s*(?=[+\-\d])/iu)||
+    text.match(/\s*([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})$/iu);
+  return match?canonicalCurrency(match[1]).value:null;
 }
 function canonicalNumber(raw){
   if(typeof raw!=="string"&&typeof raw!=="number")return {value:null,status:"invalid",reason:"Number is not text."};
@@ -2044,8 +2052,8 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const subtotal=number(doc.subtotal),vat=number(doc.vat_total),total=number(doc.grand_total);
   money("invoice_subtotal_plus_vat",total,sum([subtotal,vat]),["subtotal","vat_total","grand_total"],.05,[],currency);
   if(doc.payment_amount!=null&&String(doc.payment_amount).trim()){
-    const stated=String(doc.payment_amount).match(/(?:^|\s)(CHF|EUR|RON|USD|GBP|RSD|PLN|HUF|CZK|TRY|MDL)(?:$|\s)/i);
-    money("invoice_full_payment_total",number(doc.payment_amount),currency&&(!stated||stated[1].toUpperCase()===currency)?total:null,["payment_amount","grand_total"],.01,[],currency);
+    const stated=printedAmountCurrency(doc.payment_amount),totalCurrency=printedAmountCurrency(doc.grand_total);
+    money("invoice_full_payment_total",number(doc.payment_amount),currency&&(!stated||stated===currency)&&(!totalCurrency||totalCurrency===currency)?total:null,["payment_amount","grand_total"],.01,[],currency);
   }
   money("invoice_line_net_sum",subtotal,sum(rows.map(r=>number(r.net_amount))),["subtotal",...rows.map((_,i)=>"lines["+i+"].net_amount")],.05,[],currency);
   if(rows.some(r=>r.gross_amount!=null&&String(r.gross_amount).trim())){
@@ -3127,7 +3135,8 @@ function integratedReceiptSections(doc,regions=[],profile="generic_receipt"){
   if(!doc.transaction_reference&&!doc.authorization_code&&!doc.terminal_id)return null;
   const currency=canonicalCurrency(doc.currency).value;
   const total=canonicalNumber(doc.grand_total).value,paid=canonicalNumber(doc.payment_amount).value;
-  if(!currency||total===null||paid===null||total<=0||Math.abs(total-paid)>.01)return null;
+  if(!currency||total===null||paid===null||total<=0||Math.abs(total-paid)>.01||
+     [doc.payment_amount,doc.grand_total].some(raw=>{const stated=printedAmountCurrency(raw);return stated&&stated!==currency;}))return null;
   const payment=regions.find(r=>r.field_path==="payment_amount"&&r.visual_clarity==="clear");
   const expense=regions.find(r=>r.field_path==="grand_total"&&r.visual_clarity==="clear");
   if(!payment||!expense||payment.page!==expense.page||!Array.isArray(payment.box_2d)||!Array.isArray(expense.box_2d)||

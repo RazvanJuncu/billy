@@ -95,7 +95,7 @@ test("All invoice profiles request independent POS identifiers and fiscal wordin
   }
 });
 test("Continuous receipt identifies logical sections without making another expense or proving settlement",()=>{
-  const section=vm.runInNewContext(edge.slice(edge.indexOf("function integratedReceiptSections("),edge.indexOf("function completenessTargets("))+"\nintegratedReceiptSections",{canonicalCurrency:r=>({value:r==="TL"?"TRY":null}),canonicalNumber:r=>({value:Number(String(r).replace(",","."))})});
+  const section=vm.runInNewContext(edge.slice(edge.indexOf("function integratedReceiptSections("),edge.indexOf("function completenessTargets("))+"\nintegratedReceiptSections",{canonicalCurrency:r=>({value:r==="TL"?"TRY":null}),canonicalNumber:r=>({value:Number(String(r).replace(",","."))}),printedAmountCurrency:()=>null});
   const d={card_last4:"6437",payment_amount:"675,00",grand_total:"675,00",currency:"TL",transaction_reference:"633592097454",lines:[{description:"Fare",gross_amount:"600,00"},{description:"Fee",gross_amount:"75,00"}]};
   const regions=[{field_path:"card_last4",visual_clarity:"clear",page:1,box_2d:[200,200,220,500]},{field_path:"payment_amount",visual_clarity:"clear",page:1,box_2d:[300,200,330,500]},{field_path:"grand_total",visual_clarity:"clear",page:1,box_2d:[800,200,830,500]}];
   const result=section(d,regions,"taxi_receipt");
@@ -104,4 +104,10 @@ test("Continuous receipt identifies logical sections without making another expe
   assert.equal(section({...d,payment_amount:"700"},regions,"taxi_receipt"),null);
   assert.equal(section(d,regions,"payment_slip"),null);
   assert.equal(section(d,regions.map(r=>({...r,box_2d:[300,200,330,500]})),"taxi_receipt"),null);
+});
+
+test("Explicit local currency on the payment amount cannot reconcile against a different currency",()=>{
+  const d={currency:"EUR",grand_total:"675",payment_amount:"675 TL",lines:[]};
+  assert.equal(paymentCheck(d).status,"inconclusive");
+  assert.equal(paymentCheck({...d,currency:"TRY"}).status,"consistent");
 });
