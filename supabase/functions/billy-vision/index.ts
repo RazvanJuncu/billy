@@ -58,7 +58,7 @@ const PROFILE_INSTRUCTIONS = {
   generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal."
 };
 const LINE_FIELDS = ["description","quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"];
-const FUEL_FIELDS = ["release_number","supplier_name","supplier_tax_id","fuel_service_operator","meter_difference","meter_difference_unit","fueling_arrival_time","fueling_start_time","fueling_end_time","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
+const FUEL_FIELDS = ["release_number","supplier_name","supplier_tax_id","fuel_service_operator","fuel_service_operator_tax_id","delivery_document_issuer","delivery_document_issuer_tax_id","delivery_station_code","flight_reference","parking_stand","meter_difference","meter_difference_unit","fueling_arrival_time","fueling_start_time","fueling_end_time","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
 const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["jpe","image/jpeg"],["webp","image/webp"]]);
 const MAX_BYTES = 10*1024*1024;
 const MODEL = "gemini-3.8-flash";
@@ -232,6 +232,7 @@ const INSTRUCTIONS =
   "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
   "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
+  "For fuel release, distinguish legal supplier from the named delivery-document preparer (delivery_document_issuer, e.g. prepared by / întocmit de), into-plane agent (fuel_service_operator), and aircraft operator. Capture each entity tax ID only from its own company block; never replace the supplier VAT with the agent VAT. If supplier role is unclear leave it null; do not infer who will invoice. Capture the literal printed delivery_station_code from the header or explicitly labelled station, including numeric station suffixes; do not invent it from the receipt number. Only put a separately identifiable explicitly printed fuel delivery airport in airport, not a station code, destination, registered-office address or guessed airport. Capture parking_stand from a labelled stand field. Preserve nonstandard flight labels or operator/registration references in flight_reference; do not guess an actual flight number from them. If a flight field is a nonstandard alphabetic reference, preserve it in flight_reference and leave flight_number null unless a distinct actual flight number is printed. Provide exact source regions for each new field. "+
   "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. In region transcription, prefer the exact field value including its printed unit; the crop may contain the label for context. Never include another field or infer digits. " +
   "For fuel release: extract meter_start and meter_finish as numbers transcribed directly from the visible meter; never derive unreadable meter digits from arithmetic. " +
   "If digits are faint, ambiguous, or only guessed, use null and clearly describe the uncertainty. " +
@@ -1366,6 +1367,32 @@ function taxiRouteAirport(raw){
   }
   return found.length&&new Set(found.map(a=>a.key)).size===1?found[0]:null;
 }
+// Fuel station identifiers are not ICAO/IATA codes. A matching serial
+// prefix and printed header support a candidate, not an automatic assignment.
+function fuelStationCandidate(doc,regions=[]){
+  const catalog=globalThis.BillyAirportIntelligence;
+  const station=String(doc?.delivery_station_code??"").trim().toUpperCase();
+  const match=station.match(/^([A-Z]{3})[0-9]{1,3}$/);
+  if(!catalog||!match)return null;
+  const serial=String(doc.release_number??"").trim().toUpperCase();
+  if(!serial.startsWith(station+"-"))return null;
+  const clear=regions.some(r=>r.field_path==="delivery_station_code"&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&String(r.transcription??"").trim().toUpperCase()===station);
+  if(!clear)return null;
+  const result=catalog.resolve(match[1]);
+  return result.status==="resolved"&&result.airport.iata===match[1]&&result.airport.icao?result.airport:null;
+}
+function reconcileFuelFlightReference(doc,regions){
+  const raw=String(doc.flight_number??"").trim();
+  if(!raw||canonicalFlight(raw).status==="ok"||doc.flight_reference)return [];
+  const registration=romanianRegistrationInFlight(doc.aircraft_registration);
+  const match=raw.toUpperCase().match(/^[A-Z]{2,4}\s+([A-Z]{3})$/);
+  if(!registration||!match||!registration.endsWith("-"+match[1]))return [];
+  const proof=regions.filter(r=>r.field_path==="flight_number"&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&String(r.transcription??"").trim()===raw);
+  if(!proof.length)return [];
+  doc.flight_reference=raw;doc.flight_number=null;
+  for(const region of proof)region.field_path="flight_reference";
+  return [{field_path:"flight_reference",original:null,value:raw,reason:"printed_operator_registration_reference"},{field_path:"flight_number",original:raw,value:null,reason:"printed_operator_registration_reference"}];
+}
 function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
@@ -1428,7 +1455,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     else if(name==="reported_quantity_unit"||name==="meter_difference_unit")add(name,raw,canonicalUnit);
     else if(name==="meter_difference"&&type==="fuel_release")add(name,raw,()=>printedMeterDifference(document,regions));
     else if(["fueling_arrival_time","fueling_start_time","fueling_end_time"].includes(name))add(name,raw,canonicalFuelClock);
-    else if(name==="supplier_tax_id"&&type==="fuel_release")add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
+    else if(type==="fuel_release"&&["supplier_tax_id","fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_station_code","flight_reference","parking_stand"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
     else if(["departure_airport","destination","arrival_airport","departure_destination"].includes(name)){
       const match=globalThis.BillyAirportIntelligence?.resolve(raw);
@@ -1507,6 +1534,15 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     }
   }
   let location=globalThis.BillyAirportIntelligence?.combine([document.airport_icao,document.airport]);
+  if(type==="fuel_release"){
+    const candidate=fuelStationCandidate(document,regions);
+    if(candidate&&location?.status==="missing"){
+      issue("airport","station_candidate","Printed station code and release prefix suggest "+candidate.icao+" / "+candidate.iata+". Confirm the actual delivery airport; the station code is not an airport code.");
+      fields.airport={raw:"",value:null,status:"ambiguous",suggested_value:candidate.icao,reason:"Station prefix candidate; requires operator confirmation.",airport_candidate:candidate};
+    }else if(candidate&&location?.status==="resolved"&&location.airport.key!==candidate.key){
+      issue("airport","station_conflict","Printed station prefix and delivery airport disagree; verify the delivery location.");
+    }
+  }
   if(profile==="taxi_receipt"){
     const pickup=taxiRouteAirport(document.route_from),dropoff=taxiRouteAirport(document.route_to);
     for(const [prefix,airport] of [["pickup",pickup],["dropoff",dropoff]]){
@@ -1998,6 +2034,8 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     if((doc.meter_start&&!doc.meter_finish)||(!doc.meter_start&&doc.meter_finish))
       warnings.push("Only one meter reading is available; verify the missing reading and delivered quantity.");
     if(doc.delivered_quantity && amount===null)warnings.push("Needs verification: delivered fuel quantity is not a valid numeric amount.");
+    if(doc.supplier_name&&doc.fuel_service_operator&&doc.supplier_name.toLowerCase()!==doc.fuel_service_operator.toLowerCase()&&doc.supplier_tax_id&&doc.fuel_service_operator_tax_id&&String(doc.supplier_tax_id).replace(/\s/g,"").toUpperCase()===String(doc.fuel_service_operator_tax_id).replace(/\s/g,"").toUpperCase())
+      warnings.push("Needs verification: fuel_service_operator_tax_id — Distinct entities share the same extracted tax ID; verify their separate printed company blocks.");
   }else{
     if(["generic_invoice","fuel_invoice","handling_invoice"].includes(profile) && !doc.invoice_number)
       warnings.push("Invoice number not found; verify the source.");
@@ -2763,7 +2801,7 @@ function applyDateVisualReadings(fields,regions,requests,readings){
 // Independent, bounded missing-field audit. Recover only source-localized
 // scalars, never overwrite a first-pass value or silently certify a new one.
 const COMPLETENESS_PROFILE_FIELDS={
-  fuel_release:["release_number","supplier_name","airport","delivery_date","aircraft_registration","delivered_quantity","quantity_unit","meter_start","meter_finish","flight_number","meter_difference","fueling_start_time","fueling_end_time"],
+  fuel_release:["release_number","supplier_name","airport","delivery_station_code","fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_date","aircraft_registration","delivered_quantity","quantity_unit","meter_start","meter_finish","flight_number","meter_difference","fueling_start_time","fueling_end_time"],
   payment_slip:["grand_total","currency","issue_date","transaction_status","transaction_type","transaction_reference","authorization_code","transaction_time","supplier_name","merchant_city","merchant_postcode","terminal_id"],
   generic_invoice:["invoice_number","subtotal","vat_total","due_date"],
   fuel_invoice:["invoice_number","fuel_quantity","fuel_unit","aircraft_registration","flight_number","airport_icao","service_date"],
@@ -3461,6 +3499,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   if(type==="invoice")semanticCorrections.push(...reconcileNamedAccountDebit(fields,regions));
   if(profile==="payment_slip")semanticCorrections.push(...separatePosTransactionType(fields,regions));
   if(type==="fuel_release"){
+    semanticCorrections.push(...reconcileFuelFlightReference(fields,regions));
     semanticCorrections.push(...reconcileFuelReadings(fields,regions));
     const dateProof=reprocessCapture?null:fuelSameDayDate(fields.delivery_date,regions,scanDay);
     if(dateProof){
