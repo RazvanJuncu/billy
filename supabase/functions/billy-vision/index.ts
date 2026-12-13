@@ -3683,6 +3683,10 @@ async function approve(req,principal){
   if(source.state!=="extracted")return error("This document was already approved.",409);
   let categoryMetadata;
   try{categoryMetadata=reviewedCategoryMetadata(source,data.reviewed_category);}catch{return error("Invalid reviewed expense category.",400);}
+  if(intakeAccess&&!source.parent_document_id){
+    const group=await intakeGroupContext(principal,intakeAccess.job,source);
+    if(group&&!group.ready)return error("Finish processing or resolve attention on attached documents before approving the parent.",409);
+  }
   if(source.parent_document_id){
     const parents=await database(principal,"GET","document_records",{select:"id,original_storage_key",
       id:"eq."+source.parent_document_id,...backgroundScope(principal),...(intakeAccess?{created_by:"eq."+intakeAccess.job.created_by}:{}),state:"eq.approved",limit:"1"});
@@ -6845,6 +6849,58 @@ async function finishIntakeArchive(principal,job){
     created_by:"eq."+job.created_by,status:"eq.ready",select:"id"},
     {status:"done",source_b64:null,updated_at:new Date().toISOString()});
 }
+// Preview candidates using extracted data only. This function never creates
+// a financial link, promotes OCR confidence or treats an unapproved payment as paid.
+function intakeGroupPreview(parent,child){
+  const summary=record=>{
+    if(!record)return null;
+    const meta=record.review_metadata||{},doc=record.reviewed_data||record.extracted_data||{};
+    const norm=meta.normalization?.[record.state==="approved"?"approved":"extracted"]?.values||{};
+    return {profile:meta.classification?.profile||null,vendor:doc.supplier_name||null,
+      amount:typeof norm.grand_total==="number"?norm.grand_total:null,currency:norm.currency||null,
+      issue_date:norm.issue_date||null,printed_date:doc.issue_date||null,
+      registration:norm.aircraft_registration||null,flight:norm.flight_number||null,
+      airport:norm.airport_icao||null,card_last4:/^\d{4}$/.test(doc.card_last4||"")?doc.card_last4:null,
+      transaction_reference:doc.transaction_reference||null,authorization_code:doc.authorization_code||null,
+      transaction_type:doc.transaction_type||null,transaction_status:doc.transaction_status||null};
+  };
+  const invoice=summary(parent),payment=summary(child);
+  let candidate="not_applicable";
+  if(invoice&&payment&&payment.profile==="payment_slip"&&
+      !["payment_slip","supplier_statement","generic_document","fuel_release"].includes(invoice.profile)){
+    const knownAmount=invoice.amount!==null&&payment.amount!==null&&invoice.currency&&payment.currency;
+    const knownDate=invoice.issue_date&&payment.issue_date;
+    const blocked=/^(?:declined|failed|failure|rejected|void|voided|cancelled|canceled|refunded|reversed|reversal)$/i.test(String(payment.transaction_status||"").trim())||
+      /^(?:refund|refunded|reversal|reversed|void|voided|cr[ée]dit)$/i.test(String(payment.transaction_type||"").trim());
+    if(blocked||(knownAmount&&(invoice.amount!==payment.amount||invoice.currency!==payment.currency))||
+       (knownDate&&invoice.issue_date!==payment.issue_date))candidate="conflict";
+    else if(knownAmount&&knownDate&&invoice.amount>0)candidate="proposed";
+    else candidate="needs_review";
+  }
+  return {invoice,payment,candidate};
+}
+async function intakeGroupContext(principal,job,record){
+  const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
+  const parentId=job.nested_parent_id||job.id;
+  const jobs=await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,status,nested_parent_id,source_sha256,nested_slot",
+    ...scope,nested_parent_id:"eq."+parentId,order:"nested_slot.asc",limit:"3"});
+  if(!jobs.length&&!job.nested_parent_id)return null;
+  const parent=job.nested_parent_id?(await database(principal,"GET","document_records",{select:"id,state,parent_document_id,original_storage_key,review_metadata,reviewed_data,extracted_data",
+    ...scope,id:"eq."+parentId,limit:"1"}))[0]:record;
+  if(!parent||parent.parent_document_id)return null;
+  const children=[];
+  for(const entry of jobs){
+    const extracted=["ready","done"].includes(entry.status)?(await database(principal,"GET","document_records",{
+      select:"id,state,parent_document_id,review_metadata,reviewed_data,extracted_data",
+      ...scope,id:"eq."+entry.id,parent_document_id:"eq."+parentId,source_sha256:"eq."+entry.source_sha256,limit:"1"}))[0]:null;
+    const valid=extracted?.review_metadata?.intake_submission_id===entry.id?extracted:null;
+    children.push({id:entry.id,slot:entry.nested_slot,status:entry.status,...intakeGroupPreview(parent,valid)});
+  }
+  const proposed=children.filter(c=>c.candidate==="proposed");
+  if(proposed.length>1)for(const item of proposed)item.candidate="multiple_candidates";
+  return {parent_id:parentId,parent_approved:parent.state==="approved"&&Boolean(parent.original_storage_key),children,
+    ready:children.length>0&&children.every(c=>["ready","done"].includes(c.status)&&c.payment!==null)};
+}
 async function intakeReviewDetail(principal,id){
   if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
   const access=await intakeReviewAccess(principal,id);
@@ -6859,7 +6915,8 @@ async function intakeReviewDetail(principal,id){
      mimeOf(job.filename,bytes)!==job.source_mime)return error("Original integrity check failed.",409);
   const meta=record.review_metadata||{};
   const crossAudit=await loadCrossCheckAudit(principal,id);
-  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,
+  const related_group=await intakeGroupContext(principal,job,record);
+  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
     invoice:record.document_type==="invoice"?record.extracted_data:null,
