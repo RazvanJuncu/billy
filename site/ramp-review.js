@@ -119,7 +119,8 @@
     const needed=type==="invoice"?(requiredByProfile[profile]||required.invoice):required.fuel_release;
     for(const key of Object.keys(labels)){
       // The compact review only exposes relevant fields for its profile.
-      if(!sourceMetadataOnly(type,key)&&(substantive(doc[key])||needed.includes(key)))items.push(key);
+      if(sourceMetadataOnly(type,key))continue;
+      if(substantive(doc[key])||needed.includes(key))items.push(key);
     }
     const array=type==="invoice"?"lines":"handwritten_entries";
     const keys=type==="invoice"?["description","quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"]:["transcription"];
