@@ -6037,7 +6037,8 @@ async function financialGet(principal,req){
     const links=await financialLinksFor(principal,id);
     if(links===null)return error("Financial document not found.",404);
     const suggested_link=links.length?null:await financialSuggestion(principal,id);
-    const shared_payment_proposal=links.length?null:await sharedTicketPaymentFor(principal,id);
+    let shared_payment_proposal=null;
+    if(!links.length){try{shared_payment_proposal=await sharedTicketPaymentFor(principal,id);}catch{/* Optional proposal must never break existing payment review. */}}
     return json({links,shared_payment_proposal,suggested_link:suggested_link?{
       expense_document_id:suggested_link.expense_document_id,
       payment_document_id:suggested_link.payment_document_id,
