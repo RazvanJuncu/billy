@@ -4029,7 +4029,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     const sections=integratedReceiptSections(fields,regions,profile);
     if(sections)classification={...classification,integrated_payment_sections:sections};
   }
-  const semanticCorrections=[...reconcileFlightRegistration(fields),...lineNoteCorrections];
+  const semanticCorrections=reconcileFlightRegistration(fields);
+  semanticCorrections.push(...lineNoteCorrections);
   if(type==="invoice")semanticCorrections.push(...reconcileNamedAccountDebit(fields,regions));
   if(type==="invoice")semanticCorrections.push(...separatePosTransactionType(fields,regions));
   if(profile==="handling_invoice")semanticCorrections.push(...reconcileHandlingMovement(fields,regions));
