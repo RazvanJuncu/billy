@@ -308,3 +308,39 @@ test("Payment slip review includes new extracted details and flags a missing ref
   assert.equal(classification("transaction_reference",doc,"invoice",[],[],"payment_slip").level,"yellow");
   assert.doesNotMatch(review,/\["invoice_number","Transaction reference"\]/);
 });
+
+test("Independent completeness audit handles expense and fuel profiles without overwriting values or trusting unlabelled identifiers",()=>{
+  const schema=backend.slice(backend.indexOf("const BASE_INVOICE_FIELDS"),backend.indexOf("const MIME"));
+  const regions=backend.slice(backend.indexOf("const editPath ="),backend.indexOf("function parseAmount"));
+  const helpers=backend.slice(backend.indexOf("const COMPLETENESS_PROFILE_FIELDS"),backend.indexOf("async function recheckMissingFields"));
+  const audit={};
+  vm.runInNewContext(schema+"\n"+regions+"\n"+helpers+"\nthis.targets=completenessTargets;this.merge=mergeCompletenessReadings;",audit);
+  const doc={supplier_name:"Example",grand_total:"8.20",currency:"EUR",issue_date:"03/04/26",authorization_code:"654321"};
+  const evidence=[];
+  const row={field_path:"transaction_reference",value:"021 003 000921",transcription:"021 003 000921",role:"context_candidate",page:1,box_2d:[100,100,150,300],script_type:"printed"};
+  const targets=audit.targets(doc,"invoice","payment_slip");
+  assert.ok(targets.includes("transaction_reference"));
+  assert.equal(audit.merge(doc,evidence,"invoice","payment_slip",targets,[row]).length,1);
+  assert.equal(doc.transaction_reference,row.value);
+  assert.equal(evidence[0].visual_clarity,"slight_uncertainty");
+  assert.equal(audit.merge(doc,evidence,"invoice","payment_slip",targets,[{...row,value:"777 888 999",transcription:"777 888 999"}]).length,0);
+  assert.equal(audit.merge({},[],"invoice","payment_slip",["transaction_reference"],[{...row,value:"4111 1111 1111 1111",transcription:"4111 1111 1111 1111"}]).length,0);
+  assert.equal(audit.merge({},[],"invoice","payment_slip",["transaction_reference"],[{...row,value:"021 003 000921",transcription:"No AUTO: 021 003 000921"}]).length,0);
+  assert.equal(audit.merge({},[],"invoice","generic_invoice",["invoice_number"],[{...row,field_path:"invoice_number"}]).length,0);
+  assert.equal(audit.merge({},[],"invoice","payment_slip",["transaction_reference"],[{...row,box_2d:[0,0,0,0]}]).length,0);
+  assert.ok(audit.targets({supplier_name:"Example"},"invoice","handling_invoice").includes("invoice_number"));
+  assert.ok(audit.targets({supplier_name:"Example"},"fuel_release","fuel_release").includes("delivery_date"));
+});
+test("Calendar confirmation uses the normalized suggestion only for the unchanged source reading",()=>{
+  const a=ramp.indexOf("    const isFuelDate=path");
+  const b=ramp.indexOf("    function setEditMode(enabled)",a);
+  const doc={issue_date:"03/04/26"};
+  const context={type:"invoice",profile:"payment_slip",doc,valueAt:(d,p)=>d[p],
+    normalizationIssues:[{field_path:"issue_date"}],
+    normalizedData:{fields:{issue_date:{raw:"03/04/26",suggested_value:"2026-04-03"}}}};
+  vm.runInNewContext(ramp.slice(a,b)+"\nthis.suggestion=suggestedCalendarDate;",context);
+  assert.equal(context.suggestion("issue_date"),"2026-04-03");
+  doc.issue_date="04/04/26";
+  assert.equal(context.suggestion("issue_date"),"");
+  assert.match(ramp,/const value=editMode\?fieldInput\.value\.trim\(\):suggestedCalendarDate\(path\)/);
+});
