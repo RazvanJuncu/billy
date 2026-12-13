@@ -318,3 +318,17 @@ test("Shared payment writes use one atomic RPC and preserve one-to-one exclusivi
   assert.match(source,/rpc\/billy_link_shared_tickets/);
   assert.match(source,/financial_group_parent_id/);
 });
+
+
+test("Romanian approved transaction wording confirms a reviewed POS payment, without accepting refunds or bare debit",()=>{
+ const x=mount(),parent=record(INVOICE,"handling_invoice","1691.07","EUR","2026-12-02"),child=record(PAYMENT,"payment_slip","1691.07","EUR","2026-12-02",INVOICE);
+ for(const status of ["Tranzactie Aprobata","Tranzacție Aprobată"]){
+  child.reviewed_data.transaction_status=status;
+  assert.equal(x.match(parent,child).payment_result,"confirmed");
+ }
+ child.reviewed_data.transaction_type="REFUND";
+ assert.equal(x.match(parent,child),null);
+ child.reviewed_data.transaction_type="Vanzare";
+ child.reviewed_data.transaction_status="DEBIT";
+ assert.equal(x.match(parent,child).payment_result,"unverified");
+});
