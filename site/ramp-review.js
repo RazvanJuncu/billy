@@ -15,8 +15,8 @@
   };
   const invoiceFields={
     supplier_name:"Supplier",supplier_tax_id:"Supplier tax ID",invoice_issuer:"Invoice issuer",issuer_tax_id:"Issuer tax ID",commercial_brand:"Brand",
-    customer_name:"Customer",invoice_number:"Invoice number",
-    issue_date:"Issue date",due_date:"Due date",currency:"Currency",
+    customer_name:"Customer",customer_tax_id:"Customer tax ID",supplier_email:"Supplier email",invoice_number:"Invoice number",
+    issue_date:"Issue date",due_date:"Due date",payment_date:"Payment date",currency:"Currency",
     subtotal:"Subtotal",vat_total:"Tax",grand_total:"Grand total",
     payment_method:"Payment method",payment_amount:"Amount paid / debited",payment_evidence:"Printed payment evidence",card_last4:"Card ending",
     card_brand:"Card brand",transaction_reference:"Payment reference",
@@ -765,9 +765,12 @@
         const airport=[routeValues[routePrefix+"_airport_icao"],routeValues[routePrefix+"_airport_iata"],routeValues[routePrefix+"_airport_country"]].filter(Boolean);
         if(airport.length){normalizedHint.hidden=false;normalizedHint.textContent=airport.join(" · ")+" - airport catalog match from printed route.";}
       }
-      if(path==="airport"&&canonical?.airport_candidate&&!valueAt(doc,path)){normalizedHint.hidden=false;normalizedHint.textContent="Suggested delivery airport: "+canonical.airport_candidate.icao+" / "+canonical.airport_candidate.iata+" · Confirm from source or operational records.";} 
+      if(["airport","airport_icao"].includes(path)&&canonical?.airport_candidate&&!valueAt(doc,path)){normalizedHint.hidden=false;normalizedHint.textContent="Suggested delivery airport: "+canonical.airport_candidate.icao+" / "+canonical.airport_candidate.iata+" · Confirm from source or operational records.";} 
       if(canonical?.tax_id_suggestion_source==="independent_visual_read"&&canonical.suggested_value&&String(originalValue??"")===canonical.raw){
         normalizedHint.hidden=false;normalizedHint.textContent="Independent visual reread suggests "+canonical.suggested_value+". Confirm the actual printed number using Edit.";
+      }
+      if(canonical?.tax_id_checksum_candidates?.length&&String(originalValue??"")===canonical.raw){
+        normalizedHint.hidden=false;normalizedHint.textContent+=(normalizedHint.textContent?" · ":"")+"Checksum-valid alternatives (not verified): "+canonical.tax_id_checksum_candidates.join(", ")+". Compare with the original.";
       }
       if(canonical?.tax_id_public_candidate&&String(originalValue??"")===canonical.raw){
         normalizedHint.hidden=false;normalizedHint.textContent+=(normalizedHint.textContent?" · ":"")+"Public company sources suggest "+canonical.tax_id_public_candidate+" (not proof of the printed number).";
