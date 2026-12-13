@@ -470,3 +470,49 @@ test("An attached successful POS receipt with matching merchant and amount can s
  assert.equal(preview(p,{...c,extracted_data:{...c.extracted_data,transaction_type:"REFUND"}}).payment.suggested_date,undefined);
  assert.equal(p.extracted_data.outstanding_balance,"1691.07");
 });
+
+
+test("Opening a pending document automatically refreshes deterministic shadow intelligence without modifying stored values",()=>{
+  let calls=0;
+  const snapshot=vm.runInNewContext(block+"\n;pendingIntelligenceSnapshot",{
+    hierarchicalFinancialShadow:(doc,type,profile)=>{
+      calls++;
+      assert.equal(doc.grand_total,"120.00");
+      assert.equal(type,"invoice");
+      assert.equal(profile,"handling_invoice");
+      return {version:"2.0-alpha.1",mode:"shadow",status:"consistent_candidate",checks:[{status:"consistent"}],limitations:["source_layout_required"],legacy_candidates:["invoice_line_net_sum"]};
+    }
+  });
+  const record={state:"extracted",document_type:"invoice",extracted_data:{grand_total:"120.00"},
+    validation_warnings:["Legacy warning"],review_metadata:{classification:{profile:"handling_invoice"}}};
+  const before=JSON.stringify(record),old={hierarchical_shadow:{version:"1.0"}};
+  const result=snapshot(record,old);
+  assert.equal(result.refreshed,true);
+  assert.equal(result.previous_version,"1.0");
+  assert.equal(result.version,"2.0-alpha.1");
+  assert.equal(result.mode,"shadow");
+  assert.equal(result.status,"consistent_candidate");
+  assert.equal(JSON.stringify(record),before);
+  assert.equal(old.hierarchical_shadow.version,"1.0");
+  assert.equal(snapshot(record,{hierarchical_shadow:{version:"2.0-alpha.1"}}).refreshed,false);
+  assert.equal(calls,2,"A same-version report is not trusted as a source-bound cache");
+  assert.equal(snapshot({...record,state:"approved"},old),null);
+  assert.equal(snapshot({...record,review_metadata:{...record.review_metadata,reprocess_request:"pending"}},old),null);
+  assert.equal(snapshot({...record,review_metadata:{...record.review_metadata,reprocess_audit_pending:true}},old),null);
+  assert.equal(calls,2);
+});
+test("Pending intelligence refresh fails safely and does not change legacy review decisions",()=>{
+  const snapshot=vm.runInNewContext(block+"\n;pendingIntelligenceSnapshot",{
+    hierarchicalFinancialShadow:()=>{throw Error("synthetic unavailable");}
+  });
+  assert.equal(snapshot({state:"extracted",extracted_data:{}},null).status,"unavailable");
+  const detail=backend.slice(backend.indexOf("async function intakeReviewDetail("),backend.indexOf("async function intakeAttention("));
+  assert.match(detail,/const intelligence_snapshot=pendingIntelligenceSnapshot\(record,crossAudit.report\)/);
+  assert.match(detail,/validation_warnings:record.validation_warnings/);
+  assert.match(detail,/confidence_promotions:promotionPaths\(crossAudit.report,record.document_type\)/);
+  assert.doesNotMatch(detail,/database\([^)]*"PATCH","document_records"/);
+  assert.doesNotMatch(detail,/visuallyRecheckDates|providerKey|generateContent/);
+  const approve=backend.slice(backend.indexOf("async function approve(req"),backend.indexOf("const reviewMetadata=",backend.indexOf("async function approve(req")));
+  assert.match(approve,/const warnings=validate\(checked,data.document_type,approvalRegions,/);
+  assert.match(approve,/const approvedNormalized=normalizeDocument\(checked,data.document_type,/);
+});
