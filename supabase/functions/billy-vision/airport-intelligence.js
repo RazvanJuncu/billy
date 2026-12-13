@@ -13,6 +13,7 @@ const aliases={
   LRCK:["Mihail Kogalniceanu","Mihail Kogalniceanu Airport","Constanta Airport"],
   LRSV:["Suceava Airport","Stefan cel Mare Airport","Suceava Stefan cel Mare"],
   LFLB:["Aéroport de Chambéry","Chambéry Airport","Aéroport Chambéry"],
+  LSZR:["Airport Altenrhein","Altenrhein Airport","Flughafen Altenrhein"],
   LIML:["Milano Linate","Milan Linate","Linate Airport"],
   LYBE:["Belgrade Nikola Tesla","Nikola Tesla Airport","Belgrade Airport"],
   LTFM:["Istanbul Airport","Istanbul Havalimani"],
