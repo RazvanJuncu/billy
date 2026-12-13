@@ -58,7 +58,7 @@ const PROFILE_INSTRUCTIONS = {
   generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal."
 };
 const LINE_FIELDS = ["description","quantity","unit_price","net_amount","vat_rate","vat_amount"];
-const FUEL_FIELDS = ["release_number","supplier_name","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
+const FUEL_FIELDS = ["release_number","supplier_name","supplier_tax_id","fuel_service_operator","meter_difference","meter_difference_unit","fueling_arrival_time","fueling_start_time","fueling_end_time","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
 const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["jpe","image/jpeg"],["webp","image/webp"]]);
 const MAX_BYTES = 10*1024*1024;
 const MODEL = "gemini-3.8-flash";
@@ -226,6 +226,7 @@ const INSTRUCTIONS =
   "For invoice: list all line items and separately identify net, VAT and gross. " +
   "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
   "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
+  "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
   "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. " +
   "For fuel release: extract meter_start and meter_finish as numbers transcribed directly from the visible meter; never derive unreadable meter digits from arithmetic. " +
   "If digits are faint, ambiguous, or only guessed, use null and clearly describe the uncertainty. " +
@@ -540,6 +541,34 @@ function interpretedFuelQuantity(doc,regions=[]){
   if(canonicalNumber(raw).status==="ambiguous")return null;
   return parseFuelQuantity(doc.delivered_quantity);
 }
+// Keep local printed clock times distinct from UTC and from inferred dates.
+function canonicalFuelClock(raw){
+  const text=String(raw??"").trim();
+  const m=text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if(!m||+m[1]>23||+m[2]>59||(m[3]!==undefined&&+m[3]>59))
+    return {value:null,status:"ambiguous",reason:"Time is not an explicit valid 24-hour clock reading."};
+  return {value:m[1].padStart(2,"0")+":"+m[2]+(m[3]!==undefined?":"+m[3]:""),status:"ok"};
+}
+function printedMeterDifference(doc,regions=[]){
+  const text=String(doc.meter_difference??"").trim();
+  const m=text.match(/^(.+?)\s*(LT|LTR|L|litres?|liters?|US gal|Imp gal)$/i);
+  const number=m?m[1]:text;
+  const unit=canonicalUnit(doc.meter_difference_unit).value;
+  const inline=m?canonicalUnit(m[2]).value:null;
+  if(inline&&unit&&inline!==unit)return {value:null,status:"ambiguous",reason:"Printed meter difference has conflicting units."};
+  const u=unit||inline;
+  const n=canonicalNumber(number);
+  if(n.status==="ok")return {...n,unit:u};
+  const proof=contextualFuelQuantity(doc,regions);
+  const grouped=number.match(/^(\d{1,3})([.,])(\d{3})$/);
+  if(proof&&grouped&&u==="L"&&Number(grouped[1]+grouped[3])===proof.value){
+    const rows=regions.filter(r=>r.field_path==="meter_difference");
+    if(rows.length&&rows.every(r=>r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&
+      [number,text].includes(String(r.transcription??"").trim())))
+      return {value:proof.value,status:"ok",unit:u,resolution:"fuel_meter_thousands_separator"};
+  }
+  return n;
+}
 function canonicalDate(raw){
   const text=String(raw??"").normalize("NFKC").trim();
   let year,month,day;
@@ -547,6 +576,10 @@ function canonicalDate(raw){
   if(m){year=+m[1];month=+m[2];day=+m[3];}
   else if((m=text.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/))){
     year=+m[1];month=+m[2];day=+m[3];
+  }else if((m=text.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/))){
+    const first=+m[1],second=+m[2];
+    if(first<=12&&second<=12&&first!==second)return {value:null,status:"ambiguous",reason:"Hyphenated date could be DD-MM or MM-DD; confirm the source."};
+    day=first>12?first:second;month=first>12?second:first;year=+m[3];
   }else if((m=text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/))){
     day=+m[1];month=+m[2];year=+m[3];
   }else if((m=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))){
@@ -1125,7 +1158,10 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
       }
     }
     else if(["density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(name))add(name,raw,canonicalFuelTemperature);
-    else if(name==="reported_quantity_unit")add(name,raw,canonicalUnit);
+    else if(name==="reported_quantity_unit"||name==="meter_difference_unit")add(name,raw,canonicalUnit);
+    else if(name==="meter_difference"&&type==="fuel_release")add(name,raw,()=>printedMeterDifference(document,regions));
+    else if(["fueling_arrival_time","fueling_start_time","fueling_end_time"].includes(name))add(name,raw,canonicalFuelClock);
+    else if(name==="supplier_tax_id"&&type==="fuel_release")add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
     else if(["departure_airport","destination"].includes(name)){
       const match=globalThis.BillyAirportIntelligence?.resolve(raw);
@@ -1350,6 +1386,12 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
       if(finish<start)warnings.push("Meter finish is less than start: verify a possible rollover or transcription error.");
       else if(amount===null)warnings.push("Meter difference is "+(finish-start)+"; delivered quantity is absent or unreadable.");
       else if(result==="conflict")warnings.push("Meter mismatch: finish minus start is "+(finish-start)+" but delivered quantity is "+doc.delivered_quantity+". Check the original meter ticket.");
+    }
+    if(doc.meter_difference){
+      const printed=printedMeterDifference(doc,regions);
+      const sameUnit=printed.unit&&printed.unit===canonicalUnit(doc.quantity_unit).value;
+      money("fuel_printed_meter_difference",sameUnit?printed.value:null,start!==null&&finish!==null&&finish>=start?finish-start:null,["meter_difference","meter_start","meter_finish"],.01,[],null,true);
+      money("fuel_printed_difference_vs_delivery",sameUnit?printed.value:null,amount,["meter_difference","delivered_quantity"],.01,[],null,true);
     }
     const proof=fuelMeasurementProof(doc,regions);
     if(proof.reported!==null&&proof.reportedUnit==="kg")money("fuel_volume_density_mass",proof.reported,proof.sameBasis?proof.product:null,["reported_quantity","reported_quantity_unit","fuel_density","delivered_quantity"],proof.tolerance??.5,[],null,true);
@@ -3009,7 +3051,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     parent_document_id:parentId||null,relationship_type:parentId?"attached_document":null,
     extracted_data:fields,regions_data:regions,validation_warnings:warnings,
     translation_metadata:translation,
-    review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.0":"1.2",external_checks:externalChecks,
+    review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.1":"1.2",external_checks:externalChecks,
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized},
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,

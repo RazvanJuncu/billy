@@ -9,6 +9,13 @@ const invoice={currency:"RON",subtotal:"200.00",vat_total:"42.00",grand_total:"2
 const item=(role,value,page=2,currency=null,target_currency=null,line_index=null)=>({role,value,page,currency,target_currency,line_index,box_2d:[1,1,2,2]});
 const evidence=[item("aircraft_registration","YR-ABC",1),item("aircraft_registration","YR ABC",2),item("flight_number","ABC123",1),item("flight_number","ABC123",2),item("service_date","07.11.2026",1),item("service_date","07.11.2026",2),item("period_start","01.11.2026",1),item("period_end","20.11.2026",1),item("exchange_rate","5.00",1,"EUR","RON"),item("foreign_line_net","40.00",1,"EUR",null,0),item("handling_basic","30.00",2,"EUR"),item("handling_additional_total","10.00",2,"EUR"),item("handling_total","40.00",2,"EUR",null,0),item("airport_landing","0",2,"EUR"),item("airport_lighting","0",2,"EUR"),item("airport_passenger","0",2,"EUR"),item("airport_security","0",2,"EUR"),item("airport_parking","0",2,"EUR"),item("airport_total","0",2,"EUR"),item("charge_note_grand_total","48.40",2,"EUR")];
 const byId=(report,id)=>report.checks.find(c=>c.id===id);
+test("Separate printed fuel difference is checked against both meter and delivered volume",()=>{
+  const doc={meter_start:"10000",meter_finish:"11900",delivered_quantity:"1900",quantity_unit:"L",meter_difference:"1900",meter_difference_unit:"LT"};
+  const report=ctx.run(doc,"fuel_release","fuel_release");
+  for(const id of ["fuel_printed_meter_difference","fuel_printed_difference_vs_delivery"])assert.equal(byId(report,id).status,"consistent");
+  assert.equal(byId(ctx.run({...doc,meter_difference:"1800"},"fuel_release","fuel_release"),"fuel_printed_meter_difference").status,"conflict");
+  assert.equal(byId(ctx.run({...doc,meter_difference_unit:"kg"},"fuel_release","fuel_release"),"fuel_printed_meter_difference").status,"inconclusive");
+});
 test("Meter arithmetic resolves a dotted thousands separator without changing source",()=>{
   const doc={meter_start:"17.596.828",meter_finish:"17.598.728",delivered_quantity:"1.900",quantity_unit:"L"};
   const report=ctx.run(doc,"fuel_release","fuel_release");

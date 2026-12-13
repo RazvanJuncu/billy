@@ -399,6 +399,18 @@ test("Chambery station suffix resolves only with agreeing airport name and code"
     assert.equal(n.convert({airport},"fuel_release","fuel_release").values.airport_icao,undefined);
   }
 });
+test("Fuel ticket operational fields retain printed evidence and local time",()=>{
+  const n=normalizer();
+  const doc={supplier_tax_id:"FR 37 542 034 327",fueling_arrival_time:"12:24",fueling_start_time:"12:26",fueling_end_time:"12:38",meter_difference:"1900",meter_difference_unit:"LT"};
+  const out=n.convert(doc,"fuel_release","fuel_release");
+  assert.equal(out.values.supplier_tax_id,doc.supplier_tax_id);
+  assert.equal(out.values.fueling_start_time,"12:26");
+  assert.equal(out.values.meter_difference,1900);
+  assert.equal(out.values.meter_difference_unit,"L");
+  assert.equal(n.convert({...doc,fueling_end_time:"25:61"},"fuel_release","fuel_release").fields.fueling_end_time.status,"ambiguous");
+  assert.equal(n.date("01-12-2026").status,"ambiguous");
+  assert.equal(n.date("23-12-2026").value,"2026-12-23");
+});
 test("Airport normalization retains OCR and exposes exact code and name",()=>{
   const n=normalizer(),out=n.convert({airport:"BBU"},"fuel_release","fuel_release");
   assert.equal(out.fields.airport.raw,"BBU");

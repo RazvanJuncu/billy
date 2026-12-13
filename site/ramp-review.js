@@ -64,7 +64,8 @@
     generic_document:[]
   };
   const fuelFields={
-    release_number:"Release number",supplier_name:"Supplier",
+    release_number:"Release number",supplier_name:"Supplier",supplier_tax_id:"Supplier VAT / tax ID",fuel_service_operator:"Fuel service provider",
+    meter_difference:"Printed meter difference",meter_difference_unit:"Meter difference unit",fueling_arrival_time:"Fuelling arrival (local)",fueling_start_time:"Fuelling start (local)",fueling_end_time:"Fuelling finish (local)",
     operator_name:"Operator",airport:"Airport",aircraft_registration:"Registration",
     flight_number:"Flight",delivery_date:"Date",fuel_type:"Fuel type",
     requested_quantity:"Requested quantity",delivered_quantity:"Delivered quantity",
