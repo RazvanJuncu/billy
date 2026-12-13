@@ -3481,6 +3481,15 @@ function approvedFieldProvenance(confidenceAudit,confirmationClaims,absentPaths)
   }
   return [...byPath.values()].slice(0,180);
 }
+// Reviewer-assigned accounting category must never mutate extraction profile.
+function reviewedCategoryMetadata(source,selection){
+  if(selection===undefined)return {};
+  const initial=source.review_metadata?.classification;
+  if(source.document_type!=="invoice"||!initial||["supplier_statement","generic_document"].includes(initial.profile)||
+    !CATEGORIES.includes(selection))throw Error("Invalid reviewed expense category.");
+  return {classification:{...initial,expense_category:selection},
+    category_review:{suggested_category:initial.expense_category||"unknown",selected_category:selection,source:"operator_verified"}};
+}
 async function approve(req,principal){
   let data;
   try{data=await req.json();}catch{return error("Invalid approval JSON.",400);}
@@ -3509,6 +3518,8 @@ async function approve(req,principal){
   if(!source)return error("This extraction does not belong to your team and account.",404);
   if(source.document_type!==data.document_type)return error("Document type mismatch.",400);
   if(source.state!=="extracted")return error("This document was already approved.",409);
+  let categoryMetadata;
+  try{categoryMetadata=reviewedCategoryMetadata(source,data.reviewed_category);}catch{return error("Invalid reviewed expense category.",400);}
   if(source.parent_document_id){
     const parents=await database(principal,"GET","document_records",{select:"id,original_storage_key",
       id:"eq."+source.parent_document_id,...backgroundScope(principal),...(intakeAccess?{created_by:"eq."+intakeAccess.job.created_by}:{}),state:"eq.approved",limit:"1"});
@@ -3624,7 +3635,7 @@ async function approve(req,principal){
     row.final_level==="green"&&originalPromotions.has(row.field_path)&&!finalPromotions.has(row.field_path)&&!operatorVerified.has(row.field_path));
   if(stale)return error("A previously corroborated field needs verification after changes. Review "+stale.field_path+".",409);
   const reviewMetadata={
-    ...(source.review_metadata||{}),
+    ...(source.review_metadata||{}),...categoryMetadata,
     card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(
       checked,source.regions_data,operatorVerified.has("card_last4"))},
     not_on_document:absentPaths,manual_confirmations:confirmationClaims,

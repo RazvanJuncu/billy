@@ -166,7 +166,8 @@ function exportJSON(){
   if(!approved)return;
   download(JSON.stringify({
     schema_version:"0.7",approved:true,document_type:documentType,
-    classification:auditMeta?.classification||null,document:draft,original_extraction:original,
+    classification:approvalResult?.review_metadata?.classification||auditMeta?.classification||null,
+    category_review:approvalResult?.review_metadata?.category_review||null,document:draft,original_extraction:original,
     normalized_data:approvalResult?.normalized_data||null,
     semantic_corrections:auditMeta?.semantic_corrections||[],
     fleet_assessment:auditMeta?.fleet_assessment||null,
@@ -307,6 +308,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
        headers:{"Content-Type":"application/json",...await getHeaders()},
        body:JSON.stringify({
          extraction_id:extractId,document_type:documentType,document:draft,confirmed:true,
+         reviewed_category:window.BillyReview?.rampAudit?.()?.reviewed_category,
          not_on_document:window.BillyReview?.rampAudit?.()?.not_on_document||[],
          manual_confirmations:window.BillyReview?.rampAudit?.()?.manual_confirmations||[],
           confidence_engine:window.BillyReview?.rampAudit?.()?.confidence_engine||null
@@ -315,6 +317,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
      const resultBody=await response.json();
      if(!response.ok)throw Error(resultBody.detail||"Approval was not saved");
      approved=true;approvalResult=resultBody;
+     if(resultBody.review_metadata?.classification)classification=resultBody.review_metadata.classification;
      approveButton.textContent="Submitted · record "+resultBody.approval_id;
      notice.textContent="Approved values saved. Original archival follows separately; company Excel is not updated.";
      exports.hidden=false;

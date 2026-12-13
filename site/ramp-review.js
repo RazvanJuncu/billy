@@ -350,10 +350,34 @@
     compact.append(intro);
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
       "Billy checked "+externalChecks.length+" unclear public reference(s) online. Review original and sources where needed."));
+    // Category is accounting context, independent of the extraction schema.
+    const categoryOptions=[["fuel","Fuel"],["handling","Handling"],["taxi","Taxi"],["city_tax","City tax"],["catering","Catering"],["hotel","Hotel"],["pax_gifts","PAX gifts"],["parking","Parking"],["crew_expenses","Crew expenses"],["aircraft_supplies","Aircraft supplies"],["other","Other"],["unknown","Unassigned"]];
+    const categoryAllowed=!!result.classification&&type==="invoice"&&!["supplier_statement","generic_document"].includes(profile);
+    const suggestedCategory=categoryOptions.some(([key])=>key===result.classification?.expense_category)?result.classification.expense_category:"unknown";
+    let reviewedCategory=categoryAllowed?(profile==="payment_slip"?"":suggestedCategory):null;
+    let categorySelect=null;
     if(result.classification){
       const title=profile.replaceAll("_"," ").replace(/\b\w/g,letter=>letter.toUpperCase());
-      const category=String(result.classification.expense_category||"unknown").replaceAll("_"," ");
-      compact.append(create("p","ramp-profile",title+" · "+category));
+      compact.append(create("p","ramp-profile",categoryAllowed?title:title+" · "+suggestedCategory.replaceAll("_"," ")));
+    }
+    if(categoryAllowed){
+      const wrapper=create("div","ramp-category-row");
+      const label=create("label","ramp-category-label","Expense category");
+      label.htmlFor="rampExpenseCategory";
+      categorySelect=create("select","ramp-category-select");
+      categorySelect.id="rampExpenseCategory";
+      if(profile==="payment_slip"){
+        const placeholder=create("option","","Select category · suggested: "+(categoryOptions.find(([key])=>key===suggestedCategory)?.[1]||"Unassigned"));
+        placeholder.value="";placeholder.disabled=true;categorySelect.append(placeholder);
+      }
+      for(const [key,name] of categoryOptions){
+        const option=create("option","",name);option.value=key;categorySelect.append(option);
+      }
+      categorySelect.value=reviewedCategory;
+      categorySelect.required=true;
+      categorySelect.addEventListener("change",()=>{reviewedCategory=categorySelect.value;paint();});
+      wrapper.append(label,categorySelect);
+      compact.append(wrapper);
     }
     // Successful translations remain visible in each field's original/English
     // detail and in the audit metadata, not as a global warning banner.
@@ -473,7 +497,7 @@
       return count;
     };
     // Blue means explicitly verified by the operator; no AI recheck is required.
-    const allResolved=()=>state.size>0&&[...state.values()]
+    const allResolved=()=>state.size>0&&(!categoryAllowed||!!reviewedCategory)&&[...state.values()]
       .every(entry=>entry.level==="green"||entry.level==="blue");
     // Preserve all client confirmations only as metadata. They are not OCR confidence.
     const readyToApprove=()=>!busy&&allResolved();
@@ -496,6 +520,7 @@
           };
         })
       },
+      ...(categoryAllowed&&reviewedCategory?{reviewed_category:reviewedCategory}:{}),
       manual_confirmations:[...humanReviewed],
       ambiguity_acknowledgements:[],
       not_on_document:[...notOnDocument],
@@ -537,7 +562,9 @@
       // Each flagged field is explicitly resolved by the operator; no second model call.
       finish.hidden=!readyToApprove();
       finish.disabled=busy;
+      if(categorySelect){categorySelect.disabled=busy||approvalStarted;categorySelect.classList.toggle("ramp-category-pending",!reviewedCategory);}
       if(busy)feedback.textContent="Saving approved document…";
+      else if(categoryAllowed&&!reviewedCategory)feedback.textContent="Select an expense category (or Unassigned) before approval.";
       else if(needsReview.length)
         feedback.textContent="Verify "+needsReview.length+" highlighted field(s), then approve.";
       else if(pending)feedback.textContent="You can check the grey fields yourself or continue when Billy finishes.";

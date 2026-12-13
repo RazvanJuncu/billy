@@ -198,3 +198,10 @@
 @keyframes billy-review-spin{to{transform:rotate(360deg)}}
 @keyframes billy-review-sweep{from{transform:translateX(-20%)}to{transform:translateX(230%)}}
 @media(prefers-reduced-motion:reduce){.ramp-pending-ring,.ramp-verification-line{animation:none}}
+
+/* Category is a separate accounting decision, not a source-evidence field. */
+.ramp-category-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:10px 12px;border:1px solid #34383b;border-radius:10px;background:#1a1d1f}
+.ramp-category-label{font-size:12px;font-weight:650;color:#c5c9ce;flex:0 0 auto}
+.ramp-category-select{flex:1;min-width:0;max-width:100%;padding:9px 12px;border:1px solid #474d51;border-radius:7px;background:#25292c;color:#f1f2f3;font:inherit;font-size:13px;color-scheme:dark;cursor:pointer}
+.ramp-category-select.ramp-category-pending{border-color:#ebc66a;color:#ebc66a}
+.ramp-category-select:focus-visible{outline:2px solid #72aff4;outline-offset:2px}

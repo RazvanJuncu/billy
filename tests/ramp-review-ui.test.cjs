@@ -344,3 +344,23 @@ test("Calendar confirmation uses the normalized suggestion only for the unchange
   assert.equal(context.suggestion("issue_date"),"");
   assert.match(ramp,/const value=editMode\?fieldInput\.value\.trim\(\):suggestedCalendarDate\(path\)/);
 });
+
+test("Accounting category can be reviewed without changing the extraction profile",()=>{
+  const a=backend.indexOf("function reviewedCategoryMetadata(");
+  const b=backend.indexOf("async function approve(",a);
+  const ctx={};
+  const categories=backend.match(/const CATEGORIES = \[[^\n]+\];/)[0];
+  vm.runInNewContext(categories+"\n"+backend.slice(a,b)+"\nthis.review=reviewedCategoryMetadata;",ctx);
+  const source={document_type:"invoice",review_metadata:{classification:{profile:"payment_slip",expense_category:"hotel"}}};
+  const result=ctx.review(source,"city_tax");
+  assert.equal(result.classification.profile,"payment_slip");
+  assert.equal(result.classification.expense_category,"city_tax");
+  assert.equal(result.category_review.suggested_category,"hotel");
+  assert.equal(source.review_metadata.classification.expense_category,"hotel");
+  assert.equal(ctx.review(source,"unknown").classification.expense_category,"unknown");
+  assert.throws(()=>ctx.review(source,"not_a_category"));
+  assert.throws(()=>ctx.review({...source,document_type:"fuel_release"},"city_tax"));
+  assert.match(ramp,/profile==="payment_slip"\?"":suggestedCategory/);
+  assert.match(ramp,/!categoryAllowed\|\|!!reviewedCategory/);
+  assert.match(review,/reviewed_category:window\.BillyReview/);
+});
