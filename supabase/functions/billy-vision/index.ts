@@ -2484,6 +2484,18 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
   }
   throw Error("AI classification unavailable.");
 }
+// A server-cropped overlay can retain part of the underlying parent paper.
+ // Require independent classification agreement and no additional bounded papers.
+ // This is extraction targeting, not permission to merge or approve documents.
+function nestedCropClassification(classification,hint){
+  if(!hint||!PROFILE_NAMES.includes(hint)||hint==="unknown"||
+    classification?.status!=="confident"||classification.profile!==hint||
+    !classification.multiple_documents_visible||
+    !Array.isArray(classification.documents)||classification.documents.length||
+    !Array.isArray(classification.nested_documents)||classification.nested_documents.length)return classification;
+  return {...classification,multiple_documents_visible:false,nested_crop_background_visible:true,
+    nested_crop_target:hint,original_multiple_documents_visible:true};
+}
 function manualClassification(profile,category){
   if(!PROFILE_NAMES.includes(profile)||profile==="unknown"||!CATEGORIES.includes(category))
     throw Error("Unsupported manual profile/category.");
@@ -3242,6 +3254,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   }
   // Explicit overrides skip an extra classifier invocation.
   const classificationStarted=(typeof performance==="undefined"?Date.now():performance.now());
+  const nestedHint=intakeSubmissionId&&parentId?form.get("nested_child_hint"):null;
   let classification,classificationInput="original";
   const override=form.get("profile_override");
   if(override===null&&requestedType==="auto")onStage("categorizing");
@@ -3263,6 +3276,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       return timedError(e?.priorityRejected?"Priority classification was rejected by the AI provider. Check billing or switch to Standard and retry.":"Automatic classification failed. Retry or select a document profile manually.",502);
     }
     timing.mark("classification_ms",classificationStarted);
+    classification=nestedCropClassification(classification,nestedHint);
     const photoHint=intakeSubmissionId?form.get("photo_profile_hint"):null;
     if(photoHint&&PROFILE_NAMES.includes(photoHint)&&photoHint!==classification.profile&&!classification.multiple_documents_visible){
       classification={...classification,status:"ambiguous",reason:"Separated paper classification differs from the original photo label ("+photoHint+"). Confirm the physical document type."};
@@ -3292,6 +3306,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
         (profile==="handling_invoice"&&!nestedPrimary?CROSS_CHECK_PROMPT:profile==="handling_invoice"?" Return cross_check_evidence=[].":"")+
         fleetExtractionContext(profile)+
         " The classification name does not justify inferring text not present on the paper."+
+        (nestedHint===profile?" IMPORTANT: This image is a server-generated crop of a specific physically attached paper. Extract ONLY the foreground "+profile+" paper inside the crop. Ignore the underlying parent paper, including any surrounding invoice totals, vendor, date, and identifiers not printed on the foreground. Preserve rotation and read only actual foreground text. Do not copy parent flight or payment metadata into raw OCR fields.":"")+
         (nestedPrimary?" IMPORTANT: A separate document is physically attached/overlaid on this PRIMARY page. "+
           "Extract only the large underlying PRIMARY document. Ignore all data printed on the smaller overlaid paper. "+
           "Do not copy totals, dates, references or vendors from the overlay. Mark obscured fields uncertain rather than inventing. "+
@@ -3342,7 +3357,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   onStage("checking");
   // Do not re-read overlays or multi-document sources outside their explicit
   // boundaries. A cropped attachment can be handled in its own extraction.
-  const completenessAudit=nestedPrimary||classification.multiple_documents_visible||backgroundChildren.length||mime==="application/pdf"?
+  const completenessAudit=nestedPrimary||classification.nested_crop_background_visible||classification.multiple_documents_visible||backgroundChildren.length||mime==="application/pdf"?
     {version:"1.0",status:"skipped_layout",targets:[],recovered:[]}:
     await recheckMissingFields(bytes,mime,fields,regions,type,profile,timing);
   const semanticCorrections=reconcileFlightRegistration(fields);
@@ -6791,7 +6806,12 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
       form.set("classification_mode",job.batch_id?"flash":"adaptive");
       if(job.profile_override){form.set("profile_override",job.profile_override);form.set("category_override",job.category_override||"unknown");}
       if(job.nested_boxes){form.set("nested_primary","true");form.set("nested_exclude",JSON.stringify(job.nested_boxes));}
-      if(job.nested_parent_id)form.set("parent_document_id",job.nested_parent_id);
+      if(job.nested_parent_id){
+        form.set("parent_document_id",job.nested_parent_id);
+        const parent=(await database(owner,"GET",INTAKE_TABLE,{select:"nested_boxes,status",id:"eq."+job.nested_parent_id,...scope,limit:"1"}))[0];
+        const hint=parent?.nested_boxes?.[job.nested_slot-1]?.label;
+        if(["ready","done"].includes(parent?.status)&&PROFILE_NAMES.includes(hint)&&hint!=="unknown")form.set("nested_child_hint",hint);
+      }
       if(job.batch_id&&!job.profile_override){
         const parent=(await database(owner,"GET",INTAKE_TABLE,{select:"classification,source_mime,status",id:"eq."+job.batch_id,organization_id:scope.organization_id,limit:"1"}))[0];
         const hint=parent?.classification?.separation?.boxes?.[job.page_from-1]?.label;
