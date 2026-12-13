@@ -2573,7 +2573,7 @@ function mergeCompletenessReadings(doc,regions,type,profile,targets,rows){
 async function recheckMissingFields(bytes,mime,fields,regions,type,profile,timing){
   const targets=completenessTargets(fields,type,profile);
   if(!targets.length)return {version:"1.0",status:"not_needed",targets:[],recovered:[]};
-  const started=performance.now();
+  const started=typeof performance==="undefined"?Date.now():performance.now();
   timing?.count("completeness_recheck_calls");
   try{
     const prompt="INDEPENDENT MISSING FIELD AUDIT. Read the original primary document from top to bottom. "+
@@ -2601,6 +2601,7 @@ async function recheckMissingFields(bytes,mime,fields,regions,type,profile,timin
     if(!response.ok){timing?.recordProvider?.("completeness_recheck",response);return {version:"1.0",status:"unavailable",targets,recovered:[]};}
     const answer=await response.json();timing?.recordProvider?.("completeness_recheck",response,answer);
     const parsed=JSON.parse((answer.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join(""));
+    if(!Array.isArray(parsed.readings))return {version:"1.0",status:"unavailable",targets,recovered:[]};
     return {version:"1.0",status:"complete",targets,recovered:mergeCompletenessReadings(fields,regions,type,profile,targets,parsed.readings)};
   }catch{return {version:"1.0",status:"unavailable",targets,recovered:[]};}
   finally{timing?.mark("completeness_recheck_ms",started);}
