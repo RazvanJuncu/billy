@@ -58,7 +58,7 @@ const PROFILE_INSTRUCTIONS = {
   generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal."
 };
 const LINE_FIELDS = ["description","quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"];
-const FUEL_FIELDS = ["release_number","supplier_name","supplier_tax_id","customer_name","aircraft_operator_name","fuel_service_operator","fuel_service_operator_tax_id","delivery_document_issuer","delivery_document_issuer_tax_id","delivery_station_code","flight_reference","parking_stand","meter_difference","meter_difference_unit","fueling_arrival_time","fueling_start_time","fueling_end_time","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
+const FUEL_FIELDS = ["release_number","meter_sequence_number","meter_identifier","supplier_name","supplier_tax_id","merchant_city","merchant_postcode","merchant_country","delivered_volume_basis","customer_name","aircraft_operator_name","fuel_service_operator","fuel_service_operator_tax_id","delivery_document_issuer","delivery_document_issuer_tax_id","delivery_station_code","flight_reference","parking_stand","meter_difference","meter_difference_unit","fueling_arrival_time","fueling_start_time","fueling_end_time","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
 const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["jpe","image/jpeg"],["webp","image/webp"]]);
 const MAX_BYTES = 10*1024*1024;
 const MODEL = "gemini-3.8-flash";
@@ -235,9 +235,9 @@ const INSTRUCTIONS =
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
   "For fuel release, distinguish legal supplier from the named delivery-document preparer (delivery_document_issuer, e.g. prepared by / întocmit de), into-plane agent (fuel_service_operator), and aircraft operator. Capture each entity tax ID only from its own company block; never replace the supplier VAT with the agent VAT. Separately capture customer_name for the explicitly identified customer or billed party, aircraft_operator_name for the explicitly identified aircraft operator and operator_name only for the aircraft/company operator, never a person. A personal name in the fueling form field Operator / Operator beside fuel start/end is fueler_name, not operator_name. Read explicitly labelled combined temperature/density rows (e.g. Temp/Dens) into both fuel_temperature and fuel_density, not just notes. If two organizations are printed on adjacent unlabeled lines, retain both in notes in order and leave any unproven role null; a fleet registration alone cannot prove the billed party or operator. If supplier role is unclear leave it null; do not infer who will invoice. Capture the literal printed delivery_station_code from the header or explicitly labelled station, including numeric station suffixes; do not invent it from the receipt number. Only put a separately identifiable explicitly printed fuel delivery airport in airport, not a station code, destination, registered-office address or guessed airport. Capture parking_stand from a labelled stand field. Preserve nonstandard flight labels or operator/registration references in flight_reference; do not guess an actual flight number from them. If a flight field is a nonstandard alphabetic reference, preserve it in flight_reference and leave flight_number null unless a distinct actual flight number is printed. Provide exact source regions for each new field. "+
   "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. In region transcription, prefer the exact field value including its printed unit; the crop may contain the label for context. Never include another field or infer digits. " +
-  "For fuel release: extract meter_start and meter_finish as numbers transcribed directly from the visible meter; never derive unreadable meter digits from arithmetic. " +
+  "For fuel release: extract meter_start and meter_finish ONLY from explicitly labelled cumulative before/after readings, never a meter identifier. Capture meter_identifier from a labelled meter ID (e.g. Zähler, Meter No.) and meter_sequence_number from a separately labelled running/sequence number (e.g. Lfd.Nr., Seq. No.); preserve leading zeroes, and include the actual printed label and value in each source region. If no distinct release/receipt number is printed, retain the running number separately; the normalization engine may propose it as document reference. Capture supplier address city, postcode and country in merchant_city, merchant_postcode and merchant_country only from the printed supplier address. Never confuse that address with the actual fuel delivery airport. " +
   "If digits are faint, ambiguous, or only guessed, use null and clearly describe the uncertainty. " +
-  "For fuel release, also extract the optional fuel_density (include the visible unit, never assume it), density_temperature, fuel_temperature, delivered_volume_temperature, reported_quantity, reported_quantity_unit, reported_quantity_temperature, aircraft_type, batch_number, departure_airport, destination, fuel_quantity_words. Reported quantity is a separate reference-temperature or mass reading, NOT the delivered quantity. Preserve the literal unit even if it looks wrong; use null if absent. Temperatures must include explicit °C or °F from the reading or heading; only assign a reference temperature if the document explicitly applies it to that measurement. For each present fuel measurement and unit provide its own localized region and alternate readings; never infer a mass, density unit, or temperature basis from arithmetic. Preserve handwritten words exactly, not their translation. " +
+  "For fuel release, also extract the optional fuel_density (include the visible unit, never assume it), density_temperature, fuel_temperature, delivered_volume_temperature, reported_quantity, reported_quantity_unit, reported_quantity_temperature, aircraft_type, batch_number, departure_airport, destination, fuel_quantity_words. Reported quantity is a separate reference-temperature or mass reading, NOT the delivered quantity. Preserve the literal unit even if it looks wrong; use null if absent. Temperatures must include an explicit Celsius or Fahrenheit unit from the reading or heading (including written units such as Grad C); preserve that original unit wording. For delivered_volume_basis, capture the literal printed label identifying the actual-temperature volume (e.g. Menge Abg. Temp., Volume at actual temperature) and localize that label separately. If the printed measurement explicitly specifies volume at actual/delivery temperature and a linked mean fuel temperature, capture that same mean reading also in delivered_volume_temperature, with source evidence. Do not copy the fuel temperature into a volume reference basis merely because it appears on the same form. Only assign a reference temperature if the document explicitly applies it to that measurement. For each present fuel measurement and unit provide its own localized region and alternate readings; never infer a mass, density unit, or temperature basis from arithmetic. Preserve handwritten words exactly, not their translation. " +
   "Preserve ALL visible handwritten entries, including those already mapped to structured fields, their literal labels and readings, and any unmapped entries. Do not omit a field merely because it has a structured counterpart. Printed column labels and reference temperatures are valid evidence: localize the actual printed heading when it explicitly establishes the corresponding unit or temperature. Do not infer a heading from a template or another document. " +
   "For handwritten_entries preserve the EXACT form label and transcription, even when a field is misused: set interpreted_as to a fuel-release schema field name only when a distinct semantic mapping is justified, otherwise null. " +
   "For example, NET JETS written under AIRCRAFT TYPE may be interpreted as operator_name, but retain AIRCRAFT TYPE and NET JETS unchanged in the handwritten entry. " +
@@ -753,9 +753,10 @@ function canonicalUnit(raw){
 }
 // Fuel Intelligence 2.0: measurements retain their units and reference basis.
 function canonicalFuelTemperature(raw){
-  const m=String(raw??"").normalize("NFKC").trim().match(/^([+-]?\d+(?:[.,]\d+)?)\s*°?\s*([CF])$/i);
+  const text=String(raw??"").normalize("NFKC").replace(/\u2212/g,"-").trim();
+  const m=text.match(/^([+-]?\d+(?:[.,]\d+)?)\s*(?:(?:°|grad(?:e|es|os|i)?|degrees?|degr[eé]s?|град(?:ус(?:а|ов)?)?\.?|graden)\s*)?([CF]|Celsius|Fahrenheit)$/iu);
   if(!m)return {value:null,status:"ambiguous",reason:"Temperature requires an explicit Celsius or Fahrenheit unit."};
-  let value=Number(m[1].replace(",","."));if(m[2].toUpperCase()==="F")value=(value-32)*5/9;
+  let value=Number(m[1].replace(",","."));if(/^F/i.test(m[2]))value=(value-32)*5/9;
   return Number.isFinite(value)&&value>=-100&&value<=100?{value,status:"ok",unit:"°C"}:{value:null,status:"invalid",reason:"Temperature outside supported range."};
 }
 function fuelWords(raw){
@@ -799,12 +800,53 @@ function fuelWords(raw){
   }else value=below1000(tokens);
   return value===null||!Number.isSafeInteger(value)?null:{value,unit};
 }
+// A labelled sequence is not an invoice number or meter reading. Preserve
+// its exact digits and expose it as a fallback document reference only.
+function fuelSequenceReference(doc,regions=[]){
+  const raw=String(doc.meter_sequence_number??"").trim();
+  if(doc.release_number||!/^\d{1,12}$/.test(raw))return null;
+  const rows=regions.filter(r=>r.field_path==="meter_sequence_number");
+  const label=/^(?:lfd\.?\s*(?:nr\.?|nummer)|laufende\s+nummer|seq(?:uence)?\.?\s*(?:no\.?|number|nr\.?)|running\s+(?:no\.?|number)|num[eé]ro\s+de\s+s[eé]quence|nr\.?\s*crt\.?)[\s:=-]+(\d{1,12})$/iu;
+  if(!rows.length||!rows.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&!(r.alternate_readings||[]).length&&String(r.transcription??"").trim().match(label)?.[1]===raw))return null;
+  return raw;
+}
+function actualFuelTemperatureBasis(doc,regions=[]){
+  const explicit=canonicalFuelTemperature(doc.delivered_volume_temperature).value;
+  if(explicit!==null)return {value:explicit,source:"printed_volume_temperature"};
+  const basis=String(doc.delivered_volume_basis??"").trim();
+  const mean=canonicalFuelTemperature(doc.fuel_temperature).value;
+  if(mean===null||!/^(?:Menge\s+Abg?\.?\s*Temp(?:eratur)?\.?|Menge\s+(?:bei\s+)?Abgabetemperatur|(?:volume|quantity)\s+at\s+(?:actual|delivery|measured)\s+temperature|volume\s+[àa]\s+temp[eé]rature\s+r[eé]elle)$/iu.test(basis))return null;
+  const clear=(path)=>regions.filter(r=>r.field_path===path&&r.script_type==="printed"&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&Number.isInteger(r.page)&&Array.isArray(r.box_2d)&&r.box_2d.length===4);
+  const label=clear("delivered_volume_basis").find(r=>String(r.transcription??"").trim()===basis);
+  const temp=clear("fuel_temperature").find(r=>canonicalFuelTemperature(r.transcription).value===mean);
+  const volume=clear("delivered_quantity").find(r=>evidenceValueMatches("delivered_quantity",r.transcription,v=>canonicalNumber(v).value,canonicalNumber(doc.delivered_quantity).value));
+  // Evidence must be on the same measurement ticket, with the label and
+  // quantity on the same row. Do not equate unrelated temperatures.
+  if(!label||!temp||!volume||label.page!==temp.page||label.page!==volume.page||Math.min(label.box_2d[2],volume.box_2d[2])<=Math.max(label.box_2d[0],volume.box_2d[0]))return null;
+  return {value:mean,source:"actual_temperature_label_and_mean_reading"};
+}
+function fuelTemperatureVolumeCheck(doc,regions=[]){
+  const proof=fuelMeasurementProof(doc,regions);
+  const actual=proof.volume,reference=proof.reported;
+  const actualBasis=actualFuelTemperatureBasis(doc,regions);
+  const t0=actualBasis?.value??null,t1=canonicalFuelTemperature(doc.reported_quantity_temperature).value;
+  if(!/^jet\s*a\s*[- ]?\s*1$/i.test(String(doc.fuel_type??"").trim())||proof.reportedUnit!=="L"||actual===null||reference===null||actual<=0||reference<=0||t0===null||t1===null)return null;
+  const delta=reference-actual,deltaT=t1-t0;
+  // Direction-only sanity check, with half-litre display rounding at each
+  // end. Not a density assumption or a certified volume correction factor.
+  const difference=delta/actual*100;
+  const status=Math.abs(deltaT)<.001?(Math.abs(delta)<=1?"consistent":"conflict"):
+    Math.abs(delta)<=1?"inconclusive":Math.sign(delta)===Math.sign(deltaT)?"consistent":"conflict";
+  return {status,actual_litres:actual,reference_litres:reference,actual_temperature_c:t0,reference_temperature_c:t1,delta_litres:delta,delta_percent:Math.round(difference*1e6)/1e6,temperature_basis:actualBasis.source,scope:"direction_only_not_exact_conversion"};
+}
 function fuelMeasurementProof(doc,regions=[]){
   const unit=canonicalUnit(doc.quantity_unit).value;
   const volume=unit==="L"?(contextualFuelQuantity(doc,regions)?.value??canonicalNumber(doc.delivered_quantity).value):null;
   const density=canonicalDensity(doc.fuel_density).value;
   const reported=canonicalNumber(doc.reported_quantity).value;
   const reportedUnit=canonicalUnit(doc.reported_quantity_unit).value;
+  // Keep the mass calculation conservative: only explicit volume basis
+  // is used here, not the derived directional check context.
   const vt=canonicalFuelTemperature(doc.delivered_volume_temperature).value;
   const dt=canonicalFuelTemperature(doc.density_temperature).value;
   const rt=canonicalFuelTemperature(doc.reported_quantity_temperature).value;
@@ -1611,7 +1653,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
         if(fields[name]){fields[name].tax_id_validation=tax.status;if(!invalid)fields[name].tax_id_compact=tax.value;}
       }
     }
-    else if(type==="fuel_release"&&["delivery_station_code","flight_reference","parking_stand"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
+    else if(type==="fuel_release"&&["delivery_station_code","flight_reference","parking_stand","release_number","meter_identifier","meter_sequence_number","delivered_volume_basis","merchant_city","merchant_postcode","merchant_country"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
     else if(["departure_airport","destination","arrival_airport","departure_destination"].includes(name)){
       const match=globalThis.BillyAirportIntelligence?.resolve(raw);
@@ -1691,12 +1733,21 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   }
   let location=globalThis.BillyAirportIntelligence?.combine([document.airport_icao,document.airport]);
   if(type==="fuel_release"){
-    const candidate=fuelStationCandidate(document,regions);
-    if(candidate&&location?.status==="missing"){
-      issue("airport","station_candidate","Printed station code and release prefix suggest "+candidate.icao+" / "+candidate.iata+". Confirm the actual delivery airport; the station code is not an airport code.");
-      fields.airport={raw:"",value:null,status:"ambiguous",suggested_value:candidate.icao,reason:"Station prefix candidate; requires operator confirmation.",airport_candidate:candidate};
+    const station=fuelStationCandidate(document,regions),operator=handlingStationCandidate(document);
+    const candidate=station||operator;
+    if(station&&operator&&station.key!==operator.key){
+      issue("airport","station_conflict","Station code and airport operator identity suggest different airports; verify actual delivery location.");
+    }else if(candidate&&location?.status==="missing"){
+      const reason=station?"Printed station code and release prefix suggest "+candidate.icao+" / "+candidate.iata+". Confirm the actual delivery airport; the station code is not an airport code.":"Airport operator name and printed location match the catalog; confirm the actual fuel delivery airport.";
+      issue("airport","station_candidate",reason);
+      fields.airport={raw:"",value:null,status:"ambiguous",suggested_value:candidate.icao,reason,airport_candidate:candidate};
     }else if(candidate&&location?.status==="resolved"&&location.airport.key!==candidate.key){
-      issue("airport","station_conflict","Printed station prefix and delivery airport disagree; verify the delivery location.");
+      issue("airport","station_conflict","Printed station or supplier airport identity and delivery airport disagree; verify the delivery location.");
+    }
+    const sequence=fuelSequenceReference(document,regions);
+    if(sequence){
+      fields.release_number={raw:"",value:null,status:"ambiguous",suggested_value:sequence,reason:"Printed meter sequence number is a fallback document reference; confirm before using it as release number."};
+      issue("release_number","sequence_reference_candidate",fields.release_number.reason);
     }
   }
   if(profile==="handling_invoice"&&location?.status==="missing"){
@@ -1834,7 +1885,10 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     fuel.density_reading=fields.fuel_density?.raw_numeric_value??null;
     fuel.reported_temperature_c=values.reported_quantity_temperature??null;
     fuel.density_temperature_c=values.density_temperature??null;
-    fuel.delivered_volume_temperature_c=values.delivered_volume_temperature??null;
+    const volumeBasis=actualFuelTemperatureBasis(document,regions);
+    fuel.delivered_volume_temperature_c=volumeBasis?.value??null;
+    fuel.delivered_volume_temperature_source=volumeBasis?.source??null;
+    fuel.temperature_volume_check=fuelTemperatureVolumeCheck(document,regions);
     fuel.temperature_c=values.fuel_temperature??null;
     fuel.calculated_mass_kg=proof.product;
     fuel.calculated_mass_status=proof.product===null?"unavailable":proof.calculationBasis?"compatible_reference_basis":"unverified_reference_basis";
@@ -1982,6 +2036,12 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
     const proof=fuelMeasurementProof(doc,regions);
     if(proof.reported!==null&&proof.reportedUnit==="kg")money("fuel_volume_density_mass",proof.reported,proof.sameBasis?proof.product:null,["reported_quantity","reported_quantity_unit","fuel_density","delivered_quantity"],proof.tolerance??.5,[],null,true);
     if(proof.words)money("fuel_written_quantity",proof.words.value,proof.words.unit&&proof.words.unit!==canonicalUnit(doc.quantity_unit).value?null:amount,["fuel_quantity_words","delivered_quantity"],.01,[],null,true);
+    const correction=fuelTemperatureVolumeCheck(doc,regions);
+    if(correction){
+      const paths=["delivered_quantity","reported_quantity","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"];
+      checks.push({id:"fuel_temperature_volume_direction",paths,pages:[],status:correction.status,actual:correction.reference_litres,expected:null,currency:null,scope:correction.scope,details:correction});
+      if(correction.status==="conflict")warnings.push("Cross-check discrepancy: delivered_quantity, reported_quantity, reported_quantity_temperature — Jet A-1 volume change disagrees with the direction of the temperature correction; verify the source and measurement basis.");
+    }
     return {version:"1.0",checks,warnings};
   }
   if(type!=="invoice")return {version:"1.0",checks,warnings};
@@ -3050,7 +3110,7 @@ function applyDateVisualReadings(fields,regions,requests,readings){
 // Independent, bounded missing-field audit. Recover only source-localized
 // scalars, never overwrite a first-pass value or silently certify a new one.
 const COMPLETENESS_PROFILE_FIELDS={
-  fuel_release:["release_number","supplier_name","airport","delivery_station_code","fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_date","aircraft_registration","delivered_quantity","quantity_unit","meter_start","meter_finish","flight_number","meter_difference","fueling_start_time","fueling_end_time"],
+  fuel_release:["release_number","meter_sequence_number","meter_identifier","supplier_name","airport","delivery_station_code","fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_date","aircraft_registration","delivered_quantity","quantity_unit","meter_start","meter_finish","flight_number","meter_difference","fueling_start_time","fueling_end_time"],
   payment_slip:["grand_total","currency","issue_date","transaction_status","transaction_type","transaction_reference","authorization_code","transaction_time","supplier_name","merchant_city","merchant_postcode","terminal_id"],
   generic_invoice:["invoice_number","subtotal","vat_total","due_date"],
   fuel_invoice:["invoice_number","fuel_quantity","fuel_unit","aircraft_registration","flight_number","airport_icao","service_date"],
