@@ -12,7 +12,8 @@ const context={Math,Number,Set,Map,JSON,Date,AbortSignal,
   DATE_FIELDS:new Set(["issue_date","delivery_date","service_date"]),
   MODEL:"test",CATEGORIES:[],providerKey:()=> "test",b64:()=>"base64",
   fetch:async()=>{throw Error("not mocked")}};
-vm.runInNewContext(canonical+"\n"+edge.slice(begin,end)+
+const matcher=edge.slice(edge.indexOf("const EVIDENCE_LABELS="),edge.indexOf("// Resolve separator ambiguity"));
+vm.runInNewContext(matcher+"\n"+canonical+"\n"+edge.slice(begin,end)+
   "\nthis.request=suspiciousDateFields;this.apply=applyDateVisualReadings;this.run=visuallyRecheckDates;",context);
 const evidence=(text,clarity="slight_uncertainty")=>[{
   field_path:"issue_date",page:1,box_2d:[210,250,420,650],
@@ -145,4 +146,11 @@ test("Clear matching space-separated fuel date needs no extra visual model reque
   const regions=[{...evidence("27 11 26","clear")[0],field_path:"delivery_date",script_type:"handwritten",alternate_readings:[]}];
   assert.equal(context.request(doc,regions).length,0);
   assert.equal(vm.runInNewContext('canonicalDate("27 11 26").value',context),"2026-11-27");
+});
+
+test("Labeled ambiguous dates avoid redundant rereading but retain semantic review",()=>{
+  const date="01-12-2026";const row={...evidence("Date "+date,"clear")[0],field_path:"delivery_date",script_type:"printed",alternate_readings:[]};
+  assert.equal(context.request({delivery_date:date},[row]).length,0);
+  assert.equal(context.request({delivery_date:date},[{...row,transcription:"Date 02-12-2026"}]).length,1);
+  assert.equal(vm.runInNewContext('canonicalDate("01-12-2026").status',context),"ambiguous");
 });
