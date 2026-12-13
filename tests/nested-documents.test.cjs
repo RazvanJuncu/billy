@@ -92,7 +92,8 @@ test("Nest status and archived hierarchy remain visible without box selection",(
   assert.match(simple,/window\.BillyNested\?\.finishHandoff\?\.\(\)/);
   assert.match(simple,/record\.nested_children=family\.filter/);
     const index=read("site/documents-index.js");
-  assert.match(index,/billy-doc-nested-connector/);
+  assert.match(index,/billy-family-header/);
+  assert.match(index,/billy-family-members/);
   assert.match(preview,/Attached documents/);
   assert.match(storage,/billy:original-archived/);
   assert.match(html,/nested-documents\.js\?v=1\.6\.0/);

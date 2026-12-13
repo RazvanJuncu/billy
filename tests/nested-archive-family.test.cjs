@@ -55,8 +55,10 @@ test("Unrelated documents remain separate; a missing parent cannot appear as ind
   const units=Array.from(group([unrelated,missing]));
   assert.equal(units.length,2);
   assert.equal(units.find(u=>u.root===missing).missingParent,true);
-  assert.match(index,/Parent document unavailable/);
-  assert.match(index,/billy-doc-family-missing/);
+  const summary=ctx.window.BillyDocumentsIndex.familySummary(units.find(u=>u.root===missing));
+  assert.equal(summary.title,"Related document · parent unavailable");
+  assert.equal(summary.subtitle,"1 related document");
+  assert.match(index,/billy-family-header/);
 });
 test("Backend supplies only referenced parents when paginated child appears without parent",()=>{
   assert.match(backend,/const missing=\[\.\.\.new Set\(page\.map\(record=>record\.parent_document_id\)/);
