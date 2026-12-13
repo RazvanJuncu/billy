@@ -2402,9 +2402,9 @@ async function tryLiteClassification(bytes,mime,timing){
   }catch{return null;}
   finally{timing.mark("classifier_lite_ai_ms",started);}
 }
-async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
+async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null,foregroundCrop=false){
   if(timing?.classificationMode==="adaptive"&&timing.serviceTier==="standard"&&
-     mime.startsWith("image/")&&!forceNestedCheck&&!timing.liteSawMultiple){
+     mime.startsWith("image/")&&!forceNestedCheck&&!timing.liteSawMultiple&&!foregroundCrop){
     const lite=await tryLiteClassification(bytes,mime,timing);
     if(lite){timing.count("classifier_lite_accepted");return lite;}
     timing.count("classifier_lite_fallback");
@@ -2412,7 +2412,7 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
     if(timing.liteSawMultiple)forceNestedCheck=true;
   }
   const payload={
-    contents:[{role:"user",parts:[{text:CLASSIFIER_PROMPT},
+    contents:[{role:"user",parts:[{text:CLASSIFIER_PROMPT+(foregroundCrop?" IMPORTANT: This is a server-generated crop of a previously localized foreground attachment. Classify the foreground paper only, not the underlying larger paper visible around its edges. Read sideways or upside-down text in its correct orientation. Report additional independent foreground papers and their boundaries if present; if the foreground is unclear, return uncertainty. Do not select the background paper as the primary document.":"")},
       {inline_data:{mime_type:mime,data:b64(bytes)}}]}],
     generationConfig:{responseMimeType:"application/json",responseJsonSchema:CLASSIFIER_SCHEMA,maxOutputTokens:4096,thinkingConfig:{thinkingLevel:"LOW"}},
     store:false,...(timing?.serviceTier==="priority"?{serviceTier:"priority"}:{})
@@ -2440,7 +2440,7 @@ async function classifyDocument(bytes,mime,forceNestedCheck=false,timing=null){
     timing?.mark("classifier_ai_ms",classifierStarted);
     try{
       const classification=parseClassificationResponse(raw);
-      if(classification.multiple_documents_visible||forceNestedCheck){
+      if(!foregroundCrop&&(classification.multiple_documents_visible||forceNestedCheck)){
         if(mime.startsWith("image/")&&forceNestedCheck&&classification.nested_geometry_reusable){
           // Both the earlier page map and the explicit, validated child boxes
           // support the overlay. Keep the existing separate extraction workflow.
@@ -2808,7 +2808,7 @@ async function visuallyRecheckDates(bytes,mime,fields,regions,timing=null){
 }
 // Classify a single-page scan using its browser-rendered JPEG when available.
  // Keep the PDF bytes for ordinary extraction, hashing and archiving.
-async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
+async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing,foregroundCrop=false){
   const rendered=form.get("classification_image");
   if(mime==="application/pdf"&&rendered instanceof File&&rendered.size>0&&
      fileSize+rendered.size<=MAX_BYTES){
@@ -2833,7 +2833,7 @@ async function classifyUpload(bytes,mime,form,fileSize,forceNestedCheck,timing){
     }
     timing.count("pdf_rendered_classification_fallback");
   }
-  return {classification:await classifyDocument(bytes,mime,forceNestedCheck,timing),
+  return {classification:await classifyDocument(bytes,mime,forceNestedCheck,timing,foregroundCrop),
     classificationInput:"original"};
 }
 // Background attachments: stage exact crops before approval. An authenticated
@@ -3267,7 +3267,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   }else{
     const forceNestedCheck=form.get("layout_overlay_hint")==="true"&&mime.startsWith("image/");
     try{
-      const classified=await classifyUpload(bytes,mime,form,file.size,forceNestedCheck,timing);
+      const classified=await classifyUpload(bytes,mime,form,file.size,forceNestedCheck,timing,Boolean(nestedHint&&PROFILE_NAMES.includes(nestedHint)&&nestedHint!=="unknown"));
       classification=classified.classification;
       classificationInput=classified.classificationInput;
     }
@@ -3277,6 +3277,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     }
     timing.mark("classification_ms",classificationStarted);
     classification=nestedCropClassification(classification,nestedHint);
+    if(nestedHint&&PROFILE_NAMES.includes(nestedHint)&&classification.profile!==nestedHint)classification={...classification,status:"ambiguous",reason:"Foreground crop classification disagrees with the original attachment label."};
     const photoHint=intakeSubmissionId?form.get("photo_profile_hint"):null;
     if(photoHint&&PROFILE_NAMES.includes(photoHint)&&photoHint!==classification.profile&&!classification.multiple_documents_visible){
       classification={...classification,status:"ambiguous",reason:"Separated paper classification differs from the original photo label ("+photoHint+"). Confirm the physical document type."};
@@ -3306,7 +3307,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
         (profile==="handling_invoice"&&!nestedPrimary?CROSS_CHECK_PROMPT:profile==="handling_invoice"?" Return cross_check_evidence=[].":"")+
         fleetExtractionContext(profile)+
         " The classification name does not justify inferring text not present on the paper."+
-        (nestedHint===profile?" IMPORTANT: This image is a server-generated crop of a specific physically attached paper. Extract ONLY the foreground "+profile+" paper inside the crop. Ignore the underlying parent paper, including any surrounding invoice totals, vendor, date, and identifiers not printed on the foreground. Preserve rotation and read only actual foreground text. Do not copy parent flight or payment metadata into raw OCR fields.":"")+
+        (nestedHint===profile?" IMPORTANT: This image is a server-generated crop of a specific physically attached paper. Extract ONLY the foreground "+profile+" paper inside the crop. Ignore the underlying parent paper, including any surrounding invoice totals, vendor, date, and identifiers not printed on the foreground. Read rotated text in its correct orientation; return region coordinates in the original encoded image orientation and read only actual foreground text. Do not copy parent flight or payment metadata into raw OCR fields.":"")+
         (nestedPrimary?" IMPORTANT: A separate document is physically attached/overlaid on this PRIMARY page. "+
           "Extract only the large underlying PRIMARY document. Ignore all data printed on the smaller overlaid paper. "+
           "Do not copy totals, dates, references or vendors from the overlay. Mark obscured fields uncertain rather than inventing. "+
@@ -3357,7 +3358,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   onStage("checking");
   // Do not re-read overlays or multi-document sources outside their explicit
   // boundaries. A cropped attachment can be handled in its own extraction.
-  const completenessAudit=nestedPrimary||classification.nested_crop_background_visible||classification.multiple_documents_visible||backgroundChildren.length||mime==="application/pdf"?
+  const completenessAudit=nestedPrimary||nestedHint||classification.nested_crop_background_visible||classification.multiple_documents_visible||backgroundChildren.length||mime==="application/pdf"?
     {version:"1.0",status:"skipped_layout",targets:[],recovered:[]}:
     await recheckMissingFields(bytes,mime,fields,regions,type,profile,timing);
   const semanticCorrections=reconcileFlightRegistration(fields);
@@ -3383,7 +3384,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const [dateVisualCorrections,externalChecks]=await Promise.all([
     (async()=>{
       const started=(typeof performance==="undefined"?Date.now():performance.now());
-      try{if(reviewPlan)return [];return await visuallyRecheckDates(bytes,mime,fields,regions,timing);}
+      try{if(reviewPlan||nestedHint||nestedPrimary)return [];return await visuallyRecheckDates(bytes,mime,fields,regions,timing);}
       catch(e){
         console.warn("Billy date visual check unavailable",String(e.message).slice(0,100));
         return [];
@@ -3449,7 +3450,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     model_name:extractionModel,token_usage:usage
   };
   if(reprocessCapture){
-    if(backgroundChildren.length||nestedPrimary||parentId||!intakeSubmissionId)return timedError("Reprocessing supports a single root document.",409);
+    if(backgroundChildren.length||!intakeSubmissionId)return timedError("Reprocessing requires an existing staged intake document.",409);
     return await reprocessCapture(recordPayload,crossEvidence,crossContext.report);
   }
   await database(principal,"POST","document_records",{},recordPayload);
@@ -6743,9 +6744,9 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
           // entrypoint or treat a document's printed content as a request.
           if(!INTAKE_UUID.test(request)||!["fuel_release","invoice"].includes(existing.document_type)||
             !PROFILE_NAMES.includes(existing.review_metadata?.classification?.profile)||existing.review_metadata?.classification?.profile==="unknown"||
-            existing.reviewed_data||existing.original_storage_key||job.nested_parent_id||
-            job.nested_boxes||!job.source_mime.startsWith("image/"))
-            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved single root image with a known profile."});
+            existing.reviewed_data||existing.original_storage_key||!job.source_mime.startsWith("image/")||
+            (job.nested_parent_id&&job.nested_boxes))
+            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved staged image with a known profile."});
           const guard={id:"eq."+job.id,...scope,state:"eq.extracted",source_sha256:"eq."+job.source_sha256,
             "review_metadata->>reprocess_request":"eq."+request,reviewed_data:"is.null",original_storage_key:"is.null",select:"id"};
           let meta=existing.review_metadata;
@@ -6761,10 +6762,19 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
             form.set("category_override",job.category_override||existing.review_metadata.classification.expense_category||"unknown");
             form.set("extraction_model","hydrogen");
             form.set("classification_mode","adaptive");
+            if(job.nested_boxes){form.set("nested_primary","true");form.set("nested_exclude",JSON.stringify(job.nested_boxes));}
+            if(job.nested_parent_id){
+              form.set("parent_document_id",job.nested_parent_id);
+              const parent=(await database(owner,"GET",INTAKE_TABLE,{select:"nested_boxes,status",id:"eq."+job.nested_parent_id,...scope,limit:"1"}))[0];
+              const hint=parent?.nested_boxes?.[job.nested_slot-1]?.label;
+              if(!["ready","done"].includes(parent?.status)||!PROFILE_NAMES.includes(hint)||hint==="unknown"||hint!==existing.review_metadata.classification.profile)throw Error("Reprocess attachment identity uncertain.");
+              form.set("nested_child_hint",hint);
+            }
             const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),
               owner,0,null,()=>{},null,job.id,async(payload,evidence,report)=>{
                 if(payload.id!==job.id||payload.source_sha256!==job.source_sha256||payload.document_type!==existing.document_type||
-                  payload.organization_id!==job.organization_id||payload.created_by!==job.created_by)throw Error("Reprocess identity mismatch.");
+                  payload.organization_id!==job.organization_id||payload.created_by!==job.created_by||
+                  (payload.parent_document_id||null)!==(job.nested_parent_id||null))throw Error("Reprocess identity mismatch.");
                 const {reprocess_request:_request,reprocess_history:history,reprocess_audit_pending:_pending,...oldMeta}=meta;
                 const snapshot={request,previous:{extracted_data:existing.extracted_data,regions_data:existing.regions_data,
                   validation_warnings:existing.validation_warnings,translation_metadata:existing.translation_metadata,
