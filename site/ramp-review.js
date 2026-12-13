@@ -91,7 +91,7 @@
         const name=match[1]==="lines"?"Line":"Handwriting";
         const row=doc[match[1]]?.[Number(match[2])];
         return name+" "+(Number(match[2])+1)+" · "+
-          (match[3]==="transcription"?(row?.label||"Transcription"):match[3]==="gross_amount"?"Gross (incl. VAT)":match[3].replaceAll("_"," "));
+          (match[3]==="transcription"?(row?.label||"Transcription"):match[3]==="gross_amount"?"Gross (incl. VAT)":match[3]==="vat_rate"?"VAT rate / treatment":match[3].replaceAll("_"," "));
       }
     }
     return (type==="invoice"?{...invoiceFields,...(profileFields[profile]||{})}:fuelFields)[path]||path.replaceAll("_"," ");
@@ -766,6 +766,12 @@
         if(airport.length){normalizedHint.hidden=false;normalizedHint.textContent=airport.join(" · ")+" - airport catalog match from printed route.";}
       }
       if(["airport","airport_icao"].includes(path)&&canonical?.airport_candidate&&!valueAt(doc,path)){normalizedHint.hidden=false;normalizedHint.textContent="Suggested delivery airport: "+canonical.airport_candidate.icao+" / "+canonical.airport_candidate.iata+" · Confirm from source or operational records.";} 
+      if(path.endsWith(".vat_rate")&&canonical?.value==="exempt"){
+        normalizedHint.hidden=false;normalizedHint.textContent="VAT exempt · not a zero-rated supply. Original reading: "+canonical.raw;
+      }
+      if(path.endsWith(".vat_rate")&&canonical?.resolution==="tax_column_and_invoice_arithmetic"){
+        normalizedHint.hidden=false;normalizedHint.textContent="VAT rate "+canonical.value+"% · corroborated by the printed column and invoice totals.";
+      }
       if(canonical?.tax_id_suggestion_source==="independent_visual_read"&&canonical.suggested_value&&String(originalValue??"")===canonical.raw){
         normalizedHint.hidden=false;normalizedHint.textContent="Independent visual reread suggests "+canonical.suggested_value+". Confirm the actual printed number using Edit.";
       }
