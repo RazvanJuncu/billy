@@ -6006,6 +6006,30 @@ async function paymentCardsPost(req,principal){
   return error("Unsupported card action.",400);
 }
 
+// Inspect only the approved, same-organization split-photo batch. This is a
+// read-only proposal; no payment/expense records or link rows are mutated.
+async function sharedTicketPaymentFor(principal,id){
+  const org="eq."+principal.organization_id;
+  const jobs=await database(principal,"GET","billy_intake_jobs",{select:"id,batch_id,created_by",id:"eq."+id,organization_id:org,limit:"1"});
+  const batch=jobs[0]?.batch_id;
+  if(!batch||jobs[0].created_by!==principal.user_id)return null;
+  const parent=(await database(principal,"GET","billy_intake_jobs",{select:"id,source_mime,status,classification",id:"eq."+batch,organization_id:org,created_by:"eq."+principal.user_id,limit:"1"}))[0];
+  if(parent?.status!=="split"||!["image/jpeg","image/png"].includes(parent.source_mime)||parent.classification?.separation?.kind!=="independent_photo_papers")return null;
+  const siblings=await database(principal,"GET","billy_intake_jobs",{select:"id,source_sha256,created_by",batch_id:"eq."+batch,organization_id:org,limit:"5"});
+  if(siblings.length<3||siblings.length>4||siblings.some(r=>r.created_by!==principal.user_id))return null;
+  const ids=siblings.map(r=>r.id);
+  const rows=await database(principal,"GET","document_records",{select:"id,state,parent_document_id,document_type,source_sha256,created_by,reviewed_data,review_metadata",organization_id:org,id:"in.("+ids.join(",")+")",limit:"5"});
+  if(rows.length!==ids.length||rows.some(r=>r.created_by!==principal.user_id||r.source_sha256!==siblings.find(s=>s.id===r.id)?.source_sha256))return null;
+  const proposal=sharedTicketPaymentCandidate(rows);
+  if(!proposal)return null;
+  // Suppress proposals if a user has previously linked/revoked this payment,
+  // or if any of the ticket amounts have already been allocated.
+  const [links,allocations]=await Promise.all([
+    database(principal,"GET","billy_financial_links",{select:"id",organization_id:org,or:"(expense_document_id.in.("+ids.join(",")+"),payment_document_id.in.("+ids.join(",")+"))",limit:"1"}),
+    database(principal,"GET","billy_financial_allocations",{select:"id",organization_id:org,expense_document_id:"in.("+ids.join(",")+")",state:"eq.active",limit:"1"})
+  ]);
+  return links.length||allocations.length?null:proposal;
+}
 async function financialGet(principal,req){
   const id=new URL(req.url).searchParams.get("record_id");
   if(id!==null){
@@ -6013,7 +6037,8 @@ async function financialGet(principal,req){
     const links=await financialLinksFor(principal,id);
     if(links===null)return error("Financial document not found.",404);
     const suggested_link=links.length?null:await financialSuggestion(principal,id);
-    return json({links,suggested_link:suggested_link?{
+    const shared_payment_proposal=links.length?null:await sharedTicketPaymentFor(principal,id);
+    return json({links,shared_payment_proposal,suggested_link:suggested_link?{
       expense_document_id:suggested_link.expense_document_id,
       payment_document_id:suggested_link.payment_document_id,
       currency:suggested_link.proof.currency,

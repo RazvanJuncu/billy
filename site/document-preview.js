@@ -284,6 +284,16 @@
             });
             actions.append(linkButton);suggestion.append(text,actions);financial.append(suggestion);
           }
+          const shared=payload.shared_payment_proposal;
+          if(shared?.status==="proposal_only"&&Array.isArray(shared.allocations)){
+            const strip=node("div","billy-preview-financial-row");
+            const copy=node("div","billy-preview-financial-copy");
+            const money=n=>(Number(n)/100).toFixed(2)+" "+shared.currency;
+            copy.append(node("strong","","Shared payment candidate"));
+            copy.append(node("small","",shared.allocations.length+" tickets · "+shared.allocations.map(a=>money(a.amount_minor)).join(" + ")+" = "+money(shared.payment_amount_minor)));
+            copy.append(node("small","","Proposed allocation only · not linked or confirmed paid"));
+            strip.append(copy);financial.append(strip);
+          }
           financial.hidden=!financial.childElementCount;
         }catch{
           if(overlay===shade){

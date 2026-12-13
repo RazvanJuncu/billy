@@ -38,7 +38,7 @@ test("Screenshot categories map source profiles to compact all-caps names",()=>{
  assert.equal(cats.resolve("unrecognized","unrecognized").label,"EXPENSE");
 });
 test("Expenses and Payments use shared category icons instead of raw profile names",()=>{
- assert.match(page,/financial-categories\.js\?v=1\.0\.0/);
+ assert.match(page,/financial-categories\.js\?v=1\.0\.1/);
  assert.match(expense,/BillyFinancialCategories\?\.make\?\.\(item\.profile,item\.category\)/);
  assert.match(payments,/BillyFinancialCategories\?\.make\?\.\(entry\.profile,entry\.category\)/);
  assert.doesNotMatch(expense,/item\.profile\|\|""\)\.replaceAll\("_"," "\)/);
