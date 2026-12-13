@@ -56,8 +56,8 @@ const invoiceProfiles={
     ["payment_method","Payment method"]],entries:"Other charges"},
   generic_receipt:{title:"Receipt",fields:receiptFields,entries:"Receipt items"},
   payment_slip:{title:"Payment Slip",fields:[
-    ["supplier_name","Merchant"],["invoice_number","Transaction reference"],
-    ["issue_date","Date"],["currency","Currency"],["grand_total","Amount"]],entries:"Payment details"},
+    ["supplier_name","Merchant"],["merchant_city","Merchant city"],["merchant_postcode","Postcode"],["merchant_country","Country (printed)"],["merchant_identifier","Merchant identifier"],
+    ["issue_date","Transaction date"],["transaction_time","Transaction time (local)"],["currency","Currency"],["grand_total","Amount"],["authorization_code","Authorization code"],["terminal_id","Terminal ID"]],entries:"Payment details"},
   supplier_statement:{title:"Supplier Statement",fields:invoiceFieldKeys,entries:"Statement entries"},
   generic_document:{title:"Document",fields:receiptFields,entries:"Document rows"}
 };
