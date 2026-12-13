@@ -453,3 +453,20 @@ test("Attached date suggestions do not substitute the issue date for an unresolv
  assert.equal(preview(p,{...c,regions_data:[clear("issue_date","03/04/27")]}).payment.merchant_corroboration.status,"not_established");
  assert.equal(preview(p,c).candidate,"needs_review");
 });
+
+
+test("An attached successful POS receipt with matching merchant and amount can suggest the parent's date without requiring a paid mark on the parent",()=>{
+ const preview=vm.runInNewContext(block+"\n;intakeGroupPreview",{
+  dateEvidenceClear:(r,k,v)=>r.some(x=>x.field_path===k&&x.transcription===v&&x.visual_clarity==="clear"),
+  cardPaymentMethod:v=>v==="Visa Debit",
+  canonicalDate:v=>({status:/^2026-(?:02-12|12-02)$/.test(v)?"ok":"invalid"})});
+ const clear=(field_path,transcription)=>({field_path,transcription,visual_clarity:"clear",script_type:"printed",alternate_readings:[]});
+ const p={id:"parent",state:"extracted",extracted_data:{supplier_name:"Example Handling Services",merchant_city:"Otopeni",outstanding_balance:"1691.07"},regions_data:[clear("supplier_name","Example Handling Services"),clear("merchant_city","Otopeni")],review_metadata:{classification:{profile:"handling_invoice"},normalization:{extracted:{values:{grand_total:1691.07,currency:"EUR",issue_date:"2026-12-02"}}}}};
+ const c={id:"child",parent_document_id:"parent",state:"extracted",extracted_data:{supplier_name:"Example Handling SA",merchant_city:"Otopeni",issue_date:"02/12/2026",transaction_status:"Tranzactie Aprobata",payment_method:"Visa Debit"},regions_data:[clear("supplier_name","Example Handling SA"),clear("merchant_city","Otopeni"),clear("issue_date","02/12/2026"),clear("transaction_status","Tranzactie Aprobata")],review_metadata:{classification:{profile:"payment_slip"},normalization:{extracted:{values:{grand_total:1691.07,currency:"EUR"}}}}};
+ assert.equal(preview(p,c).payment.suggested_date,"2026-12-02");
+ assert.equal(preview(p,c).candidate,"needs_review");
+ assert.equal(preview(p,{...c,regions_data:c.regions_data.filter(r=>r.field_path!=="transaction_status")}).payment.suggested_date,undefined);
+ assert.equal(preview(p,{...c,regions_data:c.regions_data.filter(r=>!["supplier_name","merchant_city"].includes(r.field_path))}).payment.suggested_date,undefined);
+ assert.equal(preview(p,{...c,extracted_data:{...c.extracted_data,transaction_type:"REFUND"}}).payment.suggested_date,undefined);
+ assert.equal(p.extracted_data.outstanding_balance,"1691.07");
+});
