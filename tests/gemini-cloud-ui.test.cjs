@@ -31,7 +31,7 @@ const regions = [{
 }];
 
 function mockBackend(opts={}) {
-  const stored=new Map(), calls=[], examples=[...(opts.preloadedExamples||[])], googlePrompts=[], financialLinks=[];
+  const stored=new Map(), calls=[], examples=[...(opts.preloadedExamples||[])], googlePrompts=[], completenessPrompts=[], financialLinks=[];
   let handler;
   const googleResponse=()=>new Response(JSON.stringify({
     candidates:[{content:{parts:[{text:JSON.stringify({...opts.fuelDoc||doc,regions:opts.regions||regions,document_language:opts.language||"en",english_translations:opts.englishTranslations||[]})}]}}],
@@ -46,6 +46,13 @@ function mockBackend(opts={}) {
     if(url.hostname==="generativelanguage.googleapis.com"){
       const body=JSON.parse(init.body);
       const prompt=body.contents[0].parts[0].text||"";
+      if(prompt.startsWith("INDEPENDENT MISSING FIELD AUDIT")){
+        calls[calls.length-1].purpose="completeness";
+        completenessPrompts.push(prompt);
+        return new Response(JSON.stringify({candidates:[{content:{parts:[{
+          text:JSON.stringify({readings:opts.completenessReadings||[]})
+        }]}}]}),{status:200,headers:{"Content-Type":"application/json"}});
+      }
       googlePrompts.push(prompt);
       if(prompt.includes("SECOND independent visual inspection")){
         const assessments=opts.issueAssessments||[];
@@ -173,7 +180,7 @@ function mockBackend(opts={}) {
     "https://synthetic.supabase.co/functions/v1/billy-vision"+route,
     {method,headers:authHeaders,...extra}
   );
-  return {handler,call,stored,calls,examples,googlePrompts,financialLinks};
+  return {handler,call,stored,calls,examples,googlePrompts,completenessPrompts,financialLinks};
 }
 
 test("Authenticated Financial P0 links one approved nested POS and allows audited unlink request",async()=>{
@@ -446,7 +453,7 @@ test("Recheck compares reviewed values against the exact original file without o
   assert.ok(result.checks.every(x=>x.status!=="match"||x.field_path!=="grand_total"));
   assert.equal(stored.get(data.extraction_id).extracted_data.invoice_number,"INV-42");
   assert.equal(stored.get(data.extraction_id).reviewed_data,undefined);
-  assert.equal(calls.filter(x=>x.url.includes("generativelanguage.googleapis.com")).length,2);
+  assert.equal(calls.filter(x=>x.url.includes("generativelanguage.googleapis.com")&&x.purpose!=="completeness").length,2);
   const tampered=new FormData();
   tampered.append("file",new File([new Uint8Array([255,216,9])],"doc.jpg",{type:"image/jpeg"}));
   tampered.append("document_type","invoice");
@@ -517,7 +524,7 @@ test("Not-on-document fields stay empty, are skipped during recheck, and persist
   assert.equal(history.status,200);
   const record=(await history.json()).records[0];
   assert.deepEqual(Array.from(record.review_metadata.not_on_document),absent);
-  assert.equal(calls.filter(c=>c.url.includes("generativelanguage.googleapis.com")).length,2);
+  assert.equal(calls.filter(c=>c.url.includes("generativelanguage.googleapis.com")&&c.purpose!=="completeness").length,2);
 });
 
 test("The backend rejects attempts to mark populated or unknown fields absent",async()=>{
@@ -877,7 +884,7 @@ test("Fuel fleet identity automatically resolves DDH to DDN with E55P corroborat
 });
 
 
-test("Interactive streaming delivers real ordered extraction stages and the original result, without an extra AI call",async()=>{
+test("Interactive streaming delivers real ordered extraction stages and the original result, without duplicate primary inference",async()=>{
   const {handler,call,stored,googlePrompts}=mockBackend();
   const form=new FormData();
   form.append("file",new File([new Uint8Array([255,216,5,6])],"invoice.jpg",{type:"image/jpeg"}));
@@ -1159,4 +1166,29 @@ test("Latest Eurospeed-style upload recovers clear fields and terminal integer p
   assert.equal(saved.reviewed_data.receiver_name,"MEL");
   assert.equal(saved.review_metadata.normalization.approved.fuel.reported_mass_kg,1226);
   assert.equal(googlePrompts.length,1);
+});
+
+test("Missing-field audit is one bounded request, persists source evidence, and requires operator confirmation",async()=>{
+  const {handler,call,stored,completenessPrompts}=mockBackend({completenessReadings:[{
+    field_path:"due_date",value:"2026-12-10",transcription:"Due date 2026-12-10",role:"labelled",
+    page:1,box_2d:[200,100,230,500],script_type:"printed"
+  }]});
+  const form=new FormData();
+  form.append("file",new File([new Uint8Array([255,216,77])],"synthetic.jpg",{type:"image/jpeg"}));
+  form.append("document_type","invoice");
+  const response=await handler(call("/api/vision/extract","POST",{body:form}));
+  assert.equal(response.status,200);
+  const result=await response.json();
+  assert.equal(completenessPrompts.length,1);
+  assert.equal(result.invoice.due_date,"2026-12-10");
+  assert.ok(result.validation_warnings.some(w=>w.includes("due_date")));
+  const saved=stored.get(result.extraction_id);
+  assert.equal(saved.review_metadata.completeness_audit.recovered[0].field_path,"due_date");
+  assert.ok(saved.regions_data.some(r=>r.field_path==="due_date"&&r.visual_clarity==="slight_uncertainty"));
+  const approval=await handler(call("/api/vision/approve","POST",{
+    headers:{...authHeaders,"Content-Type":"application/json"},
+    body:JSON.stringify({extraction_id:result.extraction_id,document_type:"invoice",document:result.invoice,confirmed:true,manual_confirmations:[]})
+  }));
+  assert.equal(approval.status,409);
+  assert.equal(completenessPrompts.length,1);
 });
