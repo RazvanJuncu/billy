@@ -437,3 +437,19 @@ test("Attached payment date is suggested only with matching paid parent and clea
  assert.equal(preview(p,{...c,regions_data:[]}).payment.suggested_date,undefined);
  assert.equal(preview({...p,extracted_data:{transaction_status:"declined",payment_method:"card"}},c).payment.suggested_date,undefined);
 });
+
+test("Attached date suggestions do not substitute the issue date for an unresolved explicit payment date",()=>{
+ const preview=vm.runInNewContext(block+"\n;intakeGroupPreview",{
+   dateEvidenceClear:(r,k,v)=>r.some(x=>x.field_path===k&&x.transcription===v&&x.visual_clarity==="clear"),
+   cardPaymentMethod:v=>v==="card",
+   canonicalDate:v=>({status:/^2027-0[34]-0[34]$/.test(v)?"ok":"invalid"})});
+ const clear=(field_path,transcription)=>({field_path,transcription,visual_clarity:"clear",script_type:"printed",alternate_readings:[]});
+ const p={id:"parent",state:"extracted",extracted_data:{transaction_status:"PAID",payment_method:"card",payment_date:"03/04/27",supplier_name:"Airport Chambery Aix"},regions_data:[clear("supplier_name","Airport Chambery Aix")],review_metadata:{classification:{profile:"handling_invoice"},normalization:{extracted:{values:{grand_total:100,currency:"EUR",issue_date:"2027-04-03"}}}}};
+ const c={id:"child",parent_document_id:"parent",state:"extracted",extracted_data:{issue_date:"03/04/27",merchant_city:"Chambery Aix"},regions_data:[clear("issue_date","03/04/27"),clear("merchant_city","73CHAMBERY AIX")],review_metadata:{classification:{profile:"payment_slip"},normalization:{extracted:{values:{grand_total:100,currency:"EUR"}}}}};
+ assert.equal(preview(p,c).payment.suggested_date,undefined);
+ p.review_metadata.normalization.extracted.values.payment_date="2027-04-03";
+ assert.equal(preview(p,c).payment.suggested_date,"2027-04-03");
+ assert.equal(preview(p,c).payment.merchant_corroboration.status,"supporting_token_overlap");
+ assert.equal(preview(p,{...c,regions_data:[clear("issue_date","03/04/27")]}).payment.merchant_corroboration.status,"not_established");
+ assert.equal(preview(p,c).candidate,"needs_review");
+});

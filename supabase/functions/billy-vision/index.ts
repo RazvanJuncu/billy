@@ -4330,7 +4330,10 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   regions.push(...sharedPayment);
   let invoiceEvidenceAudit={version:"1.0",status:"skipped_layout",targets:[],recovered:[],shared:sharedPayment.map(r=>r.field_path)};
   if(type==="invoice"&&["image/jpeg","image/png"].includes(mime)&&(!blockedLayout||nestedPrimary||foregroundPayment)&&!classification.multiple_documents_visible&&!backgroundChildren.length){
-    invoiceEvidenceAudit={...await recheckInvoiceEvidence(bytes,mime,fields,regions,timing,excludedNested,foregroundPayment),shared:sharedPayment.map(r=>r.field_path)};
+    // The independent reader must match original-language row labels,
+    // never the English display translation.
+    const sourceLabels={...fields,lines:(fields.lines||[]).map((row,i)=>({...row,description:sourceDoc.lines?.[i]?.description??row.description}))};
+    invoiceEvidenceAudit={...await recheckInvoiceEvidence(bytes,mime,sourceLabels,regions,timing,excludedNested,foregroundPayment),shared:sharedPayment.map(r=>r.field_path)};
   }
   regions.push(...sharedQuantityUnitRegions(fields,regions,type));
   const fuelUnitCorrection=type==="fuel_release"?reconcileFuelUnit(fields,regions):null;
@@ -8045,6 +8048,26 @@ function attachedPaymentDateSuggestion(parent,child,invoice,payment){
   const possible=[...new Set([iso(m[1],m[3]),iso(m[3],m[1])])].filter(v=>canonicalDate(v).status==="ok");
   return possible.includes(invoice.issue_date)?invoice.issue_date:null;
 }
+// Distinctive matching printed merchant tokens are supporting evidence,
+ // never proof of legal identity. Require original visual regions on both sides.
+function attachedMerchantCorroboration(parent,child){
+  const fold=v=>String(v??"").normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/[^\p{L}]+/gu," ").trim();
+  const generic=new Set(["aeroport","airport","flughafen","aeropuerto","handling","services","service","sarl","srl","ltd","gmbh","societe","company","exploitation","international","terminal","payment","carte","bancaire","limited","inc"]);
+  const tokens=record=>{
+    const d=record?.reviewed_data||record?.extracted_data||{},out=new Set();
+    for(const key of ["supplier_name","commercial_brand","merchant_city"]){
+      const value=fold(d[key]);
+      if(!value)continue;
+      const evidence=(record?.regions_data||[]).filter(r=>r.field_path===key);
+      if(!evidence.length||!evidence.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&!(r.alternate_readings||[]).length&&fold(r.transcription)===value))continue;
+      for(const token of value.split(" "))if(token.length>=3&&!generic.has(token))out.add(token);
+    }
+    return out;
+  };
+  const a=tokens(parent),b=tokens(child);
+  const shared=[...a].filter(v=>b.has(v));
+  return shared.length>=2?{status:"supporting_token_overlap",matched_token_count:shared.length}:{status:"not_established",matched_token_count:shared.length};
+}
 function intakeGroupPreview(parent,child){
   const summary=record=>{
     if(!record)return null;
@@ -8073,7 +8096,12 @@ function intakeGroupPreview(parent,child){
   }
   if(candidate==="needs_review"&&invoice&&payment){
     const suggested=attachedPaymentDateSuggestion(parent,child,invoice,payment);
-    if(suggested){payment.suggested_date=suggested;payment.suggested_date_basis="Same-photo paid invoice, matching currency and amount, compatible printed date. Confirm actual transaction date.";}
+    if(suggested){
+      const merchant=attachedMerchantCorroboration(parent,child);
+      payment.merchant_corroboration=merchant;
+      payment.suggested_date=suggested;
+      payment.suggested_date_basis="Same-photo paid invoice, matching currency and amount, compatible printed date."+(merchant.status==="supporting_token_overlap"?" Distinctive printed merchant/location tokens also agree.":" Merchant identity not independently established.")+" Confirm actual transaction date.";
+    }
   }
   return {invoice,payment,candidate};
 }
@@ -8083,7 +8111,7 @@ async function intakeGroupContext(principal,job,record){
   const jobs=await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,status,nested_parent_id,source_sha256,nested_slot",
     ...scope,nested_parent_id:"eq."+parentId,order:"nested_slot.asc",limit:"3"});
   if(!jobs.length&&!job.nested_parent_id)return null;
-  const parent=job.nested_parent_id?(await database(principal,"GET","document_records",{select:"id,state,parent_document_id,original_storage_key,review_metadata,reviewed_data,extracted_data",
+  const parent=job.nested_parent_id?(await database(principal,"GET","document_records",{select:"id,state,parent_document_id,original_storage_key,review_metadata,reviewed_data,extracted_data,regions_data",
     ...scope,id:"eq."+parentId,limit:"1"}))[0]:record;
   if(!parent||parent.parent_document_id)return null;
   const children=[];
