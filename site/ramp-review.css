@@ -215,8 +215,7 @@
 .ramp-attachment-amount{font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
 .ramp-attachment-meta{margin-top:5px;font-size:11px;line-height:1.4;color:#aaaeb3}
 .ramp-attachment-context{min-width:0;overflow-wrap:anywhere}
-.ramp-attachment-status{display:inline-flex;align-items:center;gap:5px;color:#b6bcc2}
-.ramp-attachment-status:before{content:"";width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:currentColor}
+.ramp-attachment-status{color:#b6bcc2}
 .ramp-attachment-attention{color:#ebc66a}
 .ramp-attachment-conflict{color:#e67872}
 .ramp-attachment-proposed{color:#75c79b}
