@@ -2331,6 +2331,112 @@ function lineVatTreatments(doc,regions=[]){
   const accept=complete&&result.some(r=>r.kind==="exempt")&&close(numbers.reduce((a,b)=>a+b,0),subtotal)&&close(subtotal+vat,total)&&close(expected,vat)&&!close(asAmounts,vat);
   return result.map(r=>r.kind!=="candidate"?r:accept?{kind:"taxable",rate:r.rate,basis:"tax_column_and_invoice_arithmetic"}:{kind:"unknown",rate:null});
 }
+// Hierarchical reconciliation 2.0 — shadow only. Never changes source fields,
+// legacy checks, warnings, confidence promotions, or approval requirements.
+// Recognize explicit fee roles before doing arithmetic; never search subsets
+// of line amounts to force a subtotal to match. Unknown structures abstain.
+function hierarchicalFinancialShadow(doc,type,profile){
+  const report={version:"2.0-alpha.1",mode:"shadow",status:"not_applicable",checks:[],limitations:[],legacy_candidates:[]};
+  const rows=Array.isArray(doc?.lines)?doc.lines:[];
+  if(type!=="invoice"||!rows.length||rows.length>300)return report;
+  const fail=reason=>{report.status="inconclusive";report.limitations.push(reason);return report;};
+  const currency=canonicalCurrency(doc.currency).value;
+  if(!["EUR","RON","USD","CHF","GBP","CAD","AUD","PLN","CZK","RSD","MDL","BGN","TRY"].includes(currency))return fail("unsupported_currency_minor_unit");
+  const fold=v=>String(v??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase().replace(/\s+/g," ");
+  const money=raw=>{
+    if(raw===null||raw===undefined||String(raw).trim()==="")return null;
+    const c=printedAmountCurrency(raw);
+    if(c&&c!==currency)return null;
+    const p=canonicalNumber(raw);
+    if(p.status!=="ok"||typeof p.value!=="number"||!Number.isFinite(p.value)||Math.abs(p.value)>1e8)return null;
+    const cents=Math.round(p.value*100);
+    return Math.abs(p.value*100-cents)<1e-5?cents:null;
+  };
+  const has=v=>v!==null&&v!==undefined&&String(v).trim()!=="";
+  const sum=items=>items.reduce((a,b)=>a+b,0);
+  const check=(id,actual,expected,paths)=>{
+    const known=Number.isSafeInteger(actual)&&Number.isSafeInteger(expected);
+    const difference=known?actual-expected:null;
+    const status=!known?"inconclusive":difference===0?"consistent":"conflict";
+    report.checks.push({id,status,actual_minor:actual??null,expected_minor:expected??null,difference_minor:difference,currency,paths});
+  };
+  // Explicit labels only, not vendor, country, amount matching, or tax guesses.
+  const feeLabel=(value,kind)=>{
+    const text=fold(value);
+    const pattern=kind==="card"?/^(?:(?:credit|debit) card fee|card payment fee|card processing fee|payment card surcharge|comision plata cu cardul|comision card)(?:\s*(?:\(\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%\s*\)|[: -]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%))?$/:/^(?:disbursement fee|third.party disbursement fee|third.party administration fee)(?:\s*(?:\(\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%\s*\)|[: -]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%))?$/;
+    const m=text.match(pattern);
+    if(!m)return null;
+    const printed=m[1]??m[2];
+    const rate=printed===undefined?null:Number(printed.replace(",","."));
+    return {rate_bps:rate!==null&&rate>=0&&rate<=100?Math.round(rate*100):null,rate_printed:printed!==undefined};
+  };
+  const card=rows.flatMap((r,i)=>{const label=feeLabel(r?.description,"card");return label?[{i,...label}]:[];});
+  if(!card.length)return report;
+  // Initial scope: single, terminal payment fee with no explicit tax amount.
+  // Multi-fee/taxed cases are not silently fit into this graph.
+  if(card.length!==1||card[0].i!==rows.length-1||rows.length<2)return fail("unsupported_card_fee_layout");
+  report.status="inconclusive";
+  if(has(doc.vat_total)&&money(doc.vat_total)!==0)return fail("tax_stage_requires_explicit_structure");
+  if(rows.some(r=>has(r?.vat_amount)&&money(r.vat_amount)!==0||has(r?.vat_rate)&&!/^0(?:[.,]0+)?\s*%$/.test(String(r.vat_rate).trim())))return fail("line_tax_requires_explicit_structure");
+  const amounts=[],paths=[];
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i]||{},net=has(r.net_amount)?money(r.net_amount):null,gross=has(r.gross_amount)?money(r.gross_amount):null;
+    if(has(r.net_amount)&&net===null||has(r.gross_amount)&&gross===null||net!==null&&gross!==null&&net!==gross)return fail("ambiguous_or_mixed_line_amount");
+    const amount=net??gross;
+    if(amount===null||amount<0)return fail("missing_or_signed_line_amount");
+    amounts.push(amount);paths.push("lines["+i+"]."+(net!==null?"net_amount":"gross_amount"));
+  }
+  const subtotal=money(doc.subtotal),total=money(doc.grand_total),feeIndex=card[0].i,fee=amounts[feeIndex];
+  if(subtotal===null||total===null||subtotal<0||total<0)return fail("missing_or_invalid_checkpoint");
+  const feeRole=card[0];
+  const pct=(base,bps)=>Number.isSafeInteger(base)&&Number.isSafeInteger(bps)&&Math.abs(base*bps)<Number.MAX_SAFE_INTEGER?Math.floor((base*bps+5000)/10000):null;
+  check("pre_payment_fee_subtotal",subtotal,sum(amounts.slice(0,-1)),["subtotal",...paths.slice(0,-1)]);
+  check("subtotal_plus_payment_fee",total,subtotal+fee,["grand_total","subtotal",paths[feeIndex]]);
+  check("all_charge_rows_total",total,sum(amounts),["grand_total",...paths]);
+  if(feeRole.rate_printed)check("payment_fee_percentage",fee,pct(subtotal,feeRole.rate_bps),[paths[feeIndex],"lines["+feeIndex+"].description","subtotal"]);
+  else report.limitations.push("payment_fee_rate_not_printed");
+  // A separately printed third-party subtotal can serve as the proposed
+  // disbursement base. It does NOT prove which rows belong to that section.
+  const notes=Array.isArray(doc.notes)?doc.notes:[];
+  const noteValues=pattern=>notes.flatMap((n,i)=>{
+    const m=String(n??"").trim().match(pattern);
+    return m?[{value:money(m[1]),path:"notes["+i+"]"}]:[];
+  });
+  const third=noteValues(/^(?:Subtotal\s+Third[- ]party|Third[- ]party\s+Subtotal)\s*:\s*(.+)$/i);
+  const handling=noteValues(/^(?:Subtotal|Handling\s+Subtotal|Subtotal\s+Handling)\s*:\s*(.+)$/i);
+  const disb=rows.flatMap((r,i)=>{const label=feeLabel(r?.description,"disbursement");return label?[{i,...label}]:[];});
+  if(disb.length){
+    if(disb.length!==1||disb[0].i!==feeIndex-1||third.length!==1||third[0].value===null||third[0].value<0){
+      report.limitations.push("disbursement_base_not_established");
+      check("disbursement_fee_percentage",null,null,[]);
+    }else{
+      const d=disb[0],base=third[0],amount=amounts[d.i];
+      check("disbursement_fee_percentage",amount,pct(base.value,d.rate_bps),[paths[d.i],"lines["+d.i+"].description",base.path]);
+      if(handling.length===1&&handling[0].value!==null&&handling[0].value>=0){
+        check("section_checkpoints_plus_disbursement",subtotal,handling[0].value+base.value+amount,["subtotal",handling[0].path,base.path,paths[d.i]]);
+      }else report.limitations.push("handling_section_subtotal_not_established");
+      report.limitations.push("section_membership_not_independently_localized");
+    }
+  }
+  // Individually printed quantity × unit price is an independent check;
+  // no promotion or blame is assigned by this shadow report.
+  rows.forEach((r,i)=>{
+    if(!has(r.quantity)||!has(r.unit_price))return;
+    const q=canonicalNumber(r.quantity),unit=money(r.unit_price);
+    if(q.status!=="ok"||typeof q.value!=="number"||q.value<0||unit===null||unit<0)return;
+    const expected=Math.round(q.value*unit);
+    if(Number.isSafeInteger(expected))check("line_quantity_times_price",amounts[i],expected,[paths[i],"lines["+i+"].quantity","lines["+i+"].unit_price"]);
+  });
+  report.status=report.checks.some(c=>c.status==="conflict")?"conflict":report.checks.some(c=>c.status==="inconclusive")?"inconclusive":"consistent_candidate";
+  // This is a proposed semantic replacement only, not a suppression list.
+  // Production may not use it to remove warnings or mark a Jar green.
+  if(report.status==="consistent_candidate"&&report.checks.some(c=>c.id==="payment_fee_percentage"&&c.status==="consistent")){
+    report.legacy_candidates.push("invoice_line_net_sum");
+  }
+  report.limitations.push("fee_and_section_roles_require_source_layout_corroboration_before_activation");
+  return report;
+}
+
 function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const checks=[],warnings=[];
   const number=v=>{const n=canonicalNumber(v).value;return typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<1e12?n:null;};
@@ -2720,7 +2826,12 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     warnings.push("Needs verification: "+field+" has "+quality.replaceAll("_"," ")+" source evidence"+reason+".");
   }
   const cross=documentCrossChecks(doc,type,profile,crossContext?.evidence||[],regions);
-  if(crossContext)crossContext.report=cross;
+  if(crossContext){
+    // Audit-only shadow results: existing cross.warnings and checks remain authoritative.
+    try{cross.hierarchical_shadow=hierarchicalFinancialShadow(doc,type,profile);}
+    catch{cross.hierarchical_shadow={version:"2.0-alpha.1",mode:"shadow",status:"unavailable",checks:[],limitations:["shadow_execution_failed"],legacy_candidates:[]};}
+    crossContext.report=cross;
+  }
   return [...new Set([...cross.warnings,...warnings])].slice(0,60);
 }
 function mimeOf(name,bytes){
