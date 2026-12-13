@@ -99,7 +99,7 @@ test("Actual visual uncertainty, invalid dates, unknown scripts, or conflicting 
     [good,{...good,page:2,visual_clarity:"ambiguous"}],
     [{...good,alternate_readings:null}]
   ])assert.equal(context.request({issue_date:text},regions).length,1);
-  for(const raw of ["00/06/2026","04/00/2026","04/06/2200","31.02.2026","04/06/99","04/15/2026","not a date"]){
+  for(const raw of ["00/06/2026","04/00/2026","04/06/2200","31.02.2026","04/06/99","not a date"]){
     assert.equal(context.request({issue_date:raw},[{...good,transcription:raw}]).length,1,raw);
   }
   assert.equal(context.request({issue_date:text},[good,{...good,page:2}]).length,0);
@@ -154,4 +154,11 @@ test("Labeled ambiguous dates avoid redundant rereading but retain semantic revi
   assert.equal(context.request({delivery_date:date},[row]).length,0);
   assert.equal(context.request({delivery_date:date},[{...row,transcription:"Date 02-12-2026"}]).length,1);
   assert.equal(vm.runInNewContext('canonicalDate("01-12-2026").status',context),"ambiguous");
+});
+
+test("Clear unambiguous US date bypasses unnecessary visual reread, but uncertain digits do not",()=>{
+ const raw="04/15/2026";const row={...evidence(raw,"clear")[0],script_type:"printed",alternate_readings:[]};
+ assert.equal(context.request({issue_date:raw},[row]).length,0);
+ assert.equal(context.request({issue_date:raw},[{...row,visual_clarity:"slight_uncertainty"}]).length,1);
+ assert.equal(vm.runInNewContext('canonicalDate("04/15/2026").value',context),"2026-04-15");
 });
