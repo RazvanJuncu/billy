@@ -1018,7 +1018,7 @@ test("Fuel Release 2.0 automatically resolves corroborated unit and revalidates 
   assert.equal(approved.status,200);
   const saved=stored.get(parsed.extraction_id);
   assert.equal(saved.reviewed_data.reported_quantity_unit,"kg");
-  assert.equal(saved.review_metadata.extraction_profile_version,"2.0");
+  assert.equal(saved.review_metadata.extraction_profile_version,"2.1");
   assert.equal(saved.review_metadata.normalization.approved.fuel.reported_mass_kg,1226);
   assert.equal(googlePrompts.length,1);
 });
