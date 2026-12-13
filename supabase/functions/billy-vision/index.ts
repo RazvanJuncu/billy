@@ -4,7 +4,7 @@ import "./airport-intelligence.js";
    All document data is untrusted; every org/user authorization is server-side.
 */
 // Stage 1/2: profiles are separate from invoice/fuel_release persistence types.
-const BASE_INVOICE_FIELDS = ["supplier_name","supplier_tax_id","invoice_issuer","issuer_tax_id","commercial_brand","customer_name","customer_tax_id","supplier_email","invoice_number","issue_date","due_date","payment_date","currency","subtotal","vat_total","grand_total","merchant_city","merchant_postcode","merchant_country"];
+const BASE_INVOICE_FIELDS = ["supplier_name","supplier_tax_id","invoice_issuer","issuer_tax_id","commercial_brand","customer_name","customer_tax_id","supplier_email","invoice_number","issue_date","due_date","payment_date","currency","subtotal","vat_total","grand_total","merchant_city","merchant_postcode","merchant_country","vat_column_heading"];
 // Safe, nullable fields for card evidence visible on bills AND POS receipts.
 // The full PAN, expiry, IBAN and cardholder identity are never requested.
 const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
@@ -231,8 +231,7 @@ const INSTRUCTIONS =
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
   "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
-  "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
-  "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
+  "For line vat_rate, transcribe the literal cell (including any printed %), not a calculated value. If it says * or another explicit exemption marker, preserve the literal marker and copy its matching exemption footnote into notes; NEVER translate an exemption marker into 0%. For a printed zero rate, preserve 0% as zero, not exempt. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead. Capture vat_column_heading as the exact printed heading of the VAT rate/marker column, with its own source region, only when such a column exists. Localize every populated line vat_rate separately at the actual cell, including asterisk cells; never add % to region transcription if it is absent. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
   "For fuel release, distinguish legal supplier from the named delivery-document preparer (delivery_document_issuer, e.g. prepared by / întocmit de), into-plane agent (fuel_service_operator), and aircraft operator. Capture each entity tax ID only from its own company block; never replace the supplier VAT with the agent VAT. Separately capture customer_name for the explicitly identified customer or billed party, aircraft_operator_name for the explicitly identified aircraft operator and operator_name only for the aircraft/company operator, never a person. A personal name in the fueling form field Operator / Operator beside fuel start/end is fueler_name, not operator_name. Read explicitly labelled combined temperature/density rows (e.g. Temp/Dens) into both fuel_temperature and fuel_density, not just notes. If two organizations are printed on adjacent unlabeled lines, retain both in notes in order and leave any unproven role null; a fleet registration alone cannot prove the billed party or operator. If supplier role is unclear leave it null; do not infer who will invoice. Capture the literal printed delivery_station_code from the header or explicitly labelled station, including numeric station suffixes; do not invent it from the receipt number. Only put a separately identifiable explicitly printed fuel delivery airport in airport, not a station code, destination, registered-office address or guessed airport. Capture parking_stand from a labelled stand field. Preserve nonstandard flight labels or operator/registration references in flight_reference; do not guess an actual flight number from them. If a flight field is a nonstandard alphabetic reference, preserve it in flight_reference and leave flight_number null unless a distinct actual flight number is printed. Provide exact source regions for each new field. "+
   "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. In region transcription, prefer the exact field value including its printed unit; the crop may contain the label for context. Never include another field or infer digits. " +
@@ -1745,18 +1744,25 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       issue(name,"currency_mismatch","Currency explicitly printed beside this amount conflicts with the document currency.");
   }
   const lines=Array.isArray(document.lines)?document.lines:[];
+  const vatTreatments=lineVatTreatments(document,regions);
   for(let i=0;i<lines.length;i++){
     const raw=lines[i],item={index:i,values:{}};
     for(const name of ["quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"]){
       if(raw?.[name]===null||raw?.[name]===undefined||String(raw[name]).trim()==="")continue;
       let text=raw[name];
-      if(name==="vat_rate"&&typeof text==="string"&&text.trim().endsWith("%")){
-        text=text.trim().slice(0,-1).trim();
-      }else if(name==="vat_rate"){
-        if(explicitLineVatExemption(raw,document)){
+      if(name==="vat_rate"){
+        const tax=vatTreatments[i],path="lines["+i+"].vat_rate";
+        if(tax.kind==="exempt"){
           item.values.vat_treatment="exempt";
-          fields["lines["+i+"].vat_rate"]={raw:String(text),value:"exempt",status:"normalized"};
-        }else issue("lines["+i+"].vat_rate","rate_unit_missing","VAT rate must explicitly use % for a standardized percentage.");
+          fields[path]={raw:String(text),value:"exempt",status:"normalized",resolution:tax.basis};
+        }else if(tax.kind==="taxable"||tax.kind==="zero_rate"){
+          item.values.vat_treatment=tax.kind;
+          item.values.vat_rate=tax.rate;
+          fields[path]={raw:String(text),value:tax.rate,status:"normalized",unit:"%",resolution:tax.basis};
+        }else{
+          fields[path]={raw:String(text),value:null,status:"ambiguous",reason:"VAT rate lacks clear percentage or exemption evidence."};
+          issue(path,"rate_unit_missing","VAT rate needs explicit percentage, verified rate-column context or a matching exemption marker.");
+        }
         continue;
       }
       let parsed=name==="quantity"||name==="unit_price"?
@@ -1782,9 +1788,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
         issue(path,parsed.status,parsed.reason);
       }
     }
-    if(item.values.vat_rate===0&&item.values.net_amount?.currency&&Number.isFinite(item.values.net_amount.value)&&
+    if((item.values.vat_treatment==="exempt"||item.values.vat_rate===0)&&item.values.net_amount?.currency&&Number.isFinite(item.values.net_amount.value)&&
       (raw.vat_amount==null||String(raw.vat_amount).trim()==="")&&(raw.gross_amount==null||String(raw.gross_amount).trim()==="")){
-      item.derived={vat_amount:{value:0,currency:item.values.net_amount.currency},gross_amount:{...item.values.net_amount},basis:"explicit_zero_rate_and_net_amount"};
+      item.derived={vat_amount:{value:0,currency:item.values.net_amount.currency},gross_amount:{...item.values.net_amount},basis:item.values.vat_treatment==="exempt"?"explicit_exemption_and_net_amount":"explicit_zero_rate_and_net_amount"};
     }
     // A rate in EUR/h cannot be combined with a quantity in tonnes.
     const qUnit=item.values.quantity_unit;
@@ -1881,10 +1887,66 @@ function cleanCrossEvidence(raw){
   }
   return out;
 }
+function vatExemptionFootnote(doc){
+  return (doc.notes||[]).some(n=>typeof n==="string"&&/^\s*\*\s*\)?\s*(?:VAT\s+exempt(?:ed|ion)?|tax\s+exempt|steuerbefreit|MWST\s+befreit|TVA\s+exon[eé]r)/i.test(n));
+}
 function explicitLineVatExemption(row,doc){
   const rate=String(row?.vat_rate??"").trim();
   return /^(?:VAT exempt|tax exempt|exempt|steuerbefreit|exonéré|exonere)$/i.test(rate)||
-    rate==="*"&&(doc.notes||[]).some(n=>typeof n==="string"&&/\bVAT exempt(?:ed|ion)?\b/i.test(n));
+    rate==="*"&&vatExemptionFootnote(doc);
+}
+// Keep raw source text and interpreted tax treatment separate. Generic tax
+// headings can contain amounts or codes, not necessarily percentages.
+function lineVatCellProof(regions,path,raw){
+  return (regions||[]).find(r=>r.field_path===path&&r.visual_clarity==="clear"&&r.script_type==="printed"&&
+    !(r.alternate_readings||[]).length&&String(r.transcription??"").trim()===raw);
+}
+function lineVatColumnProof(doc,regions,index,raw){
+  const heading=String(doc.vat_column_heading??"").trim();
+  if(!heading)return null;
+  const header=lineVatCellProof(regions,"vat_column_heading",heading);
+  const cell=lineVatCellProof(regions,"lines["+index+"].vat_rate",raw);
+  if(!header||!cell||header.page!==cell.page||!Array.isArray(header.box_2d)||!Array.isArray(cell.box_2d))return null;
+  const h=header.box_2d,b=cell.box_2d;
+  if(h.length!==4||b.length!==4||h[2]>b[0]||Math.min(h[3],b[3])<=Math.max(h[1],b[1]))return null;
+  if(/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)\s*(?:%|rate\s*%?|satz\s*%?)$|^(?:tax rate|steuersatz|taux de TVA|cota TVA|aliquota IVA|VAT rate\s*\(%\))$/i.test(heading))return "explicit_rate_column";
+  if(/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)$/i.test(heading))return "generic_tax_column";
+  return null;
+}
+function directLineVat(row,doc,regions,index){
+  const raw=String(row?.vat_rate??"").trim(),path="lines["+index+"].vat_rate";
+  if(explicitLineVatExemption(row,doc))return {kind:"exempt",rate:null,basis:"explicit_exemption"};
+  // A model sometimes rewrites an asterisk as 0%. Only restore the exemption
+  // if the row's localized literal marker and matching footnote corroborate it.
+  if(/^0(?:[.,]0+)?\s*%$/.test(raw)&&vatExemptionFootnote(doc)&&lineVatCellProof(regions,path,"*"))
+    return {kind:"exempt",rate:null,basis:"localized_exemption_marker"};
+  const percent=raw.match(/^(\d{1,3}(?:[.,]\d{1,2})?)\s*%$/);
+  const bare=raw.match(/^\d{1,3}(?:[.,]\d{1,2})?$/);
+  const n=canonicalNumber(percent?.[1]??(bare?raw:"")).value;
+  if(typeof n!=="number"||n<0||n>100)return {kind:"unknown",rate:null};
+  if(percent)return {kind:n===0?"zero_rate":"taxable",rate:n,basis:"printed_percent"};
+  const column=lineVatColumnProof(doc,regions,index,raw);
+  if(column==="explicit_rate_column")return {kind:n===0?"zero_rate":"taxable",rate:n,basis:column};
+  // A generic VAT column may contain codes/amounts. Only consider decimal
+  // rates here and require independent whole-invoice arithmetic below.
+  if(column==="generic_tax_column"&&/[.,]/.test(raw)&&n>0)return {kind:"candidate",rate:n,basis:column};
+  return {kind:"unknown",rate:null};
+}
+function lineVatTreatments(doc,regions=[]){
+  const rows=Array.isArray(doc.lines)?doc.lines:[];
+  const result=rows.map((r,i)=>directLineVat(r,doc,regions,i));
+  if(!result.some(r=>r.kind==="candidate"))return result;
+  const numbers=rows.map(r=>canonicalNumber(r.net_amount).value);
+  const subtotal=canonicalNumber(doc.subtotal).value,vat=canonicalNumber(doc.vat_total).value,total=canonicalNumber(doc.grand_total).value;
+  const valid=n=>typeof n==="number"&&Number.isFinite(n);
+  const close=(a,b)=>Math.abs(a-b)<=.050000001;
+  const complete=result.every(r=>r.kind!=="unknown")&&numbers.every(valid)&&[subtotal,vat,total].every(valid);
+  // Require a marked exempt row, a complete net sum and a tax total that
+  // agrees with the percentage interpretation but NOT the amount reading.
+  const expected=complete?result.reduce((a,r,i)=>a+(r.kind==="exempt"?0:numbers[i]*r.rate/100),0):null;
+  const asAmounts=complete?result.reduce((a,r,i)=>a+(r.kind==="candidate"?r.rate:r.kind==="exempt"?0:numbers[i]*r.rate/100),0):null;
+  const accept=complete&&result.some(r=>r.kind==="exempt")&&close(numbers.reduce((a,b)=>a+b,0),subtotal)&&close(subtotal+vat,total)&&close(expected,vat)&&!close(asAmounts,vat);
+  return result.map(r=>r.kind!=="candidate"?r:accept?{kind:"taxable",rate:r.rate,basis:"tax_column_and_invoice_arithmetic"}:{kind:"unknown",rate:null});
 }
 function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const checks=[],warnings=[];
@@ -1945,6 +2007,7 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
     const rate=String(doc.tax_rate??"").trim();const pct=rate.endsWith("%")?number(rate.slice(0,-1)):null;
     if(valid(pct)&&pct>=0&&pct<=100)money("taxi_printed_vat_rate",vat,valid(subtotal)?subtotal*pct/100:null,["subtotal","tax_rate","vat_total"],.01,[],currency);
   }
+  const vatTreatments=lineVatTreatments(doc,regions);
   rows.forEach((row,i)=>{
     const p="lines["+i+"].",quantity=canonicalLineMeasure(row.quantity,"quantity"),
       price=canonicalLineMeasure(row.unit_price,"unit_price"),q=quantity.value,
@@ -1952,19 +2015,19 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
     const compatible=(!price.currency||price.currency===currency)&&(!price.unit||price.unit===quantity.unit);
     money("line_quantity_times_price",net,compatible&&valid(q)&&valid(unitPrice)?q*unitPrice:null,[p+"quantity",p+"unit_price",p+"net_amount"],.05,[],currency);
     // Tax codes without an explicitly printed percent are NOT percentages.
-    const raw=String(row.vat_rate??"").trim(),rate=raw.endsWith("%")?number(raw.slice(0,-1)):null;
+    const treatment=vatTreatments[i],rate=treatment.kind==="exempt"?0:treatment.rate;
     money("line_vat_rate",tax,valid(net)&&valid(rate)&&rate>=0&&rate<=100?net*rate/100:null,[p+"vat_rate",p+"vat_amount",p+"net_amount"],.01,[],currency);
   });
   if(rows.length&&rows.every(r=>number(r.vat_amount)!==null))
     money("invoice_line_vat_sum",vat,sum(rows.map(r=>number(r.vat_amount))),["vat_total",...rows.map((_,i)=>"lines["+i+"].vat_amount")],.05,[],currency);
   // Only derive expected VAT when EVERY row has explicit tax treatment.
   // An absent rate is never assumed to be zero or exempt.
-  if(rows.length&&rows.some(r=>explicitLineVatExemption(r,doc))){
-    const expected=rows.map(r=>{
-      const net=number(r.net_amount),rate=String(r.vat_rate??"").trim();
+  if(rows.length&&vatTreatments.some(r=>r.kind==="exempt")){
+    const expected=rows.map((r,i)=>{
+      const net=number(r.net_amount),treatment=vatTreatments[i];
       if(!valid(net))return null;
-      if(explicitLineVatExemption(r,doc))return 0;
-      const pct=rate.endsWith("%")?number(rate.slice(0,-1)):null;
+      if(treatment.kind==="exempt")return 0;
+      const pct=treatment.rate;
       return valid(pct)&&pct>=0&&pct<=100?net*pct/100:null;
     });
     if(expected.every(valid))money("invoice_mixed_vat_expected",vat,sum(expected),["vat_total",...rows.flatMap((_,i)=>["lines["+i+"].net_amount","lines["+i+"].vat_rate"])],.05,[],currency);
