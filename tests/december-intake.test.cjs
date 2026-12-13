@@ -379,3 +379,47 @@ test("A verified cropped overlay can target its foreground without suppressing i
   assert.ok(backend.includes('intakeSubmissionId&&parentId?form.get("nested_child_hint"):null'));
   assert.ok(backend.includes("Extract ONLY the foreground"));
 });
+
+
+test("Reprocessing a staged parent preserves its existing exclusion geometry, identity and audit",async()=>{
+  const {createIntakeWorker:make}=vm.runInNewContext(block+"\n;({createIntakeWorker})",
+    {File,FormData,Request,Response,Uint8Array,atob,Date,PROFILE_NAMES:["handling_invoice"]});
+  const bytes=Buffer.from([255,216,1]),hash=crypto.createHash("sha256").update(bytes).digest("hex");
+  const box={x1:10,y1:10,x2:100,y2:100,label:"payment_slip"};
+  const job={id:ID,organization_id:A.organization_id,created_by:A.user_id,filename:"photo.jpg",source_mime:"image/jpeg",
+    source_bytes:bytes.length,source_sha256:hash,source_b64:bytes.toString("base64"),lease_token:"lease",attempts:1,nested_boxes:[box]};
+  const record={id:ID,state:"extracted",source_sha256:hash,document_type:"invoice",parent_document_id:null,
+    extracted_data:{grand_total:"12.34"},review_metadata:{intake_submission_id:ID,reprocess_request:ID,classification:{profile:"handling_invoice",expense_category:"handling"}}};
+  const calls=[];
+  const worker=make({json:Response.json,mimeOf:()=>"image/jpeg",sha256:()=>hash,
+    database:async(p,method,table,q,body)=>{
+      if(table==="organization_memberships")return [{role:"operator"}];
+      if(table==="document_records"&&method==="GET")return [record];
+      if(table==="document_cross_check_audit"&&method==="GET")return [{evidence:[],report:{}}];
+      calls.push({method,table,q,body});return [{id:ID}];
+    },extract:async(req,p,a,b,c,d,id,capture)=>{
+      const form=await req.formData();
+      assert.equal(id,ID);
+      assert.equal(form.get("nested_primary"),"true");
+      assert.deepEqual(JSON.parse(form.get("nested_exclude")),[box]);
+      return capture({id,source_sha256:hash,document_type:"invoice",organization_id:A.organization_id,created_by:A.user_id,parent_document_id:null,
+        extracted_data:{grand_total:"12.34"},review_metadata:record.review_metadata},[],{});
+    }});
+  await worker(A,job);
+  const patches=calls.filter(c=>c.table==="document_records"&&c.method==="PATCH");
+  assert.equal(patches.length,2);
+  assert.equal(patches[0].body.review_metadata.reprocess_history[0].previous.extracted_data.grand_total,"12.34");
+  assert.equal(patches[1].body.review_metadata.reprocess_request,undefined);
+  assert.equal(calls.at(-1).body.status,"ready");
+});
+test("Group reprocessing is service-only, scoped, atomic and blocks concurrent approvals",()=>{
+  const sql=fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261213122500_requeue_intake_family.sql"),"utf8");
+  assert.match(sql,/for update/);
+  assert.match(sql,/doc.state<>'extracted'/);
+  assert.match(sql,/member.organization_id<>p_org or member.created_by<>p_creator/);
+  assert.match(sql,/revoke all on function public\.billy_requeue_intake_family\(uuid,uuid,uuid\) from public,anon,authenticated/);
+  assert.match(sql,/where id=any\(family_ids\)/);
+  assert.ok(backend.includes('"review_metadata->>reprocess_request":"is.null"'));
+  assert.ok(backend.includes("Classify the foreground paper only"));
+  assert.ok(backend.includes("Foreground crop classification disagrees"));
+});
