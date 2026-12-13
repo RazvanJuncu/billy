@@ -22,7 +22,7 @@ const PROFILE_FIELDS = {
   aircraft_supplies_invoice:["aircraft_registration","part_number","purchase_order_number","service_date"],
   other_expense:["service_date","expense_purpose","payment_method"],
   generic_invoice:[],generic_receipt:[],payment_slip:["card_last4","card_brand","transaction_reference",
-    "transaction_status","terminal_id","payment_method"],supplier_statement:[],generic_document:[]
+    "transaction_status","terminal_id","payment_method","authorization_code","transaction_time","merchant_city","merchant_postcode","merchant_identifier","merchant_country"],supplier_statement:[],generic_document:[]
 };
 const INVOICE_FIELDS = [...new Set([...BASE_INVOICE_FIELDS,
   ...Object.values(PROFILE_FIELDS).flat(),...CARD_EVIDENCE_FIELDS])];
@@ -53,7 +53,7 @@ const PROFILE_INSTRUCTIONS = {
   other_expense:"Other operational expense: identify its actual nature from printed items, amount, currency and date. Do not force a different category or infer operational details.",
   generic_invoice:"Extract only visible invoice facts, without making up fields.",
   generic_receipt:"Extract visible receipt date, vendor, amount and currency. Do not invent invoice fields.",
-  payment_slip:"Card POS/payment receipt, NOT an independent expense. Read merchant as supplier_name, transaction date as issue_date, exact amount as grand_total, currency, printed card brand, ONLY the masked last 4 card digits, terminal ID, transaction/auth reference, method. transaction_status is approved/declined/refunded/unknown ONLY if explicitly printed: never infer successful payment from a receipt being approved by a human. Never store full card numbers, account numbers, expiry, or cardholder names in fields or notes.",
+  payment_slip:"Card POS/payment receipt, NOT an independent expense. Read merchant as supplier_name, transaction date as issue_date, exact amount as grand_total, currency, printed card brand, ONLY the masked last 4 card digits, terminal ID, method, exact printed local transaction_time (including seconds when visible), merchant_city, merchant_postcode, explicitly printed merchant_country, and labelled merchant_identifier (merchant establishment or merchant ID, never a bank account). Capture authorization_code separately from transaction_reference: authorization labels such as No AUTO, AUTH, approval code or authorisation number are NOT transaction references. Preserve the entire printed transaction reference including leading zeros and spaces; an unlabelled candidate must have uncertain region evidence. Never treat a POS reference as invoice_number. If the receipt does not identify the underlying purchase, do not infer a city tax or other expense from the merchant alone. Inspect every line of the receipt before returning null. transaction_status is approved/declined/refunded/unknown ONLY if explicitly printed: never infer successful payment from a receipt being approved by a human. Never store full card numbers, account numbers, expiry, or cardholder names in fields or notes.",
   supplier_statement:"Summary of supplier invoices. Never interpret a statement as several new bills.",
   generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal."
 };
@@ -211,7 +211,7 @@ const INSTRUCTIONS =
   "Extract card_last4 ONLY when exactly four trailing card digits are visibly attributable to a MASKED CARD NUMBER "+
   "and NOT to a terminal ID, invoice number, bank account, date, reference or full unmasked PAN. "+
   "Return digits only (for example 2212); return null if partially legible, multiple cards conflict or uncertain. "+
-  "Card brand and transaction_reference are separate, and only if actually printed. "+
+  "Card brand, authorization_code and transaction_reference are distinct, and only if actually printed. For payment slips, return visual regions for each visible transaction identifier, merchant location and time; do not silently omit visible fields. Never include full PANs or sensitive banking identifiers in evidence. "+
   "Return transaction_status only when the SAME PRIMARY document explicitly shows PAID, APPROVED, SUCCESS, "+
   "COMPLETED, DECLINED, REFUNDED or equivalent printed transaction outcome; do not infer PAID from "+
   "an invoice being approved by an operator, from printing a card last4, or from a generic payment method. "+
@@ -1588,6 +1588,14 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
       warnings.push("Supplier not identified; verify the source.");
     if(!NON_EXPENSE_PROFILES.includes(profile) && !doc.grand_total)
       warnings.push("Total not found; verify the source.");
+    if(profile==="payment_slip"){
+      for(const [key,label] of [["grand_total","Payment amount"],["currency","Payment currency"],["issue_date","Transaction date"],["transaction_time","Transaction time"],["authorization_code","Authorization code"],["transaction_reference","Transaction reference"]]){
+        if(!doc[key])warnings.push("Needs verification: "+key+" — "+label+" not captured; check whether printed.");
+      }
+      if(doc.authorization_code&&doc.transaction_reference&&doc.authorization_code===doc.transaction_reference)
+        warnings.push("Needs verification: transaction_reference duplicates authorization_code; inspect the original labels.");
+      if(doc.invoice_number)warnings.push("Needs verification: invoice_number on payment evidence; do not treat a POS identifier as an invoice number.");
+    }
     // Some documents (including POS slips and statements) are supporting
     // evidence, not expenses. Avoid false "total missing" prompts for those.
     if(profile==="hotel_bill" && /^\d{4}-\d{2}-\d{2}$/.test(doc.check_in_date||"") &&
