@@ -9,7 +9,13 @@
   const currentScope=()=>[window.BillyAccounts?.organizationId?.(),window.BillyAccounts?.userId?.()].join(":");
   const visible=()=>document.body.dataset.billyScreen==="uploaded"&&!document.hidden&&window.BillyApp?.supportsHQReview?.()===true&&window.BillyAccounts?.active?.();
   const bubbleJobs=()=>visible()&&snapshotScope===currentScope()?jobsSnapshot:[];
-  function stageText(job){return job.nested_parent_id&&job.status==="queued"?"Waiting for parent approval":({queued:"Queued",running:"Processing",ready:"Ready for review",needs_type:"Needs attention",failed:"Processing failed"}[job.status]||"Pending");}
+  function stageText(job){
+    const children=jobsSnapshot.filter(j=>j.nested_parent_id===job.id);
+    if(job.status==="ready"&&children.some(j=>["queued","running"].includes(j.status)))return "Processing attachments";
+    if(job.status==="ready"&&children.some(j=>["failed","needs_type"].includes(j.status)))return "Attachment needs attention";
+    if(job.nested_parent_id&&job.status==="ready"&&jobsSnapshot.some(p=>p.id===job.nested_parent_id))return "Extracted · approve parent first";
+    return {queued:"Queued",running:"Processing",ready:"Ready for review",needs_type:"Needs attention",failed:"Processing failed"}[job.status]||"Pending";
+  }
   function publish(jobs){jobsSnapshot=jobs;snapshotScope=currentScope();window.BillyBackground?.updateBubbles?.();}
   const el=(tag,label,cls)=>{const n=document.createElement(tag);if(label!=null)n.textContent=label;if(cls)n.className=cls;return n;};
   const button=(label,fn)=>{const n=el("button",label,"simple-secondary-action");n.type="button";n.addEventListener("click",fn);return n;};

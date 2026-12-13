@@ -465,3 +465,34 @@ test("Official postcode evidence resolves French dates without altering the obse
   assert.equal(convert(doc,regions.filter(r=>r.field_path!=="merchant_city")).fields.issue_date.status,"ambiguous");
   assert.equal(n.convert(doc,"invoice","taxi_receipt",regions,"en",context).fields.issue_date.status,"ambiguous");
 });
+
+
+test("Independent issuer, station and month-name date corroborate a handling invoice date",()=>{
+  const n=normalizer();
+  const doc={issue_date:"03/04/2027",service_date:"03 Apr 2027",supplier_tax_id:"FR12345678901",airport_icao:"LFPG",currency:"EUR"};
+  const evidence=["issue_date","service_date","supplier_tax_id","airport_icao"].map(field_path=>({field_path,transcription:doc[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+  const convert=(d=doc,r=evidence)=>n.convert(d,"invoice","handling_invoice",r);
+  assert.equal(convert().values.issue_date,"2027-04-03");
+  assert.equal(convert().fields.issue_date.resolution,"corroborated_issuer_airport_month_date_order");
+  assert.equal(convert().fields.issue_date.raw,doc.issue_date);
+  assert.equal(convert().values.service_country,"FR");
+  assert.equal(convert(doc,evidence.filter(r=>r.field_path!=="supplier_tax_id")).fields.issue_date.status,"ambiguous");
+  const changed=(field,value)=>convert({...doc,[field]:value},evidence.map(r=>r.field_path===field?{...r,transcription:value}:r));
+  assert.equal(changed("supplier_tax_id","DE123456789").fields.issue_date.status,"ambiguous");
+  assert.equal(changed("service_date","04 Mar 2027").fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,evidence.map(r=>r.field_path==="issue_date"?{...r,visual_clarity:"slight_uncertainty"}:r)).fields.issue_date.status,"ambiguous");
+});
+test("Handling invoice preserves distinct station, flight direction, pax and balance",()=>{
+  const n=normalizer();
+  const out=n.convert({airport_icao:"LFPG",arrival_airport:"LHR",departure_destination:"AMS",arrival_pax:"7",departure_pax:"4",
+    arrival_datetime:"02 Apr 2027 10:00z",departure_datetime:"03 Apr 2027 12:00z",service_reference:"HANDLING-TEST",
+    aircraft_type:"C56X",currency:"EUR",grand_total:"123.45",outstanding_balance:"0.00"},"invoice","handling_invoice");
+  assert.equal(out.values.airport_icao,"LFPG");
+  assert.equal(out.values.arrival_airport,"EGLL");
+  assert.equal(out.values.departure_destination,"EHAM");
+  assert.equal(out.values.arrival_pax,7);
+  assert.equal(out.values.departure_pax,4);
+  assert.equal(out.values.arrival_datetime,"02 Apr 2027 10:00z");
+  assert.equal(out.values.outstanding_balance,0);
+  assert.equal(out.values.grand_total,123.45);
+});
