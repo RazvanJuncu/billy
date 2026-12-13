@@ -65,8 +65,8 @@
     generic_document:[]
   };
   const fuelFields={
-    release_number:"Release number",supplier_name:"Supplier",supplier_tax_id:"Supplier VAT / tax ID",fuel_service_operator:"Fuel service provider",fuel_service_operator_tax_id:"Fuel service provider VAT / tax ID",delivery_document_issuer:"Delivery document issuer",delivery_document_issuer_tax_id:"Issuer VAT / tax ID",customer_name:"Customer / billed party",aircraft_operator_name:"Aircraft operator (printed)",delivery_station_code:"Printed station code",flight_reference:"Printed flight reference",parking_stand:"Parking stand",
-    meter_difference:"Printed meter difference",meter_difference_unit:"Meter difference unit",fueling_arrival_time:"Fuelling arrival (local)",fueling_start_time:"Fuelling start (local)",fueling_end_time:"Fuelling finish (local)",
+    release_number:"Release number",meter_sequence_number:"Meter sequence number",meter_identifier:"Meter identifier",supplier_name:"Supplier",supplier_tax_id:"Supplier VAT / tax ID",fuel_service_operator:"Fuel service provider",fuel_service_operator_tax_id:"Fuel service provider VAT / tax ID",delivery_document_issuer:"Delivery document issuer",delivery_document_issuer_tax_id:"Issuer VAT / tax ID",customer_name:"Customer / billed party",aircraft_operator_name:"Aircraft operator (printed)",delivery_station_code:"Printed station code",flight_reference:"Printed flight reference",parking_stand:"Parking stand",
+    merchant_city:"Supplier city",merchant_postcode:"Supplier postcode",merchant_country:"Supplier country",delivered_volume_basis:"Printed volume basis",meter_difference:"Printed meter difference",meter_difference_unit:"Meter difference unit",fueling_arrival_time:"Fuelling arrival (local)",fueling_start_time:"Fuelling start (local)",fueling_end_time:"Fuelling finish (local)",
     operator_name:"Operator",airport:"Airport",aircraft_registration:"Registration",
     flight_number:"Flight",delivery_date:"Date",fuel_type:"Fuel type",
     requested_quantity:"Requested quantity",delivered_quantity:"Delivered quantity",
@@ -766,6 +766,9 @@
         if(airport.length){normalizedHint.hidden=false;normalizedHint.textContent=airport.join(" · ")+" - airport catalog match from printed route.";}
       }
       if(["airport","airport_icao"].includes(path)&&canonical?.airport_candidate&&!valueAt(doc,path)){normalizedHint.hidden=false;normalizedHint.textContent="Suggested delivery airport: "+canonical.airport_candidate.icao+" / "+canonical.airport_candidate.iata+" · Confirm from source or operational records.";} 
+      if(path==="release_number"&&canonical?.suggested_value&&!valueAt(doc,path)){
+        normalizedHint.hidden=false;normalizedHint.textContent="Suggested release reference: "+canonical.suggested_value+" · Printed meter sequence; confirm before using it as the document reference.";
+      }
       if(path.endsWith(".vat_rate")&&canonical?.value==="exempt"){
         normalizedHint.hidden=false;normalizedHint.textContent="VAT exempt · not a zero-rated supply. Original reading: "+canonical.raw;
       }
