@@ -61,6 +61,11 @@ test("BillyDPI has a responsive Quick Snap action and sequential document workfl
   assert.match(flow,/billy:document-approved/);
   assert.match(review,/dispatchEvent\(new CustomEvent\("billy:document-approved"/);
 });
+test("Resumed server documents never become clickable local upload drafts",()=>{
+  assert.match(flow,/if\(resumedBackground\)\{[\s\S]*?sessionFiles\.splice[\s\S]*?return;/);
+  assert.match(flow,/if\(rec&&approvalId\)sessionFiles\.splice/);
+  assert.match(flow,/if\(item\.status!=="Not processed"\)return;/);
+});
 test("The new UI hides permanent rails and control center on desktop and mobile",()=>{
   assert.match(css,/\.studio-inspector,/);
   assert.match(css,/\.mobile-dock\{display:none!important\}/);

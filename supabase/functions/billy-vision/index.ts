@@ -6034,6 +6034,12 @@ function createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes,j
     try{mime=mimeOf(file.name,bytes);}catch(e){return error(e.message,400);}
     const hash=await sha256(bytes);
     const submissionId=id.toLowerCase();
+    // A second UUID must not reprocess identical source bytes for the same
+    // uploader. Preserve legitimate same-ID retries and server-split children.
+    const duplicate=(await database(principal,"GET",INTAKE_TABLE,{select:"id",...scope,
+      source_sha256:"eq."+hash,source_bytes:"eq."+bytes.byteLength,id:"neq."+submissionId,
+      batch_id:"is.null",nested_parent_id:"is.null",limit:"1"}))[0];
+    if(duplicate)return error("This exact document is already uploaded. Open the existing document instead.",409);
     // Same ID + same bytes is an idempotent retry. Different bytes or another
     // tenant's ID must not replace the first submission or disclose its data.
     await database(principal,"POST",INTAKE_TABLE,{on_conflict:"id",select:"id"},{

@@ -34,7 +34,7 @@ function fixture(){
     database:async(p,method,table,q,body,prefer)=>{
       calls.push({p,method,table,q,prefer});
       if(method==="POST"){if(!rows.has(body.id))rows.set(body.id,{...body,status:"queued",created_at:"2026-12-08"});return [];}
-      return [...rows.values()].filter(r=>Object.entries(q).every(([k,v])=>!v.startsWith("eq.")||String(r[k])===v.slice(3)))
+      return [...rows.values()].filter(r=>Object.entries(q).every(([k,v])=>v.startsWith("eq.")?String(r[k])===v.slice(3):v.startsWith("neq.")?String(r[k])!==v.slice(4):v==="is.null"?r[k]==null:true))
         .map(r=>Object.fromEntries(q.select.split(",").map(k=>[k,r[k]])));
     }});
   return {handler,rows,calls};
@@ -43,8 +43,8 @@ test("accepts only after exact source is persisted, without extraction",async()=
   const {handler,rows,calls}=fixture();const res=await handler(req(),A);
   assert.equal(res.status,202);assert.deepEqual(await res.json(),{accepted:true,submission_id:ID,status:"queued"});
   assert.equal(rows.get(ID).source_b64,"/9gB");assert.equal(rows.get(ID).created_by,A.user_id);
-  assert.equal(calls[0].prefer,"resolution=ignore-duplicates,return=representation");
-  assert.equal(calls[1].method,"GET");assert.ok(!calls[1].q.select.includes("source_b64"));
+  assert.equal(calls[1].prefer,"resolution=ignore-duplicates,return=representation");
+  assert.equal(calls[2].method,"GET");assert.ok(!calls[2].q.select.includes("source_b64"));
 });
 test("intake preserves original .jpe filename and JPEG bytes",async()=>{
   const {handler,rows}=fixture();
@@ -60,6 +60,16 @@ test("retry does not duplicate or overwrite, including across tenants",async()=>
   assert.equal((await handler(req(ID,[255,216,2]),A)).status,409);
   assert.equal((await handler(req(),B)).status,409);
   assert.equal(rows.size,1);assert.equal(rows.get(ID).source_b64,"/9gB");
+});
+test("Same uploader cannot accidentally upload identical bytes under a new ID",async()=>{
+  const {handler,rows}=fixture();
+  assert.equal((await handler(req(),A)).status,202);
+  const next="22345678-1234-4321-8123-123456789abc";
+  const response=await handler(req(next),A);
+  assert.equal(response.status,409);
+  assert.match((await response.json()).detail,/already uploaded/);
+  assert.equal(rows.size,1);
+  assert.equal((await handler(req(next,[255,216,2]),A)).status,202);
 });
 test("HQ sees tenant queue; operator sees only own; never returns original bytes",async()=>{
   const {handler}=fixture();await handler(req(),A);

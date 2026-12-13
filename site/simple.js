@@ -270,6 +270,13 @@
     delete $("documentType").dataset.profileOverride;
     delete $("documentType").dataset.categoryOverride;
     let record = sessionFiles.find(record => record.file === file);
+    if(resumedBackground){
+      // A server-owned extraction is not a new local draft.
+      if(record)sessionFiles.splice(sessionFiles.indexOf(record),1);
+      pendingAutoProcess=false;
+      $("simpleRunProcess").disabled=false;
+      return;
+    }
     if (!record) {
       record = {file, status:"Not processed", documentType:null};
       sessionFiles.unshift(record);
@@ -280,7 +287,6 @@
     // A previous PDF page prompt may have left the process action disabled.
     $("simpleRunProcess").disabled=false;
     // A durably extracted child is reviewed directly, never rescanned as a root.
-    if(resumedBackground){pendingAutoProcess=false;return;}
     // The intake workflow replaces extraction at the capture boundary. Resume
     // of an already extracted HQ/attachment document never enters this path.
     if(window.BillyRampIntake?.capture?.(file,{
@@ -333,9 +339,11 @@
       status.textContent = item.status;
       button.append(name, status);
       button.addEventListener("click",() => {
-        // Opening a session file starts another draft; never imply persistence.
+        // Only genuine unprocessed drafts may enter capture again.
+        if(item.status!=="Not processed")return;
         window.BillyApp?.openFile(item.file);
       });
+      button.disabled=item.status!=="Not processed";
       const remove=makeDeleteButton(item.file.name,()=>{
         if(!window.confirm("Remove '"+item.file.name+"' from this browser session?\nThe original file on your device will not be deleted."))return;
         const index=sessionFiles.indexOf(item);
@@ -595,7 +603,8 @@
     reviewedProfile = event.detail?.classification||null;
     if (activeFile) {
       const rec = sessionFiles.find(item => item.file === activeFile);
-      if (rec) rec.status = "Extracted · pending review";
+      if(rec&&(resumedHQ||resumedBackground))sessionFiles.splice(sessionFiles.indexOf(rec),1);
+      else if(rec)rec.status = "Extracted · pending review";
     }
     $("simpleRunProcess").disabled = false;
     showScreen("review");
@@ -641,7 +650,8 @@
     const approvalId=event.detail?.approvalId;
     approved = true;
     const rec = sessionFiles.find(item => item.file === activeFile);
-    if (rec) rec.status = "Approved in pilot";
+    if(rec&&approvalId)sessionFiles.splice(sessionFiles.indexOf(rec),1);
+    else if(rec)rec.status = "Approved in pilot";
     showScreen("upload");
     if(approvedFile&&approvalId)void window.BillyOriginals?.save(approvalId,approvedFile,reviewedProfile);
   });
