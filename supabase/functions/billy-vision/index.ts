@@ -12,7 +12,7 @@ const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
 const PROFILE_FIELDS = {
   fuel_invoice:["aircraft_registration","flight_number","airport_icao","service_date","fuel_quantity","fuel_unit","fuel_density"],
   handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date"],
-  taxi_receipt:["service_date","route_from","route_to","payment_method","merchant_city","merchant_postcode","merchant_country","licensing_municipality","trip_departure_time","trip_arrival_time","trip_distance_km"],
+  taxi_receipt:["service_date","route_from","route_to","payment_method","merchant_city","merchant_postcode","merchant_country","licensing_municipality","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate"],
   city_tax_receipt:["property_name","guest_name","stay_start","stay_end","night_count","tax_rate"],
   catering_bill:["service_date","delivery_location","flight_number","aircraft_registration","service_reference","meal_count"],
   hotel_bill:["guest_name","check_in_date","check_out_date","number_of_nights","booking_reference","property_city"],
@@ -42,7 +42,7 @@ const PROFILE_INSTRUCTIONS = {
   fuel_release:"Read the fuel delivery ticket itself; capture meters, delivered fuel and handwriting. Never derive unreadable meter digits.",
   fuel_invoice:"Fuel invoice: extract invoice totals, line items, delivered volume, unit, density, aircraft, flight and airport ONLY if printed.",
   handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed.",
-  taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times and distance in km in their own fields. Do not invent a trip location when the route is blank.",
+  taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration in minutes (convert hours:minutes only if explicitly labelled as duration), and single explicit VAT percentage as tax_rate in their own fields. Do not invent a trip location when the route is blank.",
   city_tax_receipt:"City / tourist tax charge: extract accommodation property, guest if printed, stay dates, taxable nights, rate, amount and currency. Do not mistake the whole hotel bill for a standalone tax; never duplicate a hotel expense.",
   catering_bill:"Aviation catering bill or receipt: extract items, service date, delivery location, flight and aircraft only if printed. Meal count is NOT passenger count unless explicitly stated.",
   hotel_bill:"Hotel accommodation bill or receipt: extract hotel, guest, check-in/out dates, nights, booking reference, room charges, other fees and total if visible. Never invent stay dates from an invoice date.",
@@ -53,7 +53,7 @@ const PROFILE_INSTRUCTIONS = {
   other_expense:"Other operational expense: identify its actual nature from printed items, amount, currency and date. Do not force a different category or infer operational details.",
   generic_invoice:"Extract only visible invoice facts, without making up fields.",
   generic_receipt:"Extract visible receipt date, vendor, amount and currency. Do not invent invoice fields.",
-  payment_slip:"Card POS/payment receipt, NOT an independent expense. Read merchant as supplier_name, transaction date as issue_date, exact amount as grand_total, currency, printed card brand, ONLY the masked last 4 card digits, terminal ID, method, exact printed local transaction_time (including seconds when visible), merchant_city, merchant_postcode, explicitly printed merchant_country, and labelled merchant_identifier (merchant establishment or merchant ID, never a bank account). Capture authorization_code separately from transaction_reference: authorization labels such as No AUTO, AUTH, approval code or authorisation number are NOT transaction references. Preserve the entire printed transaction reference including leading zeros and spaces; an unlabelled candidate must have uncertain region evidence. Never treat a POS reference as invoice_number. If the receipt does not identify the underlying purchase, do not infer a city tax or other expense from the merchant alone. Inspect every line of the receipt before returning null. For transaction_status preserve the exact printed outcome, including a debit marker (DÉBIT/DEBIT) distinct from a generic card method; never substitute approved for a debit marker. Capture approved/declined/refunded/unknown ONLY if explicitly printed: never infer successful payment from a receipt being approved by a human. Never store full card numbers, account numbers, expiry, or cardholder names in fields or notes.",
+  payment_slip:"Card POS/payment receipt, NOT an independent expense. Read merchant as supplier_name, transaction date as issue_date, exact amount as grand_total, currency, printed card brand, ONLY the masked last 4 card digits, terminal ID, method, exact printed local transaction_time (including seconds when visible), merchant_city, merchant_postcode, explicitly printed merchant_country, and labelled merchant_identifier (merchant establishment or merchant ID, never a bank account). Capture authorization_code separately from transaction_reference: authorization labels such as No AUTO, AUTH, approval code or authorisation number are NOT transaction references. Preserve the entire printed transaction reference including leading zeros and spaces; an unlabelled candidate must have uncertain region evidence. Never treat a POS reference as invoice_number. If the receipt does not identify the underlying purchase, do not infer a city tax or other expense from the merchant alone. Inspect every line of the receipt before returning null. For transaction_status preserve the exact printed outcome, including a debit marker (DÉBIT/DEBIT) distinct from a generic card method; never substitute approved for a debit marker. Capture approved/declined/refunded/unknown ONLY if explicitly printed; a visible decline, void, reversal or refund takes precedence over a debit marker: never infer successful payment from a receipt being approved by a human. Never store full card numbers, account numbers, expiry, or cardholder names in fields or notes.",
   supplier_statement:"Summary of supplier invoices. Never interpret a statement as several new bills.",
   generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal."
 };
@@ -442,9 +442,9 @@ function parseFuelQuantity(value){
 // Source OCR and operator-corrected strings are NEVER silently overwritten.
 const NORMALIZATION_VERSION="1.2";
 const ISO_CURRENCIES=new Set(("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW").split(" "));
-const NUMERIC_FIELDS=new Set(["reported_quantity","grand_total","subtotal","vat_total","unit_price","net_amount","vat_amount","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
+const NUMERIC_FIELDS=new Set(["reported_quantity","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount","trip_duration_minutes","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
 const MONETARY_FIELDS=new Set(["grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount"]);
-const COUNT_FIELDS=new Set(["night_count","number_of_nights","meal_count","item_count","meter_start","meter_finish"]);
+const COUNT_FIELDS=new Set(["trip_duration_minutes","night_count","number_of_nights","meal_count","item_count","meter_start","meter_finish"]);
 const DATE_FIELDS=new Set(["issue_date","due_date","delivery_date","service_date","document_date","check_in_date","check_out_date","stay_start","stay_end","parking_start","parking_end"]);
 function canonicalCurrency(raw){
   const input=String(raw??"").normalize("NFKC").trim();
@@ -525,6 +525,7 @@ const EVIDENCE_LABELS={
   subtotal:["subtotal","sub total","net total","total net","total excl vat","total excluding vat","total ht","montant ht","total fara tva","baza impozabila","nettobetrag","zwischensumme","base imponible"],
   vat_total:["vat","vat total","total vat","tax total","total tax","tva","total tva","montant tva","valoare tva","mwst","mehrwertsteuer","umsatzsteuer","iva","total iva"],
   net_amount:["net","net amount","line net","line net amount","amount excl vat","montant ht","valoare fara tva","netto","importe neto"],
+  gross_amount:["gross","gross amount","line gross","amount incl vat","montant ttc","prix ttc","valoare cu tva","brutto"],
   vat_amount:["vat","vat amount","tax amount","tva","montant tva","valoare tva","mwst","iva"],
   vat_rate:["vat rate","tax rate","taux tva","cota tva","steuersatz","tipo iva"],
   quantity:["quantity","qty","quantite","cantitate","menge","cantidad"],
@@ -1508,6 +1509,13 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   if(rows.some(r=>r.gross_amount!=null&&String(r.gross_amount).trim())){
     money("invoice_line_gross_sum",total,sum(rows.map(r=>number(r.gross_amount))),["grand_total",...rows.map((_,i)=>"lines["+i+"].gross_amount")],.05,[],currency);
     rows.forEach((r,i)=>money("line_net_plus_vat",number(r.gross_amount),sum([number(r.net_amount),number(r.vat_amount)]),["lines["+i+"].gross_amount","lines["+i+"].net_amount","lines["+i+"].vat_amount"],.05,[],currency));
+  }
+  if(profile==="taxi_receipt"){
+    const clock=v=>{const m=String(v??"").match(/^(\d{1,2}):(\d{2})$/);return m&&+m[1]<24&&+m[2]<60?+m[1]*60 + +m[2]:null;};
+    const start=clock(doc.trip_departure_time),end=clock(doc.trip_arrival_time);
+    if(doc.trip_duration_minutes!=null)money("taxi_duration",number(doc.trip_duration_minutes),start!==null&&end!==null&&end>=start?end-start:null,["trip_departure_time","trip_arrival_time","trip_duration_minutes"],0,[],null,true);
+    const rate=String(doc.tax_rate??"").trim();const pct=rate.endsWith("%")?number(rate.slice(0,-1)):null;
+    if(valid(pct)&&pct>=0&&pct<=100)money("taxi_printed_vat_rate",vat,valid(subtotal)?subtotal*pct/100:null,["subtotal","tax_rate","vat_total"],.01,[],currency);
   }
   rows.forEach((row,i)=>{
     const p="lines["+i+"].",quantity=canonicalLineMeasure(row.quantity,"quantity"),
@@ -2525,7 +2533,7 @@ const COMPLETENESS_PROFILE_FIELDS={
   generic_invoice:["invoice_number","subtotal","vat_total","due_date"],
   fuel_invoice:["invoice_number","fuel_quantity","fuel_unit","aircraft_registration","flight_number","airport_icao","service_date"],
   handling_invoice:["invoice_number","aircraft_registration","flight_number","airport_icao","service_date"],
-  taxi_receipt:["service_date","licensing_municipality","merchant_city","merchant_postcode","trip_departure_time","trip_arrival_time","trip_distance_km","route_from","route_to"],
+  taxi_receipt:["service_date","licensing_municipality","merchant_city","merchant_postcode","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate","route_from","route_to"],
   city_tax_receipt:["property_name","night_count","tax_rate"],
   catering_bill:["service_date","delivery_location","flight_number","aircraft_registration"],
   hotel_bill:["check_in_date","check_out_date","number_of_nights","booking_reference","property_city"],
@@ -3580,9 +3588,10 @@ async function approve(req,principal){
   if(data.document_type==="fuel_release"&&checked.delivery_date&&
     approvedNormalized.issues.some(i=>i.field_path==="delivery_date"))
     return error("Enter the verified delivery date in YYYY-MM-DD format before approval.",409);
-  if(source.review_metadata?.classification?.profile==="payment_slip"&&checked.issue_date&&
+  if(["payment_slip","taxi_receipt"].includes(source.review_metadata?.classification?.profile)&&checked.issue_date&&
     approvedNormalized.issues.some(i=>i.field_path==="issue_date"))
     return error("Confirm the actual transaction date in YYYY-MM-DD format before approval.",409);
+  if(source.review_metadata?.classification?.profile==="taxi_receipt"&&checked.service_date&&approvedNormalized.issues.some(i=>i.field_path==="service_date"))return error("Confirm the actual travel date in YYYY-MM-DD format before approval.",409);
   for(const item of source.review_metadata?.completeness_audit?.recovered||[]){
     if(!operatorVerified.has(item.field_path))return error("Verify recovered field before approval: "+item.field_path+".",409);
   }
@@ -4015,7 +4024,7 @@ async function organizeDocument(req,principal){
 function cardPaymentMethod(raw){
   const value=String(raw||"").normalize("NFKC").trim().toLowerCase()
     .replace(/\s+/g," ");
-  return /^(?:card|card payment|paid by card|bank card|credit card|debit card|pos|pos card|visa|visa debit|visa credit|mastercard|master card|maestro|amex|american express|revolut|carte|card bancar|plata cu cardul)$/.test(value);
+  return /^(?:card|card payment|paid by card|bank card|credit card|debit card|pos|pos card|visa|visa debit|visa credit|mastercard|master card|maestro|amex|american express|revolut|carte|card bancar|plata cu cardul|carte bancaire|carte de debit|carte de crédit)$/.test(value);
 }
 function printedCardPayment(doc){
   if(!cardPaymentMethod(doc?.payment_method))return false;
@@ -4049,6 +4058,12 @@ function financialDay(record){
 function financialTransactionStatus(record){
   const raw=String(record?.reviewed_data?.transaction_status||"").trim().toLowerCase();
   if(/^(?:approved|successful|success|completed|accepted)$/.test(raw))return "confirmed";
+  // DEBIT alone is not evidence of success. Require a reviewed POS receipt,
+  // affirmative authorization, verified masked-card evidence and explicit operator confirmation of the debit status.
+  const d=record?.reviewed_data||{},meta=record?.review_metadata||{};
+  if(record?.state==="approved"&&financialProfile(record)==="payment_slip"&&/^(?:débit|debit)$/.test(raw)&&
+    cardPaymentMethod(d.payment_method)&&/^[A-Z0-9]{4,12}$/i.test(String(d.authorization_code||""))&&eligibleCardLast4(record)&&
+    (meta.field_provenance||[]).some(p=>p.field_path==="transaction_status"&&p.source==="operator_verified"&&p.action!=="absent"))return "confirmed";
   if(/^(?:declined|failed|failure|rejected|void|voided|cancelled|canceled|refunded)$/.test(raw))return "failed";
   return "unverified";
 }
