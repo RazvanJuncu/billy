@@ -227,7 +227,7 @@ const INSTRUCTIONS =
   "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
   "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
-  "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. " +
+  "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. In region transcription, prefer the exact field value including its printed unit; the crop may contain the label for context. Never include another field or infer digits. " +
   "For fuel release: extract meter_start and meter_finish as numbers transcribed directly from the visible meter; never derive unreadable meter digits from arithmetic. " +
   "If digits are faint, ambiguous, or only guessed, use null and clearly describe the uncertainty. " +
   "For fuel release, also extract the optional fuel_density (include the visible unit, never assume it), density_temperature, fuel_temperature, delivered_volume_temperature, reported_quantity, reported_quantity_unit, reported_quantity_temperature, aircraft_type, batch_number, departure_airport, destination, fuel_quantity_words. Reported quantity is a separate reference-temperature or mass reading, NOT the delivered quantity. Preserve the literal unit even if it looks wrong; use null if absent. Temperatures must include explicit °C or °F from the reading or heading; only assign a reference temperature if the document explicitly applies it to that measurement. For each present fuel measurement and unit provide its own localized region and alternate readings; never infer a mass, density unit, or temperature basis from arithmetic. Preserve handwritten words exactly, not their translation. " +
@@ -501,6 +501,65 @@ function canonicalNumber(raw){
     return {value:null,status:"invalid",reason:"Number exceeds supported safe range."};
   return {value,status:"ok"};
 }
+// Typed evidence matching: preserve the entire original transcription, but
+// compare its value rather than treating a printed label as an OCR error.
+// Only role-specific, known labels may be removed; the remaining value must
+// pass the caller's full-string parser. Never cherry-pick a number from a row.
+const EVIDENCE_LABELS={
+  meter_start:["meter start","start meter","meter before","before fuelling","before fueling","avant plein","avant remplissage","index initial","debut compteur","contor initial","index initial contor","zahlerstand vorher","zaehlerstand vorher","contador inicial","lectura inicial"],
+  meter_finish:["meter finish","meter end","end meter","meter after","after fuelling","after fueling","apres plein","apres remplissage","index final","fin compteur","contor final","zahlerstand nachher","zaehlerstand nachher","contador final","lectura final"],
+  delivered_quantity:["delivered quantity","total delivered","delivered volume","quantity delivered","fuel delivered","volume livre","quantite livree","volume total livre","cantitate livrata","volum livrat","gelieferte menge","abgabemenge","cantidad entregada","volumen entregado"],
+  meter_difference:["difference","meter difference","difference compteur","diferenta","diferenta contor","zahlerdifferenz","diferencia"],
+  quantity_unit:["unit","quantity unit","unit of measure","unite","unite de mesure","unitate","unitate de masura","einheit","unidad"],
+  meter_difference_unit:["unit","meter difference unit","unite","unitate","einheit","unidad"],
+  reported_quantity:["reported quantity","reference quantity","reference volume","quantite de reference","cantitate de referinta"],
+  reported_quantity_unit:["unit","reference quantity unit","reported quantity unit","unite","unitate"],
+  fuel_density:["density","fuel density","densite","densitate","dichte","densidad"],
+  fuel_temperature:["fuel temperature","temperature carburant","temperatura carburantului","kraftstofftemperatur"],
+  density_temperature:["density temperature","density reference temperature","temperature de reference densite"],
+  delivered_volume_temperature:["delivered volume temperature","delivered volume reference temperature"],
+  reported_quantity_temperature:["reported quantity temperature","reference quantity temperature"],
+  fuel_quantity_words:["quantity in words","fuel quantity in words","volume in words","quantite en lettres","cantitate in litere"],
+  grand_total:["total","grand total","total amount","amount due","total due","total incl vat","total including vat","total ttc","montant ttc","net a payer","total general","total de plata","total cu tva","gesamtbetrag","bruttobetrag","endbetrag","total a pagar","importe total"],
+  subtotal:["subtotal","sub total","net total","total net","total excl vat","total excluding vat","total ht","montant ht","total fara tva","baza impozabila","nettobetrag","zwischensumme","base imponible"],
+  vat_total:["vat","vat total","total vat","tax total","total tax","tva","total tva","montant tva","valoare tva","mwst","mehrwertsteuer","umsatzsteuer","iva","total iva"],
+  net_amount:["net","net amount","line net","line net amount","amount excl vat","montant ht","valoare fara tva","netto","importe neto"],
+  vat_amount:["vat","vat amount","tax amount","tva","montant tva","valoare tva","mwst","iva"],
+  vat_rate:["vat rate","tax rate","taux tva","cota tva","steuersatz","tipo iva"],
+  quantity:["quantity","qty","quantite","cantitate","menge","cantidad"],
+  unit_price:["unit price","price per unit","prix unitaire","pret unitar","einzelpreis","precio unitario"],
+  currency:["currency","devise","moneda","waehrung","wahrung"],
+  issue_date:["date","issue date","invoice date","date facture","date de facture","date emission","data emiterii","data facturii","rechnungsdatum","fecha factura"],
+  due_date:["due date","payment due","date echeance","echeance","data scadentei","scadenta","faelligkeitsdatum","falligkeitsdatum","fecha vencimiento"],
+  delivery_date:["date","delivery date","fuel delivery date","date livraison","date de livraison","data livrarii","lieferdatum","fecha entrega"],
+  service_date:["date","service date","date prestation","data serviciului","leistungsdatum"],
+  document_date:["date","document date","date document","data documentului","belegdatum"],
+  fueling_arrival_time:["arrival","arrival time","arrivee"],
+  fueling_start_time:["start","start time","fuelling start","fueling start","debut plein"],
+  fueling_end_time:["finish","end time","fuelling finish","fueling finish","fin de plein"]
+};
+function evidenceValueMatches(path,raw,parse,expected){
+  if(typeof raw!=="string"||expected===null||expected===undefined)return false;
+  const text=raw.normalize("NFKC").trim();
+  if(!text)return false;
+  const key=path.replace(/^lines\[\d+\]\./,"");
+  const fold=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/[\s:_–—-]+/g," ").trim();
+  const labels=EVIDENCE_LABELS[key]||[];
+  // A bilingual label is allowed only if both halves identify this same role.
+  // No digits, arbitrary words, or other field labels may be discarded.
+  const allowed=prefix=>{
+    const p=prefix.trim().replace(/[:=\s]+$/,"");
+    const parts=p.match(/^([^()]+?)\s*\(([^()]+)\)$/);
+    return parts?labels.includes(fold(parts[1]))&&labels.includes(fold(parts[2])):labels.includes(fold(p));
+  };
+  if(parse(text)===expected)return true;
+  for(let i=1;i<text.length;i++){
+    if(!/[\s:=]/.test(text[i-1]))continue;
+    const prefix=text.slice(0,i),value=text.slice(i).trim();
+    if(value&&allowed(prefix)&&parse(value)===expected)return true;
+  }
+  return false;
+}
 // Resolve separator ambiguity only when the printed integer meters independently
 // corroborate one candidate. Never change the literal source or invent a reading.
 function contextualFuelQuantity(doc,regions=[]){
@@ -520,11 +579,11 @@ function contextualFuelQuantity(doc,regions=[]){
   const words=fuelWords(doc.fuel_quantity_words);
   if(words&&(words.value!==grouped||(words.unit&&words.unit!=="L")))return null;
   const equivalent=(path,value)=>{
-    if(path==="quantity_unit")return canonicalUnit(value).value==="L";
+    if(path==="quantity_unit")return evidenceValueMatches(path,value,v=>canonicalUnit(v).value,"L");
     if(path==="delivered_quantity"){
-      const v=split(value);return !!v&&v[1]===m[1]&&v[3]===m[3]&&v[2]===m[2];
+      return evidenceValueMatches(path,value,v=>{const parts=split(v);return parts?parts[1]+parts[2]+parts[3]:null;},m[1]+m[2]+m[3]);
     }
-    return meter(value)===(path==="meter_start"?start:finish);
+    return evidenceValueMatches(path,value,meter,path==="meter_start"?start:finish);
   };
   // Explicit uncertainty or conflicting source transcriptions still require review.
   for(const path of ["delivered_quantity","meter_start","meter_finish","quantity_unit"]){
@@ -564,7 +623,10 @@ function printedMeterDifference(doc,regions=[]){
   if(proof&&grouped&&u==="L"&&Number(grouped[1]+grouped[3])===proof.value){
     const rows=regions.filter(r=>r.field_path==="meter_difference");
     if(rows.length&&rows.every(r=>r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&
-      [number,text].includes(String(r.transcription??"").trim())))
+      evidenceValueMatches("meter_difference",r.transcription,v=>{
+        const m=String(v).trim().match(/^(\d{1,3}[.,]\d{3})(?:\s*(LT|LTR|L|litres?|liters?))?$/i);
+        return m&&(!m[2]||canonicalUnit(m[2]).value===u)?m[1]:null;
+      },number)))
       return {value:proof.value,status:"ok",unit:u,resolution:"fuel_meter_thousands_separator"};
   }
   return n;
@@ -643,7 +705,7 @@ function fuelSameDayDate(raw,regions,referenceDay){
   const candidates=[iso(a,b),iso(b,a)];
   if(!candidates.includes(referenceDay)||canonicalDate(referenceDay).status!=="ok")return null;
   const rows=(regions||[]).filter(r=>r.field_path==="delivery_date");
-  const equivalent=v=>String(v??"").normalize("NFKC").trim().replace(/\s+/g," ")===read.replace(/\s+/g," ");
+  const equivalent=v=>evidenceValueMatches("delivery_date",v,x=>String(x).trim().replace(/\s+/g," "),read.replace(/\s+/g," "));
   if(!rows.length||!rows.every(r=>Number.isInteger(r.page)&&r.page>0&&Array.isArray(r.box_2d)&&r.box_2d.length===4&&
     r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1]&&
     r.visual_clarity==="clear"&&equivalent(r.transcription)&&Array.isArray(r.alternate_readings)&&r.alternate_readings.every(equivalent)))return null;
@@ -741,7 +803,7 @@ function fuelMeasurementProof(doc,regions=[]){
     ["printed","handwritten","mixed"].includes(r.script_type);
   const source=(path,parse,expected)=>{
     const rows=regions.filter(r=>r.field_path===path);
-    return rows.length>0&&rows.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&parse(r.transcription)===expected);
+    return rows.length>0&&rows.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&evidenceValueMatches(path,r.transcription,parse,expected));
   };
   const numericPaths=["delivered_quantity","fuel_density","reported_quantity"];
   const distinctNumericSources=numericPaths.every((path,i)=>numericPaths.slice(i+1).every(other=>
@@ -811,7 +873,7 @@ function corroborateReportedMassUnit(doc,regions){
   for(const [path,parse,value] of observations){
     const evidence=rows(path);
     if(!evidence.length||!evidence.every(r=>localized(r)&&r.visual_clarity==="clear"&&
-      Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&parse(r.transcription)===value))return null;
+      Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&evidenceValueMatches(path,r.transcription,parse,value)))return null;
     operands.push(...evidence.map(r=>({path,...r})));
   }
   const unitRows=rows("reported_quantity_unit");
@@ -825,7 +887,7 @@ function corroborateReportedMassUnit(doc,regions){
       const parse=path==="quantity_unit"?canonicalUnit:canonicalFuelTemperature;
       const target=parse(doc[path]).value;
       const evidence=rows(path);
-      return target!==null&&evidence.length>0&&evidence.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&parse(r.transcription).value===target);
+      return target!==null&&evidence.length>0&&evidence.every(r=>localized(r)&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&evidenceValueMatches(path,r.transcription,v=>parse(v).value,target));
     });
   if(competingLitres&&!referenceProof)return null;
   if(!unitRows.length||!unitRows.some(r=>r.visual_clarity==="slight_uncertainty")||
@@ -1097,8 +1159,8 @@ function contextualInvoiceDueDate(document,regions,profile){
   if(expected.value<start.value||alternative.value>=start.value)return null;
   const source=(path,value)=>{const matches=regions.filter(r=>r.field_path===path);
     return matches.length&&matches.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
-      String(r.transcription??"").trim()===value&&Array.isArray(r.alternate_readings)&&
-      r.alternate_readings.every(a=>String(a).trim()===value)&&Number.isInteger(r.page)&&r.page>0&&
+      evidenceValueMatches(path,r.transcription,v=>String(v).trim(),value)&&Array.isArray(r.alternate_readings)&&
+      r.alternate_readings.every(a=>evidenceValueMatches(path,a,v=>String(v).trim(),value))&&Number.isInteger(r.page)&&r.page>0&&
       Array.isArray(r.box_2d)&&r.box_2d.length===4&&r.box_2d.every(x=>Number.isInteger(x)&&x>=0&&x<=1000)&&
       r.box_2d[2]>r.box_2d[0]&&r.box_2d[3]>r.box_2d[1])?matches:[];};
   const anchors=source("issue_date",anchor),targets=source("due_date",raw);
@@ -1549,7 +1611,7 @@ function mathematicalConfidence(doc,type,profile,regions,warnings,normalized,rep
         !["printed","handwritten","mixed"].includes(r.script_type)||
         !Array.isArray(r.alternate_readings)||r.alternate_readings.length>0||
         !Number.isInteger(r.page)||!Array.isArray(b)||b.length!==4||b.some(x=>!Number.isInteger(x)||x<0||x>1000)||b[2]<=b[0]||b[3]<=b[1]||
-        parse(path,r.transcription)!==value;
+        !evidenceValueMatches(path,r.transcription,v=>parse(path,v),value);
     }))return null;
     return {path,value,regions:matches};
   };
@@ -2340,18 +2402,18 @@ const DATE_VISUAL_SCHEMA={
 // A legible numeric slash date can have two valid interpretations. A second
 // visual transcription cannot settle the convention. Preserve normalization's
 // ambiguity and operator review; never infer day/month order or rewrite dates.
-function clearSemanticSlashDate(value,regions,normalized){
+function clearSemanticSlashDate(value,regions,normalized,path="delivery_date"){
   if(normalized.status!=="ambiguous")return false;
   const text=value.trim();
-  const match=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  const match=text.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{4})$/);
   if(!match)return false;
-  const day=+match[1],month=+match[2],year=+match[3];
+  const day=+match[1],month=+match[3],year=+match[4];
   if(day<1||day>12||month<1||month>12||year<1900||year>2100)return false;
   return regions.length>0&&regions.every(r=>
     r.visual_clarity==="clear"&&r.script_type==="printed"&&
-    typeof r.transcription==="string"&&r.transcription.trim()===text&&
+    evidenceValueMatches(path,r.transcription,v=>String(v).trim(),text)&&
     Array.isArray(r.alternate_readings)&&
-    r.alternate_readings.every(a=>typeof a==="string"&&a.trim()===text));
+    r.alternate_readings.every(a=>evidenceValueMatches(path,a,v=>String(v).trim(),text)));
 }
 function suspiciousDateFields(fields,regions,timing=null){
   const requests=[];
@@ -2362,7 +2424,7 @@ function suspiciousDateFields(fields,regions,timing=null){
     if(!evidence)continue;
     const printed=typeof evidence.transcription==="string"?evidence.transcription.trim():"";
     const normalized=canonicalDate(value),printedNormalized=canonicalDate(printed);
-    if(clearSemanticSlashDate(value,regions.filter(r=>r.field_path===field),normalized)){
+    if(clearSemanticSlashDate(value,regions.filter(r=>r.field_path===field),normalized,field)){
       timing?.count("date_semantic_review_only");
       continue;
     }

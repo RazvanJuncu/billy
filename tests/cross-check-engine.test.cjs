@@ -263,3 +263,22 @@ test("Fuel reading recovery does not erase competing digits, overwrite existing 
   const naked={fuel_temperature:null,handwritten_entries:[{label:"Fuel temperature",transcription:"5°",legibility:"clear"}]};
   assert.equal(recover(naked,[]).length,0);
 });
+
+test("Labeled source evidence is typed, not a substring match; supports fuel and financial documents",()=>{
+  const doc={meter_start:"17.596.828",meter_finish:"17.598.728",delivered_quantity:"1.900",quantity_unit:"Litre",meter_difference:"1.900",meter_difference_unit:"LT"};
+  const labels={meter_start:"Avant Plein (Before Fuelling) 17.596.828",meter_finish:"Après plein (After Fuelling) 17.598.728",delivered_quantity:"Volume Livré (Total Delivered) 1.900 Litre",quantity_unit:"Litre",meter_difference:"Différence (Difference) 1.900 LT"};
+  const regions=Object.entries(labels).map(([field_path,transcription])=>({field_path,transcription,visual_clarity:"clear",alternate_readings:[]}));
+  assert.equal(ctx.normalize(doc,"fuel_release","fuel_release",regions).values.delivered_quantity,1900);
+  assert.equal(ctx.normalize(doc,"fuel_release","fuel_release",regions).values.meter_difference,1900);
+  assert.ok(ctx.run(doc,"fuel_release","fuel_release",[],regions).checks.every(c=>c.status==="consistent"));
+  for(const transcription of ["Requested quantity 1.900 Litre","Total delivered 1.900 kg","Total delivered 1.900 Litre 19.00","Total delivered 11.900 Litre"]){
+    const changed=regions.map(r=>r.field_path==="delivered_quantity"?{...r,transcription}:r);
+    assert.equal(ctx.normalize(doc,"fuel_release","fuel_release",changed).values.delivered_quantity,undefined,transcription);
+  }
+  const path="vat_total";
+  const invoiceRegions=mcaRegions(mcaDoc,[path]).map(r=>r.field_path===path?{...r,transcription:"Total TVA 20.94 RON"}:r);
+  assert.ok(has(promotions(mcaDoc,invoiceRegions),path));
+  for(const transcription of ["Subtotal 20.94 RON","Total TVA 20.94 EUR","Total TVA 20.94 RON 99.70"]){
+    assert.ok(!has(promotions(mcaDoc,invoiceRegions.map(r=>r.field_path===path?{...r,transcription}:r)),path),transcription);
+  }
+});
