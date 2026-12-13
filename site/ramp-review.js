@@ -531,7 +531,7 @@
     const allResolved=()=>state.size>0&&(!categoryAllowed||!!reviewedCategory)&&[...state.values()]
       .every(entry=>entry.level==="green"||entry.level==="blue");
     // Preserve all client confirmations only as metadata. They are not OCR confidence.
-    const readyToApprove=()=>!busy&&!groupBlocked&&allResolved();
+    const readyToApprove=()=>!busy&&allResolved()&&!groupBlocked;
     window.BillyReview.canApprove=readyToApprove;
     window.BillyReview.rampAudit=()=>({
       ai_recheck_count:0, // No post-confirmation AI review; deferred checks have their own backend audit.
