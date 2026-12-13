@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const read=p=>fs.readFileSync(path.join(__dirname,"..",p),"utf8");
 const edge=read("supabase/functions/billy-vision/index.ts"),ctx={};
 vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
-  "\nthis.number=canonicalNumber;this.parse=parseAmount;this.normalize=normalizeDocument;this.check=documentCrossChecks;this.tax=taxIdAssessment;this.move=reconcileHandlingMovement;this.station=handlingStationCandidate;this.markerRequests=missingVatMarkerRegions;this.recoverMarkers=applyRecoveredVatMarkers;",ctx);
+  "\nthis.number=canonicalNumber;this.parse=parseAmount;this.normalize=normalizeDocument;this.check=documentCrossChecks;this.tax=taxIdAssessment;this.move=reconcileHandlingMovement;this.station=handlingStationCandidate;this.shareUnits=sharedQuantityUnitRegions;this.markerRequests=missingVatMarkerRegions;this.recoverMarkers=applyRecoveredVatMarkers;",ctx);
 test("Strict Swiss grouped amounts work in the canonical parser and legacy fuel amount path",()=>{
   for(const raw of ["1'241.80","1’241.80","1ʼ241.80","CHF 1'241.80","1'241.80 CHF","1 241,80","1.241,80","1,241.80"]){
     assert.equal(ctx.number(raw).value,1241.8,raw);
@@ -146,4 +146,43 @@ test("A localized POS transaction date provides a canonical payment date without
   assert.equal(ctx.normalize(d,"invoice","payment_slip",[]).values.payment_date,undefined);
   assert.equal(ctx.normalize(d,"invoice","handling_invoice",r).values.payment_date,undefined);
   assert.equal(ctx.normalize({...d,payment_date:"02.12.2026"},"invoice","payment_slip",r).values.payment_date,"2026-12-02");
+});
+
+test("Parenthesized VAT percentage header supports nearby aligned right-hand cells, not distant columns",()=>{
+ const lines=[0.74,42.4,7.82,314.9,9.5,11,28,760].map(x=>({net_amount:String(x),vat_rate:"0"}));
+ const d={vat_column_heading:"VAT (%)",currency:"EUR",subtotal:"1174.36",vat_total:"0",grand_total:"1174.36",vat_summary_treatment:"Excluded",vat_excluded_base:"1174.36",lines};
+ const r=[vatRegion("vat_column_heading","VAT (%)",[456,845,466,888]),...lines.map((l,i)=>vatRegion("lines["+i+"].vat_rate","0",[474+i*15,902,483+i*15,912])),vatRegion("vat_summary_treatment","Excluded",[620,600,632,660]),vatRegion("vat_excluded_base","1174.36",[620,670,632,740])];
+ const n=ctx.normalize(d,"invoice","handling_invoice",r);
+ assert.equal(n.issues.filter(i=>i.code==="rate_unit_missing").length,0);
+ assert.ok(n.line_items.every(l=>l.values.vat_rate===0));
+ assert.equal(n.values.vat_document_treatment,"excluded");
+ assert.equal(ctx.normalize({...d,vat_excluded_base:"100"},"invoice","handling_invoice",r).values.vat_document_treatment,undefined);
+ const distant=r.map(x=>x.field_path.endsWith(".vat_rate")?{...x,box_2d:[x.box_2d[0],980,x.box_2d[2],990]}:x);
+ assert.equal(ctx.normalize(d,"invoice","handling_invoice",distant).issues.filter(i=>i.code==="rate_unit_missing").length,8);
+});
+test("Unlocalized issuer country does not block independent airport, tax and month-name date corroboration",()=>{
+ const d={issue_date:"01/12/2026",payment_date:"01/12/2026",merchant_country:"FRANCE",supplier_tax_id:"FR77453630642",airport_icao:"LFLB",arrival_datetime:"01 Dec 2026 15:59z",departure_datetime:"01 Dec 2026 17:00z",transaction_status:"PAID",payment_amount:"1174.36",grand_total:"1174.36"};
+ const r=Object.keys(d).filter(k=>k!=="merchant_country").map(k=>vatRegion(k,d[k],[100,100,120,200]));
+ const n=ctx.normalize(d,"invoice","handling_invoice",r);
+ assert.equal(n.values.issue_date,"2026-12-01");
+ assert.equal(n.values.payment_date,"2026-12-01");
+ assert.equal(ctx.normalize({...d,merchant_country:"United States"},"invoice","handling_invoice",r).values.issue_date,undefined);
+ assert.equal(ctx.normalize({...d,transaction_status:null},"invoice","handling_invoice",r).values.payment_date,undefined);
+});
+test("Directional callsigns and agreeing printed airport code pairs stay distinct",()=>{
+ const n=ctx.normalize({arrival_flight_number:"MYJ794",departure_flight_number:"MYJ828",arrival_airport:"LSZR - ACH - Altenrhein",departure_destination:"LRSB - SBZ - Sibiu/Turnisor"},"invoice","handling_invoice");
+ assert.equal(n.values.arrival_flight_number,"MYJ794");
+ assert.equal(n.values.departure_flight_number,"MYJ828");
+ assert.equal(n.values.arrival_airport,"LSZR");
+ assert.equal(n.values.departure_destination,"LRSB");
+});
+test("Shared quantity and unit evidence needs exact numeric and unit agreement",()=>{
+ const d={reported_quantity:"1483",reported_quantity_unit:"L",delivered_quantity:"1471",quantity_unit:"L"};
+ const r=[vatRegion("reported_quantity","1483L",[645,749,663,883]),vatRegion("delivered_quantity","1471L",[620,749,639,882])];
+ const shared=ctx.shareUnits(d,r,"fuel_release");
+ assert.equal(shared.length,2);
+ assert.equal(shared.find(x=>x.field_path==="reported_quantity_unit").transcription,"1483L");
+ assert.equal(ctx.shareUnits({...d,reported_quantity_unit:"kg"},r,"fuel_release").length,1);
+ assert.equal(ctx.shareUnits(d,[...r,vatRegion("reported_quantity_unit","kg",[645,749,663,883])],"fuel_release").length,1);
+ assert.equal(ctx.shareUnits({...d,reported_quantity:"1484"},r,"fuel_release").length,1);
 });

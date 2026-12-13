@@ -2,7 +2,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const invoiceFieldKeys = [["supplier_name","Supplier"],["supplier_tax_id","Supplier tax ID"],["customer_name","Customer"],["customer_tax_id","Customer tax ID"],["supplier_email","Supplier email"],["invoice_number","Invoice #"],["issue_date","Issue date"],["due_date","Due date"],["payment_date","Payment date"],["currency","Currency"],["subtotal","Subtotal"],["vat_total","VAT total"],["grand_total","Grand total"]];
+const invoiceFieldKeys = [["supplier_name","Supplier"],["supplier_tax_id","Supplier tax ID"],["customer_name","Customer"],["customer_tax_id","Customer tax ID"],["supplier_email","Supplier email"],["invoice_number","Invoice #"],["issue_date","Issue date"],["due_date","Due date"],["payment_date","Payment date"],["currency","Currency"],["subtotal","Subtotal"],["vat_total","VAT total"],["vat_summary_treatment","Printed VAT classification"],["vat_excluded_base","Excluded VAT base"],["grand_total","Grand total"]];
 const paymentEvidenceFields=[
   ["payment_method","Payment method"],["payment_amount","Amount paid / debited"],["payment_evidence","Printed payment evidence"],["invoice_issuer","Invoice issuer"],["issuer_tax_id","Issuer tax ID"],["commercial_brand","Brand"],["card_last4","Card ending"],
   ["card_brand","Card brand"],["transaction_reference","Payment reference"],
@@ -21,7 +21,7 @@ const invoiceProfiles={
     ["fuel_density","Fuel density"]],entries:"Fuel / invoice line items"},
   handling_invoice:{title:"Handling Invoice",fields:[...invoiceFieldKeys,
     ["aircraft_registration","Registration"],["flight_number","Flight"],
-    ["airport_icao","Airport (ICAO)"],["service_date","Service date"],["aircraft_type","Aircraft type"],["service_reference","Handling reference"],["arrival_airport","Inbound origin"],["departure_destination","Outbound destination"],["arrival_datetime","Arrival (printed time)"],["departure_datetime","Departure (printed time)"],["arrival_pax","Arrival PAX"],["departure_pax","Departure PAX"],["outstanding_balance","Outstanding balance"]],entries:"Handling charges"},
+    ["airport_icao","Airport (ICAO)"],["service_date","Service date"],["aircraft_type","Aircraft type"],["service_reference","Handling reference"],["arrival_airport","Inbound origin"],["departure_destination","Outbound destination"],["arrival_flight_number","Inbound callsign"],["departure_flight_number","Outbound callsign"],["arrival_datetime","Arrival (printed time)"],["departure_datetime","Departure (printed time)"],["arrival_pax","Arrival PAX"],["departure_pax","Departure PAX"],["outstanding_balance","Outstanding balance"]],entries:"Handling charges"},
   taxi_receipt:{title:"Taxi Receipt",fields:[...receiptFields,
     ["service_date","Travel date"],["route_from","From"],["route_to","To"],["pickup_city","Pickup city"],["dropoff_city","Drop-off city"],["pickup_country","Pickup country (printed)"],["dropoff_country","Drop-off country (printed)"],
     ["payment_method","Payment method"],["merchant_city","Merchant city"],["merchant_postcode","Postcode"],["merchant_country","Country (printed)"],["licensing_municipality","Licensing municipality"],["trip_departure_time","Departure (local)"],["trip_arrival_time","Arrival (local)"],["trip_distance_km","Trip distance (km)"],["trip_duration_minutes","Printed trip duration (minutes)"],["tax_rate","VAT rate"],["subtotal","Net total"],["vat_total","VAT total"]],entries:"Transport charges"},

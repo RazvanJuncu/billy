@@ -17,7 +17,7 @@
     supplier_name:"Supplier",supplier_tax_id:"Supplier tax ID",invoice_issuer:"Invoice issuer",issuer_tax_id:"Issuer tax ID",commercial_brand:"Brand",
     customer_name:"Customer",customer_tax_id:"Customer tax ID",supplier_email:"Supplier email",invoice_number:"Invoice number",
     issue_date:"Issue date",due_date:"Due date",payment_date:"Payment date",currency:"Currency",
-    subtotal:"Subtotal",vat_total:"Tax",grand_total:"Grand total",
+    subtotal:"Subtotal",vat_total:"Tax",vat_summary_treatment:"Printed VAT classification",vat_excluded_base:"Excluded VAT base",grand_total:"Grand total",
     payment_method:"Payment method",payment_amount:"Amount paid / debited",payment_evidence:"Printed payment evidence",card_last4:"Card ending",
     card_brand:"Card brand",transaction_reference:"Payment reference",
     transaction_status:"Payment outcome",transaction_type:"Transaction type",authorization_code:"Authorization code",transaction_time:"Transaction time (local)",terminal_id:"Terminal ID",merchant_identifier:"Merchant identifier",bank_reference:"Bank reference",pos_transaction_number:"POS transaction number",fiscal_disclaimer:"Printed fiscal disclaimer"
@@ -27,7 +27,7 @@
   const profileFields={
     fuel_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",
       service_date:"Delivery date",fuel_quantity:"Fuel volume",fuel_unit:"Fuel unit",fuel_density:"Fuel density"},
-    handling_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",service_date:"Service date",aircraft_type:"Aircraft type",service_reference:"Handling reference",arrival_airport:"Inbound origin",departure_destination:"Outbound destination",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",arrival_pax:"Arrival PAX",departure_pax:"Departure PAX",outstanding_balance:"Outstanding balance"},
+    handling_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",service_date:"Service date",aircraft_type:"Aircraft type",service_reference:"Handling reference",arrival_airport:"Inbound origin",departure_destination:"Outbound destination",arrival_flight_number:"Inbound callsign",departure_flight_number:"Outbound callsign",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",arrival_pax:"Arrival PAX",departure_pax:"Departure PAX",outstanding_balance:"Outstanding balance"},
     taxi_receipt:{service_date:"Travel date",route_from:"From",route_to:"To",pickup_city:"Pickup city",dropoff_city:"Drop-off city",pickup_country:"Pickup country (printed)",dropoff_country:"Drop-off country (printed)",payment_method:"Payment method",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",licensing_municipality:"Licensing municipality",trip_departure_time:"Departure (local)",trip_arrival_time:"Arrival (local)",trip_distance_km:"Trip distance (km)",trip_duration_minutes:"Printed trip duration (minutes)",tax_rate:"VAT rate"},
     city_tax_receipt:{property_name:"Property",guest_name:"Guest",stay_start:"Stay from",
       stay_end:"Stay to",night_count:"Taxable nights",tax_rate:"Tax rate"},
@@ -647,9 +647,9 @@
       else feedback.textContent="Review complete. Operator-verified fields are blue. Ready to approve.";
     }
     const isFuelDate=path=>type==="fuel_release"&&path==="delivery_date";
-    const dateOnlyPaths=new Set(["issue_date","due_date","delivery_date","service_date","document_date","check_in_date","check_out_date","stay_start","stay_end"]);
+    const dateOnlyPaths=new Set(["issue_date","payment_date","due_date","delivery_date","service_date","document_date","check_in_date","check_out_date","stay_start","stay_end"]);
     const isCalendarDate=path=>isFuelDate(path)||dateOnlyPaths.has(path)&&(
-      (profile==="payment_slip"&&path==="issue_date")||normalizationIssues.some(issue=>issue.field_path===path));
+      (profile==="payment_slip"&&["issue_date","payment_date"].includes(path))||normalizationIssues.some(issue=>issue.field_path===path));
     const suggestedCalendarDate=path=>{
       const canonical=normalizedData?.fields?.[path];
       return isCalendarDate(path)&&String(valueAt(doc,path)??"").trim()===canonical?.raw?
@@ -900,7 +900,7 @@
         else feedback.textContent="Enter a value using Edit, or mark it Not on document.";
         return;
       }
-      if(path==="flight_number"&&/^YR[-\s]?[A-Z]{3}$/i.test(value.normalize("NFKC").replace(/[\u2010-\u2015]/g,"-"))){
+      if(["flight_number","arrival_flight_number","departure_flight_number"].includes(path)&&/^YR[-\s]?[A-Z]{3}$/i.test(value.normalize("NFKC").replace(/[\u2010-\u2015]/g,"-"))){
         reason.hidden=false;
         reason.textContent="This is an aircraft registration, not a flight number. Enter the actual flight number, or choose Not on document.";
         return;

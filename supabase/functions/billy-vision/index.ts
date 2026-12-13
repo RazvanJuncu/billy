@@ -4,14 +4,14 @@ import "./airport-intelligence.js";
    All document data is untrusted; every org/user authorization is server-side.
 */
 // Stage 1/2: profiles are separate from invoice/fuel_release persistence types.
-const BASE_INVOICE_FIELDS = ["supplier_name","supplier_tax_id","invoice_issuer","issuer_tax_id","commercial_brand","customer_name","customer_tax_id","supplier_email","invoice_number","issue_date","due_date","payment_date","currency","subtotal","vat_total","grand_total","merchant_city","merchant_postcode","merchant_country","vat_column_heading"];
+const BASE_INVOICE_FIELDS = ["supplier_name","supplier_tax_id","invoice_issuer","issuer_tax_id","commercial_brand","customer_name","customer_tax_id","supplier_email","invoice_number","issue_date","due_date","payment_date","currency","subtotal","vat_total","grand_total","merchant_city","merchant_postcode","merchant_country","vat_column_heading","vat_summary_treatment","vat_excluded_base"];
 // Safe, nullable fields for card evidence visible on bills AND POS receipts.
 // The full PAN, expiry, IBAN and cardholder identity are never requested.
 const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
   "transaction_reference","transaction_status","transaction_type","payment_amount","payment_evidence","authorization_code","transaction_time","terminal_id","merchant_identifier","bank_reference","pos_transaction_number","fiscal_disclaimer"];
 const PROFILE_FIELDS = {
   fuel_invoice:["aircraft_registration","flight_number","airport_icao","service_date","fuel_quantity","fuel_unit","fuel_density"],
-  handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date","aircraft_type","service_reference","arrival_airport","departure_destination","arrival_datetime","departure_datetime","arrival_pax","departure_pax","outstanding_balance"],
+  handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date","aircraft_type","service_reference","arrival_airport","departure_destination","arrival_flight_number","departure_flight_number","arrival_datetime","departure_datetime","arrival_pax","departure_pax","outstanding_balance"],
   taxi_receipt:["service_date","route_from","route_to","pickup_city","dropoff_city","pickup_country","dropoff_country","payment_method","merchant_city","merchant_postcode","merchant_country","licensing_municipality","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate"],
   public_transport_ticket:["route_from","route_to","route_via","ticket_reference","ticket_valid_from","ticket_valid_until","travel_class","fare_type","transport_mode","journey_type","pickup_city","dropoff_city","pickup_country","dropoff_country","tax_rate"],
   city_tax_receipt:["property_name","guest_name","stay_start","stay_end","night_count","tax_rate"],
@@ -42,7 +42,7 @@ const NON_EXPENSE_PROFILES = ["payment_slip","supplier_statement","generic_docum
 const PROFILE_INSTRUCTIONS = {
   fuel_release:"Read the fuel delivery ticket itself; capture meters, delivered fuel and handwriting. Never derive unreadable meter digits.",
   fuel_invoice:"Fuel invoice: extract invoice totals, line items, delivered volume, unit, density, aircraft, flight and airport ONLY if printed.",
-  handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed. Keep the billed station separate from inbound origin (arrival_airport) and outbound destination (departure_destination). A movement row labelled Arrival followed by an airport code normally names the inbound origin when the issuing airport provides arrival/landing services; preserve the printed code in arrival_airport, never copy it into airport_icao. If the service station is explicitly named rather than coded, preserve its full printed name for catalog resolution. Never infer the station from a supplier address alone. Capture the handling reference as service_reference, aircraft type, separately labelled arrival/departure dates and times (preserve the printed timezone, do not infer it), respective passenger counts, and explicit net-to-pay or outstanding balance separately from the grand total. Never use a receipt transaction reference as the invoice or handling reference. A bare numeric movement identifier printed beside arrival/departure details is a service_reference candidate, not an assigned operational flight number. Keep the printed identifier and movement context in notes. Do not invent a flight number from a registration.",
+  handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed. Keep the billed station separate from inbound origin (arrival_airport) and outbound destination (departure_destination). A movement row labelled Arrival followed by an airport code normally names the inbound origin when the issuing airport provides arrival/landing services; preserve the printed code in arrival_airport, never copy it into airport_icao. If the service station is explicitly named rather than coded, preserve its full printed name for catalog resolution. Never infer the station from a supplier address alone. Capture the handling reference as service_reference, aircraft type, separately labelled inbound and outbound callsigns in arrival_flight_number and departure_flight_number respectively (never concatenate them or replace one with the other; retain a single legacy flight_number only when explicitly identified, or as the separately printed inbound identifier), separately labelled arrival/departure dates and times (preserve the printed timezone, do not infer it), respective passenger counts, and explicit net-to-pay or outstanding balance separately from the grand total. Never use a receipt transaction reference as the invoice or handling reference. A bare numeric movement identifier printed beside arrival/departure details is a service_reference candidate, not an assigned operational flight number. Keep the printed identifier and movement context in notes. Do not invent a flight number from a registration.",
   taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration (preserve exact printed minutes or hours:minutes), and single explicit VAT percentage as tax_rate in their own fields. Extract pickup_city and dropoff_city only when separately identifiable from printed route endpoints; preserve route_from/route_to verbatim, including printed airport names and codes. Capture pickup_country/dropoff_country only when printed. Do not copy the merchant address into the trip endpoints or infer a flight. Do not invent a trip location when the route is blank.",
   public_transport_ticket:"Public transport ticket (rail, metro, bus, tram or ferry): preserve exact operator, ticket_reference (complete printed ticket identifier, not article/product code or invoice number), route_from, route_to, route_via, printed validity start and end as ticket_valid_from/ticket_valid_until including local time, travel_class, fare_type, transport_mode and journey_type when shown. Validity is not proof of actual travel, payment date or departure/arrival. Leave issue_date and service_date absent unless independently printed as such. Read fare as gross_amount and grand_total, explicitly included VAT rate in tax_rate and corresponding line vat_rate; never invent net or VAT amount. For two tickets each crop has its own identity and fare.",
   city_tax_receipt:"City / tourist tax charge: extract accommodation property, guest if printed, stay dates, taxable nights, rate, amount and currency. Do not mistake the whole hotel bill for a standalone tax; never duplicate a hotel expense.",
@@ -233,7 +233,7 @@ const INSTRUCTIONS =
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
   "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
-  "For line vat_rate, transcribe the literal cell (including any printed %), not a calculated value. If it says * or another explicit exemption marker, preserve the literal marker and copy its matching exemption footnote into notes; NEVER translate an exemption marker into 0%. For a printed zero rate, preserve 0% as zero, not exempt. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead. A tiny standalone asterisk is meaningful data: represent it as a one-character JSON string (Unicode U+002A), never as an empty string, omitted field, or formatting. Preserve the asterisk in the matching footnote as well. If a symbol is visible but unreadable, flag uncertainty instead of pretending the cell is blank. Capture vat_column_heading as the exact printed heading of the VAT rate/marker column, with its own source region, only when such a column exists. Localize every populated line vat_rate separately at the actual cell, including asterisk cells; never add % to region transcription if it is absent. " +
+  "For line vat_rate, transcribe the literal cell (including any printed %), not a calculated value. If it says * or another explicit exemption marker, preserve the literal marker and copy its matching exemption footnote into notes; NEVER translate an exemption marker into 0%. For a printed zero rate, preserve 0% as zero, not exempt. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead. A tiny standalone asterisk is meaningful data: represent it as a one-character JSON string (Unicode U+002A), never as an empty string, omitted field, or formatting. Preserve the asterisk in the matching footnote as well. If a symbol is visible but unreadable, flag uncertainty instead of pretending the cell is blank. Capture vat_column_heading as the exact printed heading of the VAT rate/marker column, with its own source region, only when such a column exists. Localize every populated line vat_rate separately at the actual cell, including asterisk cells; never add % to region transcription if it is absent. If the invoice tax summary explicitly labels a category Excluded, Exempt, Zero-rated or equivalent, copy the exact printed category into vat_summary_treatment and the separately printed pre-tax excluded base into vat_excluded_base only when clearly labelled as excluded; localize both. A printed zero rate is not proof of legal exemption or exclusion. For multiple tax categories do not assign one category to the entire invoice; preserve the excluded row label and base separately. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
   "For fuel release, distinguish legal supplier from the named delivery-document preparer (delivery_document_issuer, e.g. prepared by / întocmit de), into-plane agent (fuel_service_operator), and aircraft operator. Capture each entity tax ID only from its own company block; never replace the supplier VAT with the agent VAT. Separately capture customer_name for the explicitly identified customer or billed party, aircraft_operator_name for the explicitly identified aircraft operator and operator_name only for the aircraft/company operator, never a person. A personal name in the fueling form field Operator / Operator beside fuel start/end is fueler_name, not operator_name. Read explicitly labelled combined temperature/density rows (e.g. Temp/Dens) into both fuel_temperature and fuel_density, not just notes. If two organizations are printed on adjacent unlabeled lines, retain both in notes in order and leave any unproven role null; a fleet registration alone cannot prove the billed party or operator. If supplier role is unclear leave it null; do not infer who will invoice. Capture the literal printed delivery_station_code from the header or explicitly labelled station, including numeric station suffixes; do not invent it from the receipt number. Only put a separately identifiable explicitly printed fuel delivery airport in airport, not a station code, destination, registered-office address or guessed airport. Capture parking_stand from a labelled stand field. Preserve nonstandard flight labels or operator/registration references in flight_reference; do not guess an actual flight number from them. If a flight field is a nonstandard alphabetic reference, preserve it in flight_reference and leave flight_number null unless a distinct actual flight number is printed. Provide exact source regions for each new field. "+
   "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. In region transcription, prefer the exact field value including its printed unit; the crop may contain the label for context. Never include another field or infer digits. " +
@@ -1071,6 +1071,24 @@ function fuelNoteTemperature(doc){
   const distinct=[...new Set(candidates)];
   return distinct.length===1?distinct[0]:null;
 }
+// Reuse a single printed number+unit crop only when both values match exactly.
+function sharedQuantityUnitRegions(doc,regions,type){
+  const pairs=type==="fuel_release"?[["delivered_quantity","quantity_unit"],["reported_quantity","reported_quantity_unit"]]:[["fuel_quantity","fuel_unit"]];
+  const added=[];
+  for(const [quantity,unit] of pairs){
+    if(regions.some(r=>r.field_path===unit)||!doc[quantity]||!doc[unit])continue;
+    const expected=canonicalNumber(doc[quantity]),expectedUnit=canonicalUnit(doc[unit]);
+    if(expected.status!=="ok"||expectedUnit.status!=="ok")continue;
+    const sources=regions.filter(r=>r.field_path===quantity);
+    if(sources.length!==1)continue;
+    const r=sources[0];
+    if(r.visual_clarity!=="clear"||r.script_type!=="printed"||(r.alternate_readings||[]).length||!r.box_2d||r.box_2d.length!==4)continue;
+    const m=String(r.transcription??"").trim().match(/^(.+?)\s*(US gal|Imp gal|imperial gallons?|us gallons?|litres?|liters?|litri|litru|ltr|lt|kg|tonnes?|m³|m3|l|t)$/i);
+    if(!m||canonicalNumber(m[1]).status!=="ok"||canonicalNumber(m[1]).value!==expected.value||canonicalUnit(m[2]).value!==expectedUnit.value)continue;
+    added.push({...r,field_path:unit,visual_reason:"Shared printed quantity and unit source.",alternate_readings:[]});
+  }
+  return added;
+}
 function reconcileFuelUnit(doc,regions){
   const proof=fuelMeasurementProof(doc,regions);
   if(!proof.canCorrect)return null;
@@ -1321,8 +1339,8 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
   if(!clear(path,raw))return null;
   let country=String(document.merchant_country??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase();
   let resolution="clear_printed_merchant_country_date_order";
-  if(country){
-    if(!clear("merchant_country",document.merchant_country))return null;
+  if(country&&clear("merchant_country",document.merchant_country)){
+    // The independently localized issuer country supports the format.
   }else{
     const inputs=frenchPostalInputs(document,regions,language);
     if(inputs&&postalContext?.source==="geo.api.gouv.fr"&&postalContext.country==="FR"&&
@@ -1335,17 +1353,19 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
       // Never use the customer's country or the user's locale.
       const vat=String(document.supplier_tax_id??"").trim();
       const airport=String(document.airport_icao??"").trim();
-      const anchors=["service_date","departure_datetime"].flatMap(key=>{
+      const anchors=["service_date","arrival_datetime","departure_datetime"].flatMap(key=>{
         const printed=String(document[key]??"").trim();
         if(!clear(key,printed))return [];
-        const date=key==="departure_datetime"?printed.replace(/\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:z|UTC|GMT|[+-]\d{2}:?\d{2})?$/i,""):printed;
+        const date=key.endsWith("_datetime")?printed.replace(/\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:z|UTC|GMT|[+-]\d{2}:?\d{2})?$/i,""):printed;
         return /[\p{L}]{3,}/u.test(date)&&canonicalDate(date).status==="ok"?[canonicalDate(date).value]:[];
       });
       const issuer=vat.match(/^([A-Z]{2})[\s.-]*[A-Z0-9][A-Z0-9\s.-]{5,15}$/i)?.[1]?.toUpperCase();
       const station=globalThis.BillyAirportIntelligence?.combine([airport,document.airport]);
       const m=raw.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{4})$/);
       const euDmy=new Set(["FR","RO","DE","AT","IT","ES","PT","IE","BE","NL"]);
-      if(path!=="issue_date"||!issuer||!euDmy.has(issuer)||!clear("supplier_tax_id",vat)||
+      const aliases={FR:["fr","france"],RO:["ro","romania"],DE:["de","germany","deutschland"],AT:["at","austria","osterreich"],IT:["it","italy","italia"],ES:["es","spain","espana"],PT:["pt","portugal"],IE:["ie","ireland"],BE:["be","belgium"],NL:["nl","netherlands"]};
+      const samePaidDate=path==="payment_date"&&String(document.issue_date??"").trim()===raw&&clear("issue_date",raw)&&/^(?:paid|settled)$/i.test(String(document.transaction_status??"").trim())&&canonicalNumber(document.payment_amount).value!==null&&canonicalNumber(document.payment_amount).value===canonicalNumber(document.grand_total).value;
+      if((path!=="issue_date"&&!samePaidDate)||!issuer||!euDmy.has(issuer)||(country&&!aliases[issuer]?.includes(country))||!clear("supplier_tax_id",vat)||
         !clear("airport_icao",airport)||station?.status!=="resolved"||station.airport.country!==issuer||
         !anchors.length||!m)return null;
       const dmy=m[4]+"-"+m[3].padStart(2,"0")+"-"+m[1].padStart(2,"0");
@@ -1732,7 +1752,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     if(raw===null||raw===undefined||Array.isArray(raw)||name==="notes")continue;
     if(name==="aircraft_registration")add(name,raw,canonicalRegistration);
     else if(name==="currency")add(name,raw,canonicalCurrency);
-    else if(name==="flight_number")add(name,raw,canonicalFlight);
+    else if(["flight_number","arrival_flight_number","departure_flight_number"].includes(name))add(name,raw,canonicalFlight);
+    else if(name==="vat_summary_treatment")add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
+    else if(name==="vat_excluded_base")add(name,raw,canonicalNumber);
     else if(["airport","airport_icao"].includes(name)){
       add(name,raw,v=>{
         const match=globalThis.BillyAirportIntelligence?.resolve(v);
@@ -1793,7 +1815,13 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     else if(type==="fuel_release"&&["delivery_station_code","flight_reference","parking_stand","release_number","meter_identifier","meter_sequence_number","delivered_volume_basis","merchant_city","merchant_postcode","merchant_country"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
     else if(["departure_airport","destination","arrival_airport","departure_destination"].includes(name)){
-      const match=globalThis.BillyAirportIntelligence?.resolve(raw);
+      const catalog=globalThis.BillyAirportIntelligence;
+      let match=catalog?.resolve(raw);
+      // A printed ICAO / IATA pair can establish identity without guessing from the trailing city.
+      if(match?.status!=="resolved"&&["arrival_airport","departure_destination"].includes(name)){
+        const pair=String(raw).trim().match(/^([A-Z]{4})\s*[-–—/]\s*([A-Z]{3})(?:\s*[-–—/]\s*.+)?$/i);
+        if(pair){const a=catalog?.resolve(pair[1]),b=catalog?.resolve(pair[2]);if(a?.status==="resolved"&&b?.status==="resolved"&&a.airport.key===b.airport.key)match=a;}
+      }
       add(name,raw,v=>({value:match?.status==="resolved"?match.airport.key:String(v).trim().replace(/[\u2013\u2014]/g,"-"),status:"ok"}));
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
@@ -1945,6 +1973,14 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     fields[path]={raw:"",value:null,status:"ambiguous",reason:"Item amount missing; verify the source."};
   }
   const vatTreatments=lineVatTreatments(document,regions);
+  // Preserve the invoice-level fiscal classification separately from the
+  // numeric rate printed on each row. Do not equate exclusion with zero-rating.
+  if(type==="invoice"&&/^excluded$/i.test(String(document.vat_summary_treatment??"").trim())&&
+    dateEvidenceClear(regions,"vat_summary_treatment",document.vat_summary_treatment)&&dateEvidenceClear(regions,"vat_excluded_base",document.vat_excluded_base)&&
+    typeof values.vat_excluded_base==="number"&&values.vat_excluded_base>0&&typeof values.subtotal==="number"&&Math.abs(values.vat_excluded_base-values.subtotal)<.005&&values.vat_total===0){
+    values.vat_document_treatment="excluded";
+    fields.vat_summary_treatment.resolution="printed_excluded_summary_and_matching_net_total";
+  }
   for(const region of missingVatMarkerRegions(document,regions)){
     fields[region.field_path]={raw:"",value:null,status:"ambiguous",reason:"VAT cell was localized but no symbol was transcribed; verify the printed tax treatment."};
     issue(region.field_path,"vat_marker_missing",fields[region.field_path].reason);
@@ -2149,8 +2185,21 @@ function lineVatColumnProof(doc,regions,index,raw){
   const cell=lineVatCellProof(regions,"lines["+index+"].vat_rate",raw);
   if(!header||!cell||header.page!==cell.page||!Array.isArray(header.box_2d)||!Array.isArray(cell.box_2d))return null;
   const h=header.box_2d,b=cell.box_2d;
-  if(h.length!==4||b.length!==4||h[2]>b[0]||Math.min(h[3],b[3])<=Math.max(h[1],b[1]))return null;
-  if(/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)\s*(?:%|rate\s*%?|satz\s*%?)$|^(?:tax rate|steuersatz|taux de TVA|cota TVA|aliquota IVA|VAT rate\s*\(%\))$/i.test(heading))return "explicit_rate_column";
+  if(h.length!==4||b.length!==4||h[2]>b[0])return null;
+  const explicit=/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)\s*(?:%|\(\s*%\s*\)|rate\s*%?|satz\s*%?)$|^(?:tax rate|steuersatz|taux de TVA|cota TVA|aliquota IVA|VAT rate\s*\(%\))$/i.test(heading);
+  const overlaps=(a,z)=>Math.min(a[3],z[3])>Math.max(a[1],z[1]);
+  if(!overlaps(h,b)){
+    // A centred explicit percentage heading may sit left of right-aligned
+    // values. Require a nearby, consistent multi-row column and no competing
+    // amount/quantity region in the same row. Never relax a generic tax label.
+    const gap=Math.max(0,b[1]-h[3],h[1]-b[3]);
+    if(!explicit||gap>Math.min(35,Math.max(12,h[3]-h[1])))return null;
+    const siblings=(doc.lines||[]).flatMap((row,i)=>{const r=lineVatCellProof(regions,"lines["+i+"].vat_rate",String(row?.vat_rate??"").trim());return r&&r.page===header.page&&r.box_2d?.length===4&&r.box_2d[0]>=h[2]&&Math.abs(r.box_2d[3]-b[3])<=12?[r]:[];});
+    if(siblings.length<2)return null;
+    const competing=(regions||[]).some(r=>r.page===cell.page&&r.box_2d?.length===4&&/^lines\[\d+\]\.(?:quantity|unit_price|net_amount|gross_amount|vat_amount)$/.test(r.field_path)&&Math.min(b[2],r.box_2d[2])>Math.max(b[0],r.box_2d[0])&&overlaps(b,r.box_2d));
+    if(competing)return null;
+  }
+  if(explicit)return "explicit_rate_column";
   if(/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)$/i.test(heading))return "generic_tax_column";
   return null;
 }
@@ -4168,6 +4217,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       semanticCorrections.push(dateProof);
     }
   }
+  regions.push(...sharedQuantityUnitRegions(fields,regions,type));
   const fuelUnitCorrection=type==="fuel_release"?reconcileFuelUnit(fields,regions):null;
   if(fuelUnitCorrection)semanticCorrections.push(fuelUnitCorrection);
   const fleetAssessment=fleetIdentity(fields,regions,true);
@@ -7949,17 +7999,21 @@ async function intakeReviewDetail(principal,id){
   const normalized=structuredClone(meta.normalization?.extracted||null);
   const relatedPayment=related_group?.children?.find(c=>c.id===id)?.payment;
   if(record.parent_document_id&&relatedPayment?.suggested_date&&normalized?.fields?.issue_date?.status==="ambiguous"){
-    normalized.fields.issue_date.suggested_value=relatedPayment.suggested_date;
-    normalized.fields.issue_date.reason=relatedPayment.suggested_date_basis;
-    const issue=normalized.issues?.find(i=>i.field_path==="issue_date");
-    if(issue){issue.suggested_value=relatedPayment.suggested_date;issue.message=relatedPayment.suggested_date_basis;}
+    const doc=record.extracted_data||{};
+    for(const path of ["issue_date","payment_date"]){
+      if(normalized.fields[path]?.status!=="ambiguous"||(path==="payment_date"&&(String(doc.payment_date??"").trim()!==String(doc.issue_date??"").trim()||!dateEvidenceClear(record.regions_data||[],path,doc.payment_date))))continue;
+      normalized.fields[path].suggested_value=relatedPayment.suggested_date;
+      normalized.fields[path].reason=relatedPayment.suggested_date_basis;
+      const issue=normalized.issues?.find(i=>i.field_path===path);
+      if(issue){issue.suggested_value=relatedPayment.suggested_date;issue.message=relatedPayment.suggested_date_basis;}
+    }
   }
   const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
     invoice:record.document_type==="invoice"?record.extracted_data:null,
     fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
-    validation_warnings:record.validation_warnings,regions:record.regions_data,
+    validation_warnings:record.validation_warnings,regions:[...(record.regions_data||[]),...sharedQuantityUnitRegions(record.extracted_data,record.regions_data||[],record.document_type)],
     confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
     external_checks:meta.external_checks,normalized_data:normalized,
     semantic_corrections:meta.semantic_corrections,fleet_assessment:meta.fleet_assessment,
