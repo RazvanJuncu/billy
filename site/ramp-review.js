@@ -106,13 +106,20 @@
     else doc[path]=value;
   };
   const substantive=value=>value!==null&&value!==undefined&&String(value).trim()!=="";
+  // Source transcription is audit evidence, not an operational value.
+  // Keep the registry explicit: optional business fields are NOT exempt.
+  const sourceMetadataFields={fuel_release:new Set(["delivered_volume_basis"])};
+  const sourceMetadataOnly=(type,path)=>sourceMetadataFields[type]?.has(path)===true;
+  const sourceMetadataWarning=(type,path,line)=>sourceMetadataOnly(type,path)&&
+    String(line).startsWith("Needs verification: "+path+" has ")&&
+    / source evidence(?: \(|\.)/i.test(String(line));
   const fieldsFor=(doc,type,profile="generic_invoice")=>{
     const items=[];
     const labels=type==="invoice"?{...invoiceFields,...(profileFields[profile]||{})}:fuelFields;
     const needed=type==="invoice"?(requiredByProfile[profile]||required.invoice):required.fuel_release;
     for(const key of Object.keys(labels)){
       // The compact review only exposes relevant fields for its profile.
-      if(substantive(doc[key])||needed.includes(key))items.push(key);
+      if(!sourceMetadataOnly(type,key)&&(substantive(doc[key])||needed.includes(key)))items.push(key);
     }
     const array=type==="invoice"?"lines":"handwritten_entries";
     const keys=type==="invoice"?["description","quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"]:["transcription"];
@@ -277,6 +284,15 @@
     const arbitration=new Map((result.confidence_arbitration?.decisions||[]).map(d=>[d.field_path,d]));
     const normalizationIssues=Array.isArray(normalizedData?.issues)?normalizedData.issues.filter(issue=>issue.requires_review!==false):[];
     const paths=fieldsFor(doc,type,profile);
+    // Keep an explicit semantic conflict blocking; only uncertainty about
+    // the literal printed label is informational, even on legacy extractions.
+    for(const path of sourceMetadataFields[type]||[]){
+      if(normalizationIssues.some(i=>i.field_path===path)||
+        externalChecks.some(c=>c.field_path===path)||
+        warnings.some(w=>warningTargetsField(String(w),path)&&!sourceMetadataWarning(type,path,w))){
+        if(!paths.includes(path))paths.push(path);
+      }
+    }
     for(const issue of normalizationIssues){const labels=type==="invoice"?{...invoiceFields,...(profileFields[profile]||{})}:fuelFields;if(issue.code==="reprocess_regression"&&Object.hasOwn(labels,issue.field_path)&&!paths.includes(issue.field_path))paths.push(issue.field_path);}
     if(type==="invoice")for(const key of ["payment_amount","payment_method","payment_evidence"]){if(!paths.includes(key)&&warnings.some(w=>warningTargetsField(String(w),key)))paths.push(key);}
     if(fleetAssessment?.status==="needs_review"&&!paths.includes("aircraft_registration"))paths.push("aircraft_registration");

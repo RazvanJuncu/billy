@@ -398,3 +398,26 @@ test("Attachment and category surfaces use fills instead of decorative outlines"
   }
   assert.match(css,/\.ramp-category-select:focus-visible\{outline:/);
 });
+
+test("Source-only printed labels are audit evidence, never mandatory fuel readings",()=>{
+  const injected=ramp.replace("  function mount(result,endpoint,getHeaders,sourceFile){",
+    "  window.__testSourcePolicy={fieldsFor,classification,sourceMetadataOnly,sourceMetadataWarning};\n  function mount(result,endpoint,getHeaders,sourceFile){");
+  const ctx={window:{BillyReview:{render:()=>{}}}};
+  vm.runInNewContext(injected,ctx);
+  const {fieldsFor,classification,sourceMetadataOnly,sourceMetadataWarning}=ctx.window.__testSourcePolicy;
+  const doc={delivered_volume_basis:"Menge Abg. Temp.",delivered_quantity:"2005",quantity_unit:"L",reported_quantity:"2024",reported_quantity_temperature:"15 C",fuel_temperature:"4.9 C"};
+  const paths=fieldsFor(doc,"fuel_release","fuel_release");
+  assert.ok(!paths.includes("delivered_volume_basis"));
+  for(const key of ["delivered_quantity","quantity_unit","reported_quantity","reported_quantity_temperature","fuel_temperature","airport"])assert.ok(paths.includes(key),key);
+  for(const quality of ["slight uncertainty","ambiguous","unreadable","unassessed"]){
+    const warning="Needs verification: delivered_volume_basis has "+quality+" source evidence (Obscured label).";
+    assert.equal(sourceMetadataWarning("fuel_release","delivered_volume_basis",warning),true);
+    assert.equal(sourceMetadataWarning("fuel_release","delivered_quantity",warning),false);
+  }
+  assert.equal(sourceMetadataOnly("fuel_release","meter_identifier"),false);
+  assert.equal(sourceMetadataOnly("fuel_release","reported_quantity_unit"),false);
+  assert.equal(sourceMetadataWarning("fuel_release","delivered_volume_basis","Cross-check discrepancy: delivered_volume_basis — conflicting volume semantics."),false);
+  assert.equal(classification("delivered_quantity",doc,"fuel_release",[{field_path:"delivered_quantity",visual_clarity:"ambiguous",alternate_readings:[]}],[]).level,"red");
+  assert.equal(classification("reported_quantity_temperature",doc,"fuel_release",[{field_path:"reported_quantity_temperature",visual_clarity:"slight_uncertainty",alternate_readings:[]}],[]).level,"yellow");
+  assert.match(review,/Source transcription uncertain · not required for approval/);
+});

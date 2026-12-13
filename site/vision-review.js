@@ -235,9 +235,17 @@ function render(result,endpoint,authHeaders,sourceFile=null){
  rawButton.type="button";rawButton.addEventListener("click",exportRawJSON);
  root.appendChild(rawButton);
  const flaggedPaths=new Set((result.regions||[]).filter(region=>region?.visual_clarity!=="clear").map(region=>region.field_path));
- const warnings=(result.validation_warnings||[]).filter(w=>!/^Meter arithmetic matches \(/i.test(String(w)));
+ // Keep raw OCR warnings in auditMeta; source-only label uncertainty is
+ // displayed as evidence, never as a mandatory business-field correction.
+ const sourceMetadataOnly=path=>documentType==="fuel_release"&&path==="delivered_volume_basis";
+ const sourceNote=w=>documentType==="fuel_release"&&/^Needs verification: delivered_volume_basis has .* source evidence(?: \(|\.)/i.test(String(w));
+ const rawWarnings=(result.validation_warnings||[]).filter(w=>!/^Meter arithmetic matches \(/i.test(String(w)));
+ const warnings=rawWarnings.filter(w=>!sourceNote(w));
+ const sourceNotes=rawWarnings.filter(sourceNote);
  const warn=node("div","review-warnings");
- warn.append(node("strong","",warnings.length?warnings.length+" initial AI warnings require review":"No initial validation warnings detected"),node("p","",warnings.join(" · ")||"This does not prove that extraction is correct. Check each field."));root.appendChild(warn);
+ warn.append(node("strong","",warnings.length?warnings.length+" initial AI warnings require review":"No initial validation warnings detected"),node("p","",warnings.join(" · ")||"This does not prove that extraction is correct. Check each field."));
+ if(sourceNotes.length)warn.appendChild(node("p","","Source evidence only (non-blocking): printed volume label may be partially illegible. Exact wording is not verified; original evidence is retained."));
+ root.appendChild(warn);
  const grid=node("div","review-grid");
  fieldKeys.forEach(pair=>{
    const label=node("label","review-field");
@@ -247,7 +255,9 @@ function render(result,endpoint,authHeaders,sourceFile=null){
    if(pair[0]==="aircraft_registration"&&String(displayed??"")!==String(draft[pair[0]]??""))
      input.title="Original OCR: "+String(draft[pair[0]]);
    label.append(node("span","review-field-name",pair[1]),input);
-   if(flaggedPaths.has(pair[0])||documentType==="fuel_release"&&["meter_start","meter_finish","delivered_quantity"].includes(pair[0]))
+   if(sourceMetadataOnly(pair[0])&&flaggedPaths.has(pair[0]))
+     label.appendChild(node("span","review-field-name","Source transcription uncertain · not required for approval"));
+   else if(flaggedPaths.has(pair[0])||documentType==="fuel_release"&&["meter_start","meter_finish","delivered_quantity"].includes(pair[0]))
      label.appendChild(node("span","review-field-alert","Needs verification against the original"));
    grid.appendChild(label);
  });root.appendChild(grid);
