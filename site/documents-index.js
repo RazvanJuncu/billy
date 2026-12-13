@@ -158,7 +158,7 @@
     const button=node.matches("button")?node:node.querySelector(".simple-document-item");
     node.__billyRecord=record;
     node.__billyRecordId=record.id||null;
-    node.__billyParentId=record.parent_document_id||null;
+    node.__billyParentId=record.parent_document_id||record.financial_parent_id||null;
     if(button)button.prepend(serviceIcon(node.__billyParentId?"Receipt":node.__billyDocument.service));
   }
   function session(node,item){node.dataset.docEntry="1";node.__billyDocument={aircraft:"Unassigned",service:"Unassigned",airport:"Unassigned",vendor:"Unassigned",title:item.file.name,date:Date.now(),archiveDate:archiveDay(Date.now()),status:"Session",amount:"",flight:{key:"",number:"",date:"",from:"",to:"",aircraft:"Unassigned"}};}
