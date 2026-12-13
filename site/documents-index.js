@@ -135,7 +135,9 @@
     const brand=tidy(d.commercial_brand);
     if(profile==="taxi_receipt"&&brand&&!m.organization_overrides?.vendor)return [brand,"Taxi",airport].filter(Boolean).join(" · ");
     const aviation=["fuel_release","fuel_invoice","handling_invoice","aircraft_supplies_invoice","catering_bill"].includes(profile)||record.document_type==="fuel_release";
-    if(aviation&&airport)return [name||typeLabel,airport].join(" · ");
+    const deliveryProvider=profile==="fuel_release"&&!m.organization_overrides?.vendor?tidy(d.fuel_service_operator||d.delivery_document_issuer):"";
+    if(aviation&&airport)return [deliveryProvider||name||typeLabel,airport].join(" · ");
+    if(deliveryProvider)return deliveryProvider;
     if(name)return name;
     if(aviation&&flight.number&&/^MYJ\s*\d{1,5}$/i.test(flight.number))return typeLabel+" · "+flight.number.replace(/\s+/g,"").toUpperCase();
     const reference=tidy(value(d,"release_number","invoice_number"));
@@ -167,7 +169,7 @@
     const currency=value(norm,"currency")||value(d,"currency");
     const flight=flightContext(record,d,m,norm,aircraft||"Unassigned");
     const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight});
-    const search=[typeLabel,value(d,"invoice_number","release_number","flight_number"),
+    const search=[typeLabel,value(d,"invoice_number","release_number","flight_number"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
       flight.number,flight.date,flight.from,flight.to,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
       identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
