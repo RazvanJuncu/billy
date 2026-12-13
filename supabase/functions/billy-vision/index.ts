@@ -233,7 +233,7 @@ const INSTRUCTIONS =
   "Do not invent missing wording. For uncertain translations, omit the entry, " +
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
-  "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
+  "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. DATE EVIDENCE IS MANDATORY: for each extracted printed date (issue_date, service_date, payment_date, due_date, stay dates, arrival/departure dates), return a separate tight evidence region, exact printed transcription including separators, script type and visual clarity. Also localize the actual printed merchant_country, merchant_city and merchant_postcode separately whenever extracted, even if they look obvious. For aliases of a single printed date, point both field paths to the same actual source region. Never invent regions for inferred fields. A numeric date with ambiguous day/month order can still have perfectly clear printed digits; report visual clarity separately from calendar interpretation. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
   "For line vat_rate, transcribe the literal cell (including any printed %), not a calculated value. If it says * or another explicit exemption marker, preserve the literal marker and copy its matching exemption footnote into notes; NEVER translate an exemption marker into 0%. For a printed zero rate, preserve 0% as zero, not exempt. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead. A tiny standalone asterisk is meaningful data: represent it as a one-character JSON string (Unicode U+002A), never as an empty string, omitted field, or formatting. Preserve the asterisk in the matching footnote as well. If a symbol is visible but unreadable, flag uncertainty instead of pretending the cell is blank. Capture vat_column_heading as the exact printed heading of the VAT rate/marker column, with its own source region, only when such a column exists. Localize every populated line vat_rate separately at the actual cell, including asterisk cells; never add % to region transcription if it is absent. If the invoice tax summary explicitly labels a category Excluded, Exempt, Zero-rated or equivalent, copy the exact printed category into vat_summary_treatment and the separately printed pre-tax excluded base into vat_excluded_base only when clearly labelled as excluded; localize both. A printed zero rate is not proof of legal exemption or exclusion. For multiple tax categories do not assign one category to the entire invoice; preserve the excluded row label and base separately. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
   "For fuel release, distinguish legal supplier from the named delivery-document preparer (delivery_document_issuer, e.g. prepared by / întocmit de), into-plane agent (fuel_service_operator), and aircraft operator. Capture each entity tax ID only from its own company block; never replace the supplier VAT with the agent VAT. Separately capture customer_name for the explicitly identified customer or billed party, aircraft_operator_name for the explicitly identified aircraft operator and operator_name only for the aircraft/company operator, never a person. A personal name in the fueling form field Operator / Operator beside fuel start/end is fueler_name, not operator_name. Read explicitly labelled combined temperature/density rows (e.g. Temp/Dens) into both fuel_temperature and fuel_density, not just notes. If two organizations are printed on adjacent unlabeled lines, retain both in notes in order and leave any unproven role null; a fleet registration alone cannot prove the billed party or operator. If supplier role is unclear leave it null; do not infer who will invoice. Capture the literal printed delivery_station_code from the header or explicitly labelled station, including numeric station suffixes; do not invent it from the receipt number. Only put a separately identifiable explicitly printed fuel delivery airport in airport, not a station code, destination, registered-office address or guessed airport. Capture parking_stand from a labelled stand field. Preserve nonstandard flight labels or operator/registration references in flight_reference; do not guess an actual flight number from them. If a flight field is a nonstandard alphabetic reference, preserve it in flight_reference and leave flight_number null unless a distinct actual flight number is printed. Provide exact source regions for each new field. "+
@@ -1334,7 +1334,7 @@ async function resolvePostalDateContext(document,regions,language){
       official_city:match.nom,commune_code:match.code};
   }catch{return null;}
 }
-function verifiedDateOrder(document,regions,path,language=null,postalContext=null){
+function verifiedDateOrder(document,regions,path,language=null,postalContext=null,profile=null){
   const raw=String(document[path]??"").trim();
   const clear=(key,value)=>dateEvidenceClear(regions,key,value);
   if(!clear(path,raw))return null;
@@ -1342,6 +1342,14 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
   let resolution="clear_printed_merchant_country_date_order";
   if(country&&clear("merchant_country",document.merchant_country)){
     // The independently localized issuer country supports the format.
+  }else if(profile==="handling_invoice"&&country&&clear("airport_icao",document.airport_icao)&&clear("supplier_name",document.supplier_name)&&!regions.some(r=>r.field_path==="merchant_country")){
+    // An explicitly extracted issuer country with a separately localized billed
+    // station in that same country corroborates the convention. Do not use the
+    // inbound/outbound airport, customer country, or an inferred station.
+    const station=globalThis.BillyAirportIntelligence?.resolve(document.airport_icao);
+    const names={RO:["ro","romania"],FR:["fr","france"],DE:["de","germany","deutschland"],AT:["at","austria","osterreich"],IT:["it","italy","italia"],ES:["es","spain","espana"],PT:["pt","portugal"],IE:["ie","ireland"],BE:["be","belgium"],NL:["nl","netherlands"],CH:["ch","switzerland"],GB:["gb","uk","united kingdom"],US:["us","usa","united states","united states of america"]};
+    if(station?.status!=="resolved"||!names[station.airport.country]?.includes(country))return null;
+    resolution="issuer_country_corroborated_by_printed_handling_station";
   }else{
     const inputs=frenchPostalInputs(document,regions,language);
     if(inputs&&postalContext?.source==="geo.api.gouv.fr"&&postalContext.country==="FR"&&
@@ -1769,7 +1777,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       const parsed=canonicalDate(v);
       if(parsed.status!=="ambiguous")return parsed;
       const contextual=name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile):null;
-      return contextual||(type==="invoice"?verifiedDateOrder(document,regions,name,language,postalContext):null)||parsed;
+      return contextual||(type==="invoice"?verifiedDateOrder(document,regions,name,language,postalContext,profile):null)||parsed;
     });
     else if((name==="transaction_time"&&profile==="payment_slip")||["trip_departure_time","trip_arrival_time"].includes(name))add(name,raw,v=>{const m=String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(m[3]===undefined||+m[3]<60)?{value:m[1].padStart(2,"0")+":"+m[2]+(m[3]===undefined?"":":"+m[3]),status:"ok"}:{value:null,status:"ambiguous",reason:"Verify the printed local time; do not infer a timezone or AM/PM."};});
     else if(["ticket_reference","route_via","travel_class","fare_type","transport_mode","journey_type"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
@@ -1880,10 +1888,11 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   // A POS transaction has one printed calendar date. Preserve its original
   // transcription and expose a separate canonical payment-date alias only
   // when the transaction date is independently localized and unambiguous.
-  if(profile==="payment_slip"&&!String(document.payment_date??"").trim()&&
+  if(profile==="payment_slip"&&(!String(document.payment_date??"").trim()||(String(document.payment_date).trim()===String(document.issue_date??"").trim()&&!regions.some(r=>r.field_path==="payment_date")))&&
     values.issue_date&&dateEvidenceClear(regions,"issue_date",String(document.issue_date??"").trim())){
     values.payment_date=values.issue_date;
     fields.payment_date={raw:String(document.issue_date),value:values.issue_date,status:"normalized",resolution:"printed_pos_transaction_date"};
+    for(let i=issues.length-1;i>=0;i--)if(issues[i].field_path==="payment_date")issues.splice(i,1);
   }
   // A taxi receipt may expose its one printed date under two field names.
   // Never apply this to hotel stays, invoices with separate service dates, or
@@ -3409,10 +3418,14 @@ function applyDateVisualReadings(fields,regions,requests,readings){
     if(row.clarity!=="clear"||typeof row.printed_date!=="string")continue;
     const date=row.printed_date.trim();
     const parsed=canonicalDate(date);
-    if(parsed.status!=="ok")continue;
+    // Visual verification establishes the characters, not the calendar order.
+    // Accept a legible two-way numeric date without choosing either candidate.
+    const numeric=date.match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
+    const semanticOnly=parsed.status==="ambiguous"&&numeric&&+numeric[1]>=1&&+numeric[1]<=12&&+numeric[3]>=1&&+numeric[3]<=12&&+numeric[1]!==+numeric[3]&&(numeric[4].length===4?+numeric[4]>=1900&&+numeric[4]<=2100:+numeric[4]<=49);
+    if(parsed.status!=="ok"&&!semanticOnly)continue;
     // The independent visual reading must represent the exact printed DATE,
     // not a paraphrase or an inferred ISO value.
-    if(!/^(?:\d{1,2}[.\/]\d{1,2}[.\/]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[ .\/-]+[a-zăâîșşțţ]{3,12}[ .\/-]+\d{2,4}\.?)$/i.test(date))
+    if(!/^(?:\d{1,2}([.\/-]|\s+)\d{1,2}\1(?:\d{2}|\d{4})|\d{4}-\d{2}-\d{2}|\d{1,2}[ .\/-]+[a-zăâîșşțţ]{3,12}[ .\/-]+\d{2,4}\.?)$/i.test(date))
       continue;
     const path=row.field_path,prev=fields[path];
     fields[path]=date;
@@ -3424,7 +3437,7 @@ function applyDateVisualReadings(fields,regions,requests,readings){
       region.alternate_readings=[];
     }
     updates.push({field_path:path,previous:prev,verified_date:date,normalized:parsed.value,
-      changed:canonicalDate(prev).value!==parsed.value});
+      changed:semanticOnly?String(prev??"").trim()!==date:canonicalDate(prev).value!==parsed.value});
   }
   return updates;
 }
@@ -5192,7 +5205,7 @@ function printedCardPayment(doc){
   if(!cardPaymentMethod(doc?.payment_method))return false;
   const status=String(doc?.transaction_status||doc?.payment_status||"")
     .trim().toLowerCase();
-  return /^(?:paid|approved|successful|success|completed|accepted|settled|verarbeitung ok)$/.test(status);
+  return /^(?:paid|approved|successful|success|completed|accepted|settled|verarbeitung ok|tranzactie aprobata)$/.test(status.normalize("NFKD").replace(/\p{M}/gu,"").replace(/\s+/g," "));
 }
 function eligibleCardLast4(record){
   const digits=record?.reviewed_data?.card_last4;
@@ -5235,7 +5248,7 @@ function separatePosTransactionType(doc,regions){
 function financialTransactionStatus(record){
   const raw=String(record?.reviewed_data?.transaction_status||"").trim().toLowerCase();
   if(/^(?:refund|refunded|reversal|reversed|void|voided|cr[ée]dit)$/i.test(String(record?.reviewed_data?.transaction_type||"").trim()))return "failed";
-  if(/^(?:paid|approved|successful|success|completed|accepted|settled|verarbeitung ok)$/.test(raw))return "confirmed";
+  if(/^(?:paid|approved|successful|success|completed|accepted|settled|verarbeitung ok|tranzactie aprobata)$/.test(raw.normalize("NFKD").replace(/\p{M}/gu,"").replace(/\s+/g," ")))return "confirmed";
   // DEBIT alone is not evidence of success. Require a reviewed POS receipt,
   // affirmative authorization, verified masked-card evidence and explicit operator confirmation of the debit status.
   const d=record?.reviewed_data||{},meta=record?.review_metadata||{};
@@ -8033,8 +8046,14 @@ function attachedPaymentDateSuggestion(parent,child,invoice,payment){
      parent.id!==child.parent_document_id||!parent.id||!invoice.currency||
      invoice.currency!==payment.currency||invoice.amount!==payment.amount||!(invoice.amount>0))return null;
   const doc=parent.reviewed_data||parent.extracted_data||{};
-  if(!/^(?:paid|approved|successful|success|completed|accepted|settled)$/i.test(String(doc.transaction_status||"").trim())||
-     !cardPaymentMethod(doc.payment_method))return null;
+  const childDoc=child.reviewed_data||child.extracted_data||{};
+  const childStatus=String(childDoc.transaction_status||"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase().replace(/\s+/g," ");
+  const confirmedChild=/^(?:paid|approved|successful|success|completed|accepted|settled|verarbeitung ok|tranzactie aprobata)$/.test(childStatus)&&
+    !/^(?:refund|refunded|reversal|reversed|void|voided|cr[ée]dit)$/i.test(String(childDoc.transaction_type||"").trim())&&
+    dateEvidenceClear(child.regions_data||[],"transaction_status",childDoc.transaction_status)&&cardPaymentMethod(childDoc.payment_method)&&
+    attachedMerchantCorroboration(parent,child).status==="supporting_token_overlap";
+  const paidParent=/^(?:paid|approved|successful|success|completed|accepted|settled)$/i.test(String(doc.transaction_status||"").trim())&&cardPaymentMethod(doc.payment_method);
+  if(!paidParent&&!confirmedChild)return null;
   // If the invoice explicitly prints a payment date, never substitute its
   // issue date while that payment date is unresolved.
   const parentNorm=parent.review_metadata?.normalization?.[parent.state==="approved"?"approved":"extracted"]?.values||{};
@@ -8100,7 +8119,7 @@ function intakeGroupPreview(parent,child){
       const merchant=attachedMerchantCorroboration(parent,child);
       payment.merchant_corroboration=merchant;
       payment.suggested_date=suggested;
-      payment.suggested_date_basis="Same-photo paid invoice, matching currency and amount, compatible printed date."+(merchant.status==="supporting_token_overlap"?" Distinctive printed merchant/location tokens also agree.":" Merchant identity not independently established.")+" Confirm actual transaction date.";
+      payment.suggested_date_basis="Same-photo charge and payment evidence, matching currency and amount, compatible printed date."+(merchant.status==="supporting_token_overlap"?" Distinctive printed merchant/location tokens also agree.":" Merchant identity not independently established.")+" Confirm actual transaction date.";
     }
   }
   return {invoice,payment,candidate};
@@ -8148,7 +8167,7 @@ async function intakeReviewDetail(principal,id){
   if(record.parent_document_id&&relatedPayment?.suggested_date&&normalized?.fields?.issue_date?.status==="ambiguous"){
     const doc=record.extracted_data||{};
     for(const path of ["issue_date","payment_date"]){
-      if(normalized.fields[path]?.status!=="ambiguous"||(path==="payment_date"&&(String(doc.payment_date??"").trim()!==String(doc.issue_date??"").trim()||!dateEvidenceClear(record.regions_data||[],path,doc.payment_date))))continue;
+      if(normalized.fields[path]?.status!=="ambiguous"||(path==="payment_date"&&(String(doc.payment_date??"").trim()!==String(doc.issue_date??"").trim()||(record.regions_data||[]).some(r=>r.field_path===path)&&!dateEvidenceClear(record.regions_data||[],path,doc.payment_date))))continue;
       normalized.fields[path].suggested_value=relatedPayment.suggested_date;
       normalized.fields[path].reason=relatedPayment.suggested_date_basis;
       const issue=normalized.issues?.find(i=>i.field_path===path);
