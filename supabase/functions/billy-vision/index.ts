@@ -6370,10 +6370,11 @@ function photoSplitBoxes(input,validateBox){
   const overlaps=(a,b)=>Math.min(a.x2,b.x2)>Math.max(a.x1,b.x1)&&Math.min(a.y2,b.y2)>Math.max(a.y1,b.y1);
   if(boxes.some((b,i)=>boxes.slice(0,i).some(a=>overlaps(a,b))))return null;
   // Add small margins only when they cannot intrude into another paper.
-  return boxes.map((b,i)=>{
-    const padded={...b,x1:Math.max(0,b.x1-12),y1:Math.max(0,b.y1-12),x2:Math.min(1000,b.x2+12),y2:Math.min(1000,b.y2+12)};
-    return boxes.some((a,j)=>j!==i&&overlaps(a,padded))?b:padded;
+  const padded=boxes.map((b,i)=>{
+    const candidate={...b,x1:Math.max(0,b.x1-12),y1:Math.max(0,b.y1-12),x2:Math.min(1000,b.x2+12),y2:Math.min(1000,b.y2+12)};
+    return boxes.some((a,j)=>j!==i&&overlaps(a,candidate))?b:candidate;
   });
+  return padded.some((b,i)=>padded.slice(0,i).some(a=>overlaps(a,b)))?boxes:padded;
 }
 function createIntakePhotoPlanner({validateBox,cropImage,sha256,b64,maxBytes,database}){
   return async function stage(owner,job,bytes,classification,manual=false){

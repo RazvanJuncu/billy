@@ -318,3 +318,10 @@ test("Independent photo batches separate every nonoverlapping paper and refuse u
   assert.equal((await stage(A,job,bytes,{...classified,status:"uncertain"},true)).updated,true);
   assert.equal(calls[1][4].p_lease,null);
 });
+
+test("Close independent papers never acquire intersecting padded crops",()=>{
+  const geometry=backend.slice(backend.indexOf("function validDocumentBox("),backend.indexOf("function documentBoxes("));
+  const split=vm.runInNewContext(geometry+"\n"+block+"\n;input=>photoSplitBoxes(input,validDocumentBox)",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const result=split([{x1:10,y1:100,x2:400,y2:800},{x1:419,y1:100,x2:900,y2:800}]);
+  assert.ok(result[0].x2<=result[1].x1);
+});

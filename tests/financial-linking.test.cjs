@@ -42,6 +42,7 @@ function mount(){
   vm.runInNewContext(source.slice(start,end)+
     "\nthis.match=samePhotoCandidate;this.reconcile=reconcileSamePhoto;"+
     "this.trend=financialTrend;this.status=financialTransactionStatus;"+
+    "this.batchPairs=uniquePhotoPairs;this.batchReconcile=reconcilePhotoBatch;"+
     "this.crossCandidate=crossPhotoCandidate;this.crossSuggestions=crossPhotoSuggestions;",sandbox);
   return sandbox;
 }
@@ -255,4 +256,44 @@ test("Billy Payments presents inline pair evidence, source previews and explicit
   assert.match(finance,/await refresh\(\)/);
   assert.match(css,/\.billy-financial-proposal\{/);
   assert.match(read("site/index.html"),/financial\.js\?v=2\.3\.1/);
+});
+
+test("Independent papers match only a unique same-date, same-amount, same-merchant payment; expense is counted once",()=>{
+  const x=mount(),receipt=record(INVOICE,"taxi_receipt","26.30","EUR","2026-12-01"),slip=record(PAYMENT,"payment_slip","26.30","EUR","2026-12-01");
+  receipt.reviewed_data.supplier_name="Brison Taxi";slip.reviewed_data.supplier_name="BRISON TAXI";
+  const pairs=x.batchPairs([receipt,slip]);
+  assert.equal(pairs.length,1);
+  assert.equal(pairs[0].proof.amount_minor,2630);
+  assert.equal(pairs[0].proof.payment_result,"unverified");
+  assert.equal(pairs[0].proof.evidence.physical_relation,"same_photo_separate_papers");
+  assert.equal(x.trend([receipt,slip],"2026-12-13").groups[0].total_minor,2630);
+  const extra={...slip,id:PAYMENT2};
+  assert.equal(x.batchPairs([receipt,slip,extra]).length,0);
+  assert.equal(x.batchPairs([receipt,{...slip,reviewed_data:{...slip.reviewed_data,supplier_name:"Another Taxi"}}]).length,0);
+  assert.equal(x.batchPairs([receipt,{...slip,reviewed_data:{...slip.reviewed_data,transaction_status:"DECLINED"}}]).length,0);
+});
+test("Photo batch reconciliation waits for every paper and retains operator unlinks",async()=>{
+  const x=mount(),receipt=record(INVOICE,"taxi_receipt","26.30","EUR","2026-12-01"),slip=record(PAYMENT,"payment_slip","26.30","EUR","2026-12-01");
+  const batch=id("d"),rows=[receipt,slip],links=[];
+  x.database=async (p,method,table,q,body)=>{
+    assert.equal(q.organization_id||body.organization_id,q.organization_id?"eq.team-1":"team-1");
+    if(table==="billy_intake_jobs"){
+      if(q.id==="eq."+batch)return [{id:batch,source_mime:"image/jpeg",status:"split"}];
+      if(q.batch_id==="eq."+batch)return rows.map(r=>({id:r.id}));
+      return [{id:receipt.id,batch_id:batch}];
+    }
+    if(table==="document_records")return rows;
+    if(table==="billy_financial_links"&&method==="GET")return links;
+    if(table==="billy_financial_links"&&method==="POST"){links.push({...body,id:"link-1"});return [links[0]];}
+    throw Error("Unexpected DB call");
+  };
+  slip.state="extracted";
+  assert.equal(await x.batchReconcile(principal,receipt.id),"pending_batch");
+  assert.equal(links.length,0);
+  slip.state="approved";
+  assert.equal(await x.batchReconcile(principal,slip.id),"linked");
+  assert.equal(links.length,1);
+  links[0].state="revoked";
+  await x.batchReconcile(principal,receipt.id);
+  assert.equal(links.length,1);
 });
