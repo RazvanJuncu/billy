@@ -48,7 +48,7 @@ test("Cross-document overlap is not created from adjacent rectangles",()=>{
   assert.equal(ctx.infer([parent,box(50,70,1000,980)]).length,0);
 });
 test("A visual overlay hint retains focused Gemini fallback and never silently ignores the child",()=>{
-  assert.match(edge,/async function classifyDocument\(bytes,mime,forceNestedCheck=false,timing=null\)/);
+  assert.match(edge,/async function classifyDocument\(bytes,mime,forceNestedCheck=false,timing=null,foregroundCrop=false\)/);
   assert.match(edge,/forceNestedCheck\|\|!classification\.nested_documents\.length/);
   assert.match(edge,/classification\.nested_documents=focused\.boxes/);
   assert.match(edge,/if\(focused\.boxes\.length\)classification\.multiple_documents_visible=true/);
@@ -92,7 +92,7 @@ function nestedClassifierHarness(classification,focused){
   };
   vm.runInNewContext(edge.slice(start,end)+"\nthis.classify=classifyDocument;",ctx);
   const timing={mark(){},count(name){counts[name]=(counts[name]||0)+1;}};
-  return {calls,counts,run:(hint=true)=>ctx.classify(new Uint8Array([1]),"image/jpeg",hint,timing)};
+  return {calls,counts,run:(hint=true,foreground=false)=>ctx.classify(new Uint8Array([1]),"image/jpeg",hint,timing,foreground)};
 }
 const parent={label:"Invoice",x1:0,y1:0,x2:1000,y2:1000};
 const child={label:"POS",x1:20,y1:40,x2:250,y2:420};
@@ -282,3 +282,12 @@ test("Client passes the original PDF and identical raster, then starts nested ex
   assert.ok(invalid.notices.some(s=>s.includes("structure could not be verified")));
 });
 
+
+test("Foreground crop classification reads the foreground instead of reclassifying the underlying invoice",async()=>{
+  const h=nestedClassifierHarness({...baseNested,profile:"payment_slip",expense_category:"unknown",documents:[],nested_documents:[]},focusedNested);
+  const result=await h.run(false,true);
+  assert.equal(h.calls.length,1);
+  assert.match(h.calls[0].contents[0].parts[0].text,/Classify the foreground paper only/);
+  assert.equal(result.profile,"payment_slip");
+  assert.equal(h.counts.nested_geometry_calls,undefined);
+});
