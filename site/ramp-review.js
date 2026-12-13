@@ -14,11 +14,11 @@
     return el;
   };
   const invoiceFields={
-    supplier_name:"Supplier",supplier_tax_id:"Supplier tax ID",
+    supplier_name:"Supplier",supplier_tax_id:"Supplier tax ID",invoice_issuer:"Invoice issuer",issuer_tax_id:"Issuer tax ID",commercial_brand:"Brand",
     customer_name:"Customer",invoice_number:"Invoice number",
     issue_date:"Issue date",due_date:"Due date",currency:"Currency",
     subtotal:"Subtotal",vat_total:"Tax",grand_total:"Grand total",
-    payment_method:"Payment method",card_last4:"Card ending",
+    payment_method:"Payment method",payment_amount:"Amount paid / debited",payment_evidence:"Printed payment evidence",card_last4:"Card ending",
     card_brand:"Card brand",transaction_reference:"Payment reference",
     transaction_status:"Payment outcome",transaction_type:"Transaction type"
   };
@@ -28,7 +28,7 @@
     fuel_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",
       service_date:"Delivery date",fuel_quantity:"Fuel volume",fuel_unit:"Fuel unit",fuel_density:"Fuel density"},
     handling_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",service_date:"Service date",aircraft_type:"Aircraft type",service_reference:"Handling reference",arrival_airport:"Inbound origin",departure_destination:"Outbound destination",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",arrival_pax:"Arrival PAX",departure_pax:"Departure PAX",outstanding_balance:"Outstanding balance"},
-    taxi_receipt:{service_date:"Travel date",route_from:"From",route_to:"To",payment_method:"Payment method",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",licensing_municipality:"Licensing municipality",trip_departure_time:"Departure (local)",trip_arrival_time:"Arrival (local)",trip_distance_km:"Trip distance (km)",trip_duration_minutes:"Printed trip duration (minutes)",tax_rate:"VAT rate"},
+    taxi_receipt:{service_date:"Travel date",route_from:"From",route_to:"To",pickup_city:"Pickup city",dropoff_city:"Drop-off city",pickup_country:"Pickup country (printed)",dropoff_country:"Drop-off country (printed)",payment_method:"Payment method",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",licensing_municipality:"Licensing municipality",trip_departure_time:"Departure (local)",trip_arrival_time:"Arrival (local)",trip_distance_km:"Trip distance (km)",trip_duration_minutes:"Printed trip duration (minutes)",tax_rate:"VAT rate"},
     city_tax_receipt:{property_name:"Property",guest_name:"Guest",stay_start:"Stay from",
       stay_end:"Stay to",night_count:"Taxable nights",tax_rate:"Tax rate"},
     catering_bill:{service_date:"Service date",delivery_location:"Delivery location",
@@ -81,7 +81,7 @@
     invoice:["invoice_number","supplier_name","grand_total"],
     fuel_release:["aircraft_registration","delivered_quantity","quantity_unit","delivery_date"]
   };
-  const highRisk=new Set(["grand_total","invoice_number","delivered_quantity","meter_start","meter_finish","aircraft_registration","card_last4","transaction_status"]);
+  const highRisk=new Set(["grand_total","payment_amount","invoice_number","delivered_quantity","meter_start","meter_finish","aircraft_registration","card_last4","transaction_status"]);
   const severity={green:0,yellow:1,red:2};
   // External checks run autonomously on the backend during extraction.
   const labelFor=(path,type,doc,profile="generic_invoice")=>{
@@ -267,6 +267,7 @@
     const arbitration=new Map((result.confidence_arbitration?.decisions||[]).map(d=>[d.field_path,d]));
     const normalizationIssues=Array.isArray(normalizedData?.issues)?normalizedData.issues.filter(issue=>issue.requires_review!==false):[];
     const paths=fieldsFor(doc,type,profile);
+    if(type==="invoice")for(const key of ["payment_amount","payment_method","payment_evidence"]){if(!paths.includes(key)&&warnings.some(w=>warningTargetsField(String(w),key)))paths.push(key);}
     if(fleetAssessment?.status==="needs_review"&&!paths.includes("aircraft_registration"))paths.push("aircraft_registration");
     // Currency is critical for financial inventory even when a receipt did not
     // print it. Surface missing currency for correction rather than burying it.
@@ -757,6 +758,12 @@
       normalizedHint.textContent=canShow?(path==="aircraft_registration"&&String(displayed)===String(canonical.value)?
         "Original OCR: "+canonical.raw:"Inventory format: "+String(canonical.value)+
         (canonical.unit?" "+canonical.unit:"")):"";
+      const routePrefix=path==="route_from"?"pickup":path==="route_to"?"dropoff":null;
+      if(routePrefix&&String(valueAt(doc,path)??"")===String(originalValue??"")){
+        const routeValues=normalizedData?.values||{};
+        const airport=[routeValues[routePrefix+"_airport_icao"],routeValues[routePrefix+"_airport_iata"],routeValues[routePrefix+"_airport_country"]].filter(Boolean);
+        if(airport.length){normalizedHint.hidden=false;normalizedHint.textContent=airport.join(" · ")+" - airport catalog match from printed route.";}
+      }
       const suggestedDate=suggestedCalendarDate(path);
       if(suggestedDate){normalizedHint.hidden=false;normalizedHint.textContent="Suggested calendar date: "+suggestedDate+" · Confirm or edit to resolve the date order.";}
       if(dateProof){normalizedHint.hidden=false;normalizedHint.textContent="Original OCR: "+dateProof.original+" · Date order resolved using scan day "+dateProof.reference_day+"."; }
