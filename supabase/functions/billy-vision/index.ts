@@ -2335,8 +2335,9 @@ function lineVatTreatments(doc,regions=[]){
 // legacy checks, warnings, confidence promotions, or approval requirements.
 // Recognize explicit fee roles before doing arithmetic; never search subsets
 // of line amounts to force a subtotal to match. Unknown structures abstain.
+const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.1";
 function hierarchicalFinancialShadow(doc,type,profile){
-  const report={version:"2.0-alpha.1",mode:"shadow",status:"not_applicable",checks:[],limitations:[],legacy_candidates:[]};
+  const report={version:HIERARCHICAL_RECONCILIATION_VERSION,mode:"shadow",status:"not_applicable",checks:[],limitations:[],legacy_candidates:[]};
   const rows=Array.isArray(doc?.lines)?doc.lines:[];
   if(type!=="invoice"||!rows.length||rows.length>300)return report;
   const fail=reason=>{report.status="inconclusive";report.limitations.push(reason);return report;};
@@ -8257,6 +8258,22 @@ async function intakeGroupContext(principal,job,record){
   return {parent_id:parentId,parent_approved:parent.state==="approved"&&Boolean(parent.original_storage_key),children,
     ready:children.length>0&&children.every(c=>["ready","done"].includes(c.status)&&c.payment!==null)};
 }
+// Automatic read-time validation of the pending extraction. Never write a
+// document, mutate saved evidence, run a provider, or touch an approved record.
+// Recompute the cheap deterministic shadow on every open: the stored version
+// alone is not a cache key (the same extraction ID may have been reprocessed).
+function pendingIntelligenceSnapshot(record,storedReport){
+  if(record?.state!=="extracted"||!record.extracted_data||
+     record.review_metadata?.reprocess_request||record.review_metadata?.reprocess_audit_pending)return null;
+  const previous=storedReport?.hierarchical_shadow?.version||null;
+  try{
+    const shadow=hierarchicalFinancialShadow(record.extracted_data,record.document_type,
+      record.review_metadata?.classification?.profile);
+    return {version:shadow.version,previous_version:previous,
+      refreshed:previous!==shadow.version,mode:"shadow",status:shadow.status,
+      checks:shadow.checks,limitations:shadow.limitations,legacy_candidates:shadow.legacy_candidates};
+  }catch{return {mode:"shadow",status:"unavailable",checks:[],limitations:["shadow_execution_failed"],legacy_candidates:[]};}
+}
 async function intakeReviewDetail(principal,id){
   if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
   const access=await intakeReviewAccess(principal,id);
@@ -8271,6 +8288,7 @@ async function intakeReviewDetail(principal,id){
      mimeOf(job.filename,bytes)!==job.source_mime)return error("Original integrity check failed.",409);
   const meta=record.review_metadata||{};
   const crossAudit=await loadCrossCheckAudit(principal,id);
+  const intelligence_snapshot=pendingIntelligenceSnapshot(record,crossAudit.report);
   const related_group=await intakeGroupContext(principal,job,record);
   // Only a review suggestion: no persistence or automatic financial approval.
   const normalized=structuredClone(meta.normalization?.extracted||null);
@@ -8292,6 +8310,8 @@ async function intakeReviewDetail(principal,id){
     fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
     validation_warnings:record.validation_warnings,regions:[...(record.regions_data||[]),...sharedQuantityUnitRegions(record.extracted_data,record.regions_data||[],record.document_type)],
     confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
+    // Diagnostic only. Do not merge shadow findings into the Jar or approval gate.
+    intelligence_snapshot,
     external_checks:meta.external_checks,normalized_data:normalized,
     semantic_corrections:meta.semantic_corrections,fleet_assessment:meta.fleet_assessment,
     confidence_arbitration:meta.confidence_arbitration,translation:record.translation_metadata,
