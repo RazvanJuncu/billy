@@ -294,7 +294,12 @@
         if(!paths.includes(path))paths.push(path);
       }
     }
-    for(const issue of normalizationIssues){const labels=type==="invoice"?{...invoiceFields,...(profileFields[profile]||{})}:fuelFields;if(issue.code==="reprocess_regression"&&Object.hasOwn(labels,issue.field_path)&&!paths.includes(issue.field_path))paths.push(issue.field_path);}
+    for(const issue of normalizationIssues){
+      const labels=type==="invoice"?{...invoiceFields,...(profileFields[profile]||{})}:fuelFields;
+      const row=type==="invoice"&&issue.field_path.match(/^lines\[(\d+)\]\.(description|quantity|unit_price|net_amount|gross_amount|vat_rate|vat_amount)$/);
+      if(["reprocess_regression","line_amount_missing"].includes(issue.code)&&
+         (Object.hasOwn(labels,issue.field_path)||(row&&doc.lines?.[Number(row[1])]))&&!paths.includes(issue.field_path))paths.push(issue.field_path);
+    }
     if(type==="invoice")for(const key of ["payment_amount","payment_method","payment_evidence"]){if(!paths.includes(key)&&warnings.some(w=>warningTargetsField(String(w),key)))paths.push(key);}
     if(fleetAssessment?.status==="needs_review"&&!paths.includes("aircraft_registration"))paths.push("aircraft_registration");
     // Currency is critical for financial inventory even when a receipt did not

@@ -40,3 +40,32 @@ test("Changes require explicit review; no automatic replacement from previous OC
   assert.match(edge,/cropIntakeImage\(bytes,mime,eligible\.map\(r=>reviewCropBox\(r\.box_2d\)\),true\)/);
   assert.match(read("site/ramp-review.js"),/Previous localized reading:/);
 });
+
+test("Line regression protects localized monetary values across reordered and bilingual rows",()=>{
+  const prior={extracted_data:{lines:[{description:"Ürün Tutarı/Fare",gross_amount:"600,00"},{description:"Hizmet Bedeli/Service Fee",gross_amount:"75,00"}]},regions_data:[
+    {field_path:"lines[0].gross_amount",transcription:"600,00",visual_clarity:"clear",page:1,box_2d:[100,200,130,300]},
+    {field_path:"lines[1].gross_amount",transcription:"75,00",visual_clarity:"clear",page:1,box_2d:[150,200,180,300]}
+  ]};
+  const d={lines:[{description:"Service Fee",gross_amount:null},{description:"Product Amount/Fare",gross_amount:"601,00"}]};
+  const plan=ctx.plan(d,[prior],"invoice");
+  assert.equal(plan.length,2);
+  assert.equal(plan.find(x=>x.field_path==="lines[0].gross_amount").previous_value,"75,00");
+  assert.equal(plan.find(x=>x.field_path==="lines[1].gross_amount").kind,"changed");
+  assert.equal(ctx.plan({lines:[{description:"Fare",gross_amount:"600.00"},{description:"Service Fee",gross_amount:"75.00"}]},[prior],"invoice").length,0);
+  assert.equal(ctx.plan({lines:[{description:"Other charge",gross_amount:"10"}]},[prior],"invoice").length,0);
+});
+test("Explicit labelled note candidates are matched conservatively and reconcile to total",()=>{
+  const helpers={};
+  vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+"\nthis.notes=receiptLineNoteCandidates;this.gaps=receiptLineAmountGaps;",helpers);
+  const d={currency:"TL",grand_total:"675,00",lines:[{description:"Product Amount/Fare"},{description:"Service Fee"}],notes:["Product Amount/Fare: 600,00 TL","Service Fee: 75,00 TL"]};
+  assert.equal(helpers.gaps(d,"taxi_receipt").length,2);
+  const candidates=helpers.notes(d,"taxi_receipt");
+  assert.equal(candidates.length,2);
+  assert.equal(candidates[0].value,"600,00 TL");
+  assert.equal(candidates[0].reason,"labelled_note_candidate");
+  assert.equal(d.lines[0].gross_amount,undefined);
+  assert.equal(helpers.notes({...d,grand_total:"700"},"taxi_receipt").length,0);
+  assert.equal(helpers.notes({...d,notes:["Product Amount/Fare: 600,00 EUR",d.notes[1]]},"taxi_receipt").length,0);
+  assert.equal(helpers.notes({...d,vat_total:"5"},"taxi_receipt").length,0);
+  assert.equal(helpers.gaps(d,"payment_slip").length,0);
+});
