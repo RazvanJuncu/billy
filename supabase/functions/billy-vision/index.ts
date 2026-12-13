@@ -807,7 +807,7 @@ function fuelSequenceReference(doc,regions=[]){
   if(doc.release_number||!/^\d{1,12}$/.test(raw))return null;
   const rows=regions.filter(r=>r.field_path==="meter_sequence_number");
   const label=/^(?:lfd\.?\s*(?:nr\.?|nummer)|laufende\s+nummer|seq(?:uence)?\.?\s*(?:no\.?|number|nr\.?)|running\s+(?:no\.?|number)|num[eé]ro\s+de\s+s[eé]quence|nr\.?\s*crt\.?)[\s:=-]+(\d{1,12})$/iu;
-  if(!rows.length||!rows.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&!(r.alternate_readings||[]).length&&String(r.transcription??"").trim().match(label)?.[1]===raw))return null;
+  if(!rows.length||!rows.every(r=>Number.isInteger(r.page)&&r.page>0&&Array.isArray(r.box_2d)&&r.box_2d.length===4&&r.visual_clarity==="clear"&&r.script_type==="printed"&&!(r.alternate_readings||[]).length&&String(r.transcription??"").trim().match(label)?.[1]===raw))return null;
   return raw;
 }
 function actualFuelTemperatureBasis(doc,regions=[]){
@@ -819,10 +819,10 @@ function actualFuelTemperatureBasis(doc,regions=[]){
   const clear=(path)=>regions.filter(r=>r.field_path===path&&r.script_type==="printed"&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&Number.isInteger(r.page)&&Array.isArray(r.box_2d)&&r.box_2d.length===4);
   const label=clear("delivered_volume_basis").find(r=>String(r.transcription??"").trim()===basis);
   const temp=clear("fuel_temperature").find(r=>canonicalFuelTemperature(r.transcription).value===mean);
-  const volume=clear("delivered_quantity").find(r=>evidenceValueMatches("delivered_quantity",r.transcription,v=>canonicalNumber(v).value,canonicalNumber(doc.delivered_quantity).value));
+  const volume=clear("delivered_quantity").find(r=>evidenceValueMatches("delivered_quantity",r.transcription,v=>canonicalNumber(String(v??"").trim().replace(/\s*(?:L|LT|LTR|litres?|liters?|Liter|litri)$/i,"")).value,canonicalNumber(doc.delivered_quantity).value));
   // Evidence must be on the same measurement ticket, with the label and
   // quantity on the same row. Do not equate unrelated temperatures.
-  if(!label||!temp||!volume||label.page!==temp.page||label.page!==volume.page||Math.min(label.box_2d[2],volume.box_2d[2])<=Math.max(label.box_2d[0],volume.box_2d[0]))return null;
+  if(!label||!temp||!volume||label.page!==temp.page||label.page!==volume.page||Math.min(label.box_2d[2],volume.box_2d[2])<=Math.max(label.box_2d[0],volume.box_2d[0])||Math.abs((temp.box_2d[0]+temp.box_2d[2])-(label.box_2d[0]+label.box_2d[2]))>240)return null;
   return {value:mean,source:"actual_temperature_label_and_mean_reading"};
 }
 function fuelTemperatureVolumeCheck(doc,regions=[]){
