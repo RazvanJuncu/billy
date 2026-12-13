@@ -162,3 +162,24 @@ test("Clear unambiguous US date bypasses unnecessary visual reread, but uncertai
  assert.equal(context.request({issue_date:raw},[{...row,visual_clarity:"slight_uncertainty"}]).length,1);
  assert.equal(vm.runInNewContext('canonicalDate("04/15/2026").value',context),"2026-04-15");
 });
+
+
+test("Independent visual reread resolves OCR uncertainty without guessing day/month order",()=>{
+ for(const raw of ["02/12/2026","02-12-2026","02 12 2026"]){
+  const doc={issue_date:raw},regions=[{...evidence(raw)[0],script_type:"printed",alternate_readings:[raw.replace("2026","2025")]}];
+  const changes=context.apply(doc,regions,context.request(doc,regions),result(raw));
+  assert.equal(changes.length,1,raw);
+  assert.equal(changes[0].normalized,null);
+  assert.equal(regions[0].visual_clarity,"clear");
+  assert.equal(regions[0].alternate_readings.length,0);
+  assert.equal(doc.issue_date,raw);
+ }
+ const doc={issue_date:"02/12/2025"},regions=[{...evidence("02/12/2026")[0],script_type:"printed"}];
+ const updates=context.apply(doc,regions,context.request(doc,regions),result("02/12/2026"));
+ assert.equal(updates[0].changed,true);
+ assert.equal(doc.issue_date,"02/12/2026");
+ for(const bad of ["00/12/2026","02/00/2026","02/12/2200","02/12/99"]){
+  const input={issue_date:"02/12/2026"},rows=evidence(input.issue_date);
+  assert.equal(context.apply(input,rows,context.request(input,rows),result(bad)).length,0,bad);
+ }
+});
