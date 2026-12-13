@@ -4,7 +4,7 @@
 const $ = id => document.getElementById(id);
 const invoiceFieldKeys = [["supplier_name","Supplier"],["supplier_tax_id","Supplier tax ID"],["customer_name","Customer"],["invoice_number","Invoice #"],["issue_date","Issue date"],["due_date","Due date"],["currency","Currency"],["subtotal","Subtotal"],["vat_total","VAT total"],["grand_total","Grand total"]];
 const paymentEvidenceFields=[
-  ["payment_method","Payment method"],["card_last4","Card ending"],
+  ["payment_method","Payment method"],["payment_amount","Amount paid / debited"],["payment_evidence","Printed payment evidence"],["invoice_issuer","Invoice issuer"],["issuer_tax_id","Issuer tax ID"],["commercial_brand","Brand"],["card_last4","Card ending"],
   ["card_brand","Card brand"],["transaction_reference","Payment reference"],
   ["transaction_status","Payment outcome"],["transaction_type","Transaction type"]
 ];
@@ -23,7 +23,7 @@ const invoiceProfiles={
     ["aircraft_registration","Registration"],["flight_number","Flight"],
     ["airport_icao","Airport (ICAO)"],["service_date","Service date"],["aircraft_type","Aircraft type"],["service_reference","Handling reference"],["arrival_airport","Inbound origin"],["departure_destination","Outbound destination"],["arrival_datetime","Arrival (printed time)"],["departure_datetime","Departure (printed time)"],["arrival_pax","Arrival PAX"],["departure_pax","Departure PAX"],["outstanding_balance","Outstanding balance"]],entries:"Handling charges"},
   taxi_receipt:{title:"Taxi Receipt",fields:[...receiptFields,
-    ["service_date","Travel date"],["route_from","From"],["route_to","To"],
+    ["service_date","Travel date"],["route_from","From"],["route_to","To"],["pickup_city","Pickup city"],["dropoff_city","Drop-off city"],["pickup_country","Pickup country (printed)"],["dropoff_country","Drop-off country (printed)"],
     ["payment_method","Payment method"],["merchant_city","Merchant city"],["merchant_postcode","Postcode"],["merchant_country","Country (printed)"],["licensing_municipality","Licensing municipality"],["trip_departure_time","Departure (local)"],["trip_arrival_time","Arrival (local)"],["trip_distance_km","Trip distance (km)"],["trip_duration_minutes","Printed trip duration (minutes)"],["tax_rate","VAT rate"],["subtotal","Net total"],["vat_total","VAT total"]],entries:"Transport charges"},
   city_tax_receipt:{title:"City Tax",fields:[...receiptFields,
     ["property_name","Property"],["guest_name","Guest"],["stay_start","Stay from"],
