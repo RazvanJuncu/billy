@@ -121,7 +121,7 @@ test("Currencies are ISO and dates are unambiguous calendar dates",()=>{
   assert.equal(c.date("20.10.26").value,"2026-10-20");
   assert.equal(c.date("10.11.26").value,"2026-11-10");
   assert.equal(c.date("10/11/26").status,"ambiguous");
-  assert.equal(c.date("10/20/26").status,"ambiguous");
+  assert.equal(c.date("10/20/26").value,"2026-10-20");
   assert.equal(c.date("29/02/25").status,"invalid");
   assert.equal(c.date("20/10/99").status,"ambiguous");
   const normalized=c.convert({issue_date:"20/10/26"},"invoice","generic_invoice");
@@ -277,7 +277,7 @@ test("Space separated numeric dates resolve only when order and century are safe
   const c=normalizer();
   for(const raw of ["27 11 26","27 11 2026","27   11 26"])
     assert.equal(c.date(raw).value,"2026-11-27");
-  for(const raw of ["03 04 26","11 27 26","27 11 99"])
+  for(const raw of ["03 04 26","27 11 99"])
     assert.equal(c.date(raw).status,"ambiguous");
   assert.equal(c.date("31 02 26").status,"invalid");
   const doc={delivery_date:"27 11 26",aircraft_registration:"YR WNT",delivered_quantity:"2100",quantity_unit:"Litres",meter_start:"87819506",meter_finish:"87821606"};
@@ -495,4 +495,27 @@ test("Handling invoice preserves distinct station, flight direction, pax and bal
   assert.equal(out.values.arrival_datetime,"02 Apr 2027 10:00z");
   assert.equal(out.values.outstanding_balance,0);
   assert.equal(out.values.grand_total,123.45);
+});
+
+test("International date parsing handles US receipts and printed month names without guessing ambiguous dates",()=>{
+ const n=normalizer();
+ for(const [raw,expected] of [["12/23/2026","2026-12-23"],["12/23/26","2026-12-23"],["12 23 26","2026-12-23"],["Dec 23, 2026","2026-12-23"],["23 févr 2026","2026-02-23"],["23 juillet 2026","2026-07-23"]])assert.equal(n.date(raw).value,expected,raw);
+ assert.equal(n.date("02/03/26").status,"ambiguous");
+ assert.equal(n.date("02/29/25").status,"invalid");
+ assert.equal(n.date("12/23/99").status,"ambiguous");
+ const doc={issue_date:"03/04/2027",supplier_tax_id:"FR12345678901",airport_icao:"LFPG",departure_datetime:"03 Apr 2027 12:00z"};
+ const evidence=Object.keys(doc).map(field_path=>({field_path,transcription:doc[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+ assert.equal(n.convert(doc,"invoice","handling_invoice",evidence).values.issue_date,"2027-04-03");
+ assert.equal(n.convert(doc,"invoice","handling_invoice",evidence.filter(x=>x.field_path!=="departure_datetime")).fields.issue_date.status,"ambiguous");
+ const us={issue_date:"03/04/2027",merchant_country:"United States"};
+ const usEvidence=Object.keys(us).map(field_path=>({field_path,transcription:us[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+ assert.equal(n.convert(us,"invoice","taxi_receipt",usEvidence).values.issue_date,"2027-03-04");
+});
+test("Explicit zero VAT supports derived gross and VAT amounts, not independent printed evidence",()=>{
+ const n=normalizer();
+ const out=n.convert({currency:"EUR",lines:[{net_amount:"123.45",vat_rate:"0%"}]},"invoice","handling_invoice");
+ assert.equal(out.line_items[0].derived.vat_amount.value,0);
+ assert.equal(out.line_items[0].derived.gross_amount.value,123.45);
+ assert.equal(out.line_items[0].values.gross_amount,undefined);
+ assert.equal(n.convert({currency:"EUR",lines:[{net_amount:"123.45",vat_rate:"20%"}]},"invoice").line_items[0].derived,undefined);
 });
