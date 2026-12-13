@@ -647,7 +647,7 @@ function canonicalDate(raw){
   }else if((m=text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/))){
     day=+m[1];month=+m[2];year=+m[3];
   }else if((m=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))){
-    if(+m[1]<=12&&+m[2]<=12)
+    if(+m[1]<=12&&+m[2]<=12&&+m[1]!==+m[2])
       return {value:null,status:"ambiguous",reason:"Slash date could be DD/MM or MM/DD; confirm the source."};
     day=+m[1];month=+m[2];year=+m[3];
     if(month>12)return {value:null,status:"ambiguous",reason:"Likely US-style date; review rather than guessing order."};
@@ -657,7 +657,7 @@ function canonicalDate(raw){
     const first=+m[1],second=+m[3],shortYear=+m[4];
     if(shortYear>49)
       return {value:null,status:"ambiguous",reason:"Two-digit year does not establish the century; confirm the source."};
-    if(m[2]==="/"&&first<=12&&second<=12)
+    if(m[2]==="/"&&first<=12&&second<=12&&first!==second)
       return {value:null,status:"ambiguous",reason:"Slash date could be DD/MM or MM/DD; confirm the source."};
     if(second>12)
       return {value:null,status:"ambiguous",reason:"Likely US-style date; review rather than guessing order."};
@@ -1181,6 +1181,40 @@ function contextualInvoiceDueDate(document,regions,profile){
 
 // Context is a review suggestion, not a change to the printed date. Language
 // alone is not proof of regional convention (e.g. French Canadian receipts).
+// Date-order evidence is separate from the OCR transcription. Only an explicit,
+ // clearly read issuer country, or an unambiguous date-order marker, establishes
+ // a convention here. Language and currency alone do not prove a jurisdiction.
+function verifiedDateOrder(document,regions,path){
+  const fold=v=>String(v??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase();
+  const raw=String(document[path]??"").trim();
+  const clear=(key,value)=>{
+    const rows=regions.filter(r=>r.field_path===key);
+    return rows.length>0&&rows.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
+      fold(r.transcription)===fold(value)&&Array.isArray(r.alternate_readings)&&
+      r.alternate_readings.every(v=>fold(v)===fold(value)));
+  };
+  if(!clear(path,raw))return null;
+  const country=fold(document.merchant_country);
+  if(!country||!clear("merchant_country",document.merchant_country))return null;
+  const dmy=new Set(["france","fr","romania","ro","germany","de","deutschland","austria","at","osterreich","italy","italia","it","spain","espana","es","united kingdom","uk","gb","australia","au","new zealand","nz","portugal","pt","ireland","ie","belgium","be","netherlands","nl","switzerland","ch"]);
+  const mdy=new Set(["united states","united states of america","usa","us"]);
+  const order=dmy.has(country)?"DMY":mdy.has(country)?"MDY":null;
+  if(!order)return null;
+  const candidates=raw.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})$/);
+  if(!candidates||(candidates[4].length===2&&+candidates[4]>49))return null;
+  // Do not ignore a different clearly printed date on the same document that
+  // contradicts the regional format. Multi-source documents may mix formats.
+  for(const key of DATE_FIELDS){
+    const value=String(document[key]??"").trim();
+    if(key===path||!clear(key,value))continue;
+    const m=value.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})$/);
+    if(m&&((order==="DMY"&&+m[3]>12)||(order==="MDY"&&+m[1]>12)))return null;
+  }
+  const year=candidates[4].length===2?"20"+candidates[4]:candidates[4];
+  const iso=year+"-"+String(+candidates[order==="DMY"?3:1]).padStart(2,"0")+"-"+String(+candidates[order==="DMY"?1:3]).padStart(2,"0");
+  if(canonicalDate(iso).status!=="ok")return null;
+  return {value:iso,status:"ok",resolution:"clear_printed_merchant_country_date_order"};
+}
 function paymentDateSuggestion(document,regions,language,path="issue_date"){
   const raw=String(document[path]??"").trim();
   const m=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
@@ -1236,7 +1270,12 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       const match=globalThis.BillyAirportIntelligence?.resolve(raw);
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
-    else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
+    else if(DATE_FIELDS.has(name))add(name,raw,v=>{
+      const parsed=canonicalDate(v);
+      if(parsed.status!=="ambiguous")return parsed;
+      const contextual=name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile):null;
+      return contextual||(type==="invoice"?verifiedDateOrder(document,regions,name):null)||parsed;
+    });
     else if((name==="transaction_time"&&profile==="payment_slip")||["trip_departure_time","trip_arrival_time"].includes(name))add(name,raw,v=>{const m=String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(m[3]===undefined||+m[3]<60)?{value:m[1].padStart(2,"0")+":"+m[2]+(m[3]===undefined?"":":"+m[3]),status:"ok"}:{value:null,status:"ambiguous",reason:"Verify the printed local time; do not infer a timezone or AM/PM."};});
     else if(name==="trip_duration_minutes")add(name,raw,canonicalTripDuration);
     else if(name==="trip_distance_km")add(name,raw,v=>{const parsed=canonicalLineMeasure(v,"quantity");return parsed.status==="ok"&&parsed.value>=0&&(!parsed.unit||parsed.unit==="km")?{...parsed,unit:"km"}:{value:null,status:"ambiguous",reason:"Verify the printed distance in kilometres."};});
@@ -1314,6 +1353,26 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       fields[path].reason=reason;
       const dateIssue=issues.find(i=>i.field_path===path);
       if(dateIssue){dateIssue.message=reason;dateIssue.suggested_value=suggestion.value;}
+    }
+  }
+  // A taxi receipt may expose its one printed date under two field names.
+  // Never apply this to hotel stays, invoices with separate service dates, or
+  // any receipt with contradictory or independently printed service evidence.
+  if(profile==="taxi_receipt"&&fields.issue_date&&fields.service_date&&
+    fields.issue_date.raw===fields.service_date.raw&&
+    !regions.some(r=>r.field_path==="service_date")&&
+    regions.some(r=>r.field_path==="issue_date"&&r.visual_clarity==="clear"&&r.script_type==="printed"&&
+      String(r.transcription??"").trim()===fields.issue_date.raw&&Array.isArray(r.alternate_readings)&&!r.alternate_readings.length)){
+    const source=fields.issue_date,target=fields.service_date;
+    if(source.status==="normalized"||source.status==="unchanged"){
+      fields.service_date={...target,value:source.value,status:source.status,resolution:"same_printed_taxi_date"};
+      delete fields.service_date.reason;
+      values.service_date=source.value;
+      for(let i=issues.length-1;i>=0;i--)if(issues[i].field_path==="service_date")issues.splice(i,1);
+    }else if(source.suggested_value){
+      target.suggested_value=source.suggested_value;
+      const item=issues.find(i=>i.field_path==="service_date");
+      if(item){item.suggested_value=source.suggested_value;item.message="Same printed taxi date as issue_date; confirm the calendar date.";}
     }
   }
   const location=globalThis.BillyAirportIntelligence?.combine([document.airport_icao,document.airport]);
