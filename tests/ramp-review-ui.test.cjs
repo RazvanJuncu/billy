@@ -299,7 +299,7 @@ test("Fuel date editor uses native date selection and guards existing date remov
   assert.match(backend,/fuelSameDayDate\(dayProof.original,source.regions_data\|\|\[\],dayProof.reference_day\)/);
 });
 
-test("Payment slip review includes new extracted details and flags a missing reference",()=>{
+test("Payment slip review includes extracted details without forcing an optional reference",()=>{
   const injected=ramp.replace("  function mount(result,endpoint,getHeaders,sourceFile){",
     "  window.__testPayment={fieldsFor,classification};\n  function mount(result,endpoint,getHeaders,sourceFile){");
   const context={window:{BillyReview:{render:()=>{}}}};
@@ -307,9 +307,13 @@ test("Payment slip review includes new extracted details and flags a missing ref
   const {fieldsFor,classification}=context.window.__testPayment;
   const doc={supplier_name:"Example",issue_date:"03/04/26",currency:"EUR",grand_total:"8.20",payment_method:"CARD",card_brand:"Visa",card_last4:"1234",transaction_time:"09:03:11",authorization_code:"001234",merchant_city:"Example City",merchant_postcode:"12345",transaction_reference:null,lines:[]};
   const paths=fieldsFor(doc,"invoice","payment_slip");
-  assert.equal(paths.length,12);
-  for(const key of ["transaction_time","authorization_code","merchant_city","merchant_postcode","transaction_reference"])assert.ok(paths.includes(key),key);
-  assert.equal(classification("transaction_reference",doc,"invoice",[],[],"payment_slip").level,"yellow");
+  assert.equal(paths.length,11);
+  for(const key of ["transaction_time","authorization_code","merchant_city","merchant_postcode"])assert.ok(paths.includes(key),key);
+  assert.ok(!paths.includes("transaction_reference"));
+  assert.ok(!paths.includes("transaction_status"));
+  const debit={...doc,transaction_type:"DÉBIT"};
+  assert.ok(fieldsFor(debit,"invoice","payment_slip").includes("transaction_type"));
+  assert.equal(classification("transaction_type",debit,"invoice",[],[],"payment_slip").level,"green");
   assert.doesNotMatch(review,/\["invoice_number","Transaction reference"\]/);
 });
 
@@ -324,7 +328,9 @@ test("Independent completeness audit handles expense and fuel profiles without o
   const row={field_path:"transaction_reference",value:"021 003 000921",transcription:"021 003 000921",role:"context_candidate",page:1,box_2d:[100,100,150,300],script_type:"printed"};
   const targets=audit.targets(doc,"invoice","payment_slip");
   assert.ok(targets.includes("transaction_reference"));
-  assert.equal(audit.merge(doc,evidence,"invoice","payment_slip",targets,[row]).length,1);
+  assert.equal(audit.merge(doc,evidence,"invoice","payment_slip",targets,[row]).length,0);
+  assert.equal(doc.transaction_reference,undefined);
+  assert.equal(audit.merge(doc,evidence,"invoice","payment_slip",targets,[{...row,role:"labelled",transcription:"Transaction ref: "+row.value}]).length,1);
   assert.equal(doc.transaction_reference,row.value);
   assert.equal(evidence[0].visual_clarity,"slight_uncertainty");
   assert.equal(audit.merge(doc,evidence,"invoice","payment_slip",targets,[{...row,value:"777 888 999",transcription:"777 888 999"}]).length,0);
