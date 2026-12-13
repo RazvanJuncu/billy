@@ -48,8 +48,8 @@
     payment_slip:{supplier_name:"Merchant",issue_date:"Transaction date",transaction_time:"Transaction time (local)",authorization_code:"Authorization code",transaction_reference:"Transaction reference",terminal_id:"Terminal ID",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",merchant_identifier:"Merchant identifier"}
   };
   const requiredByProfile={
-    fuel_invoice:["supplier_name","grand_total","fuel_quantity","fuel_unit"],
-    handling_invoice:["supplier_name","grand_total","invoice_number"],
+    fuel_invoice:["supplier_name","grand_total","fuel_quantity","fuel_unit","airport_icao"],
+    handling_invoice:["supplier_name","grand_total","invoice_number","airport_icao"],
     taxi_receipt:["grand_total","supplier_name"],
     city_tax_receipt:["grand_total"],
     catering_bill:["supplier_name","grand_total"],
@@ -79,7 +79,7 @@
   };
   const required={
     invoice:["invoice_number","supplier_name","grand_total"],
-    fuel_release:["aircraft_registration","delivered_quantity","quantity_unit","delivery_date"]
+    fuel_release:["aircraft_registration","delivered_quantity","quantity_unit","delivery_date","airport"]
   };
   const highRisk=new Set(["grand_total","payment_amount","invoice_number","delivered_quantity","meter_start","meter_finish","aircraft_registration","card_last4","transaction_status"]);
   const severity={green:0,yellow:1,red:2};
@@ -260,6 +260,16 @@
     const warnings=Array.isArray(result.validation_warnings)?result.validation_warnings:[];
     const externalChecks=Array.isArray(result.external_checks?.checks)?result.external_checks.checks:[];
     const normalizedData=result.normalized_data||null;
+    const airportPath=type==="fuel_release"?"airport":["handling_invoice","fuel_invoice"].includes(profile)?"airport_icao":null;
+    // Previously extracted records may lack server-side suggestions. Use
+    // the same catalog locally; the operator must still confirm the value.
+    const suggestedAirport=path=>{
+      if(!airportPath||path!==airportPath||substantive(valueAt(doc,path)))return null;
+      const issue=normalizedData?.issues?.find(i=>i.field_path===path&&i.code==="station_conflict");
+      if(issue)return null;
+      return normalizedData?.fields?.[path]?.airport_candidate||
+        window.BillyAirportIntelligence?.supplierAirportCandidate?.(doc)||null;
+    };
     const group=result.hq_intake===true?result.related_group:null;
     const groupBlocked=!!group&&(result.parent_document_id?!group.parent_approved:!group.ready);
     const fleetAssessment=result.fleet_assessment||null;
@@ -636,6 +646,7 @@
         fieldInput.setAttribute("aria-label","Confirm calendar date");
         reason.hidden=false;reason.textContent="Original reading: "+(raw||"not available")+". Select the actual calendar date shown on the document.";
       }else if(!enabled){fieldInput.type="text";fieldInput.value=valueAt(doc,selected)??"";fieldInput.setAttribute("aria-label","Field value");}
+      else if(selected===airportPath){fieldInput.type="text";fieldInput.value=valueAt(doc,selected)||suggestedAirport(selected)?.icao||"";fieldInput.setAttribute("aria-label","Airport ICAO or IATA code");}
       
       const missing=!substantive(valueAt(doc,selected));
       fieldInput.hidden=!enabled;
@@ -765,7 +776,11 @@
         const airport=[routeValues[routePrefix+"_airport_icao"],routeValues[routePrefix+"_airport_iata"],routeValues[routePrefix+"_airport_country"]].filter(Boolean);
         if(airport.length){normalizedHint.hidden=false;normalizedHint.textContent=airport.join(" · ")+" - airport catalog match from printed route.";}
       }
-      if(["airport","airport_icao"].includes(path)&&canonical?.airport_candidate&&!valueAt(doc,path)){normalizedHint.hidden=false;normalizedHint.textContent="Suggested delivery airport: "+canonical.airport_candidate.icao+" / "+canonical.airport_candidate.iata+" · Confirm from source or operational records.";} 
+      if(path===airportPath&&!valueAt(doc,path)){
+        const candidate=suggestedAirport(path);
+        normalizedHint.hidden=false;
+        normalizedHint.textContent=candidate?"Suggested delivery airport: "+candidate.icao+" / "+candidate.iata+" · Confirm from source or operational records.":"Enter the actual service airport (ICAO or IATA), or mark Not on document if unknown.";
+      }
       if(path==="release_number"&&canonical?.suggested_value&&!valueAt(doc,path)){
         normalizedHint.hidden=false;normalizedHint.textContent="Suggested release reference: "+canonical.suggested_value+" · Printed meter sequence; confirm before using it as the document reference.";
       }
