@@ -11,7 +11,7 @@ const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
   "transaction_reference","transaction_status","transaction_type"];
 const PROFILE_FIELDS = {
   fuel_invoice:["aircraft_registration","flight_number","airport_icao","service_date","fuel_quantity","fuel_unit","fuel_density"],
-  handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date"],
+  handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date","aircraft_type","service_reference","arrival_airport","departure_destination","arrival_datetime","departure_datetime","arrival_pax","departure_pax","outstanding_balance"],
   taxi_receipt:["service_date","route_from","route_to","payment_method","merchant_city","merchant_postcode","merchant_country","licensing_municipality","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate"],
   city_tax_receipt:["property_name","guest_name","stay_start","stay_end","night_count","tax_rate"],
   catering_bill:["service_date","delivery_location","flight_number","aircraft_registration","service_reference","meal_count"],
@@ -41,7 +41,7 @@ const NON_EXPENSE_PROFILES = ["payment_slip","supplier_statement","generic_docum
 const PROFILE_INSTRUCTIONS = {
   fuel_release:"Read the fuel delivery ticket itself; capture meters, delivered fuel and handwriting. Never derive unreadable meter digits.",
   fuel_invoice:"Fuel invoice: extract invoice totals, line items, delivered volume, unit, density, aircraft, flight and airport ONLY if printed.",
-  handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed.",
+  handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed. Keep the billed station separate from inbound origin (arrival_airport) and outbound destination (departure_destination). Capture the handling reference as service_reference, aircraft type, separately labelled arrival/departure dates and times (preserve the printed timezone, do not infer it), respective passenger counts, and explicit net-to-pay or outstanding balance separately from the grand total. Never use a receipt transaction reference as the invoice or handling reference.",
   taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration (preserve exact printed minutes or hours:minutes), and single explicit VAT percentage as tax_rate in their own fields. Do not invent a trip location when the route is blank.",
   city_tax_receipt:"City / tourist tax charge: extract accommodation property, guest if printed, stay dates, taxable nights, rate, amount and currency. Do not mistake the whole hotel bill for a standalone tax; never duplicate a hotel expense.",
   catering_bill:"Aviation catering bill or receipt: extract items, service date, delivery location, flight and aircraft only if printed. Meal count is NOT passenger count unless explicitly stated.",
@@ -442,9 +442,9 @@ function parseFuelQuantity(value){
 // Source OCR and operator-corrected strings are NEVER silently overwritten.
 const NORMALIZATION_VERSION="1.2";
 const ISO_CURRENCIES=new Set(("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW").split(" "));
-const NUMERIC_FIELDS=new Set(["reported_quantity","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount","trip_duration_minutes","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
-const MONETARY_FIELDS=new Set(["grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount"]);
-const COUNT_FIELDS=new Set(["trip_duration_minutes","night_count","number_of_nights","meal_count","item_count","meter_start","meter_finish"]);
+const NUMERIC_FIELDS=new Set(["outstanding_balance","arrival_pax","departure_pax","reported_quantity","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount","trip_duration_minutes","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
+const MONETARY_FIELDS=new Set(["outstanding_balance","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount"]);
+const COUNT_FIELDS=new Set(["arrival_pax","departure_pax","trip_duration_minutes","night_count","number_of_nights","meal_count","item_count","meter_start","meter_finish"]);
 const DATE_FIELDS=new Set(["issue_date","due_date","delivery_date","service_date","document_date","check_in_date","check_out_date","stay_start","stay_end","parking_start","parking_end"]);
 function canonicalCurrency(raw){
   const input=String(raw??"").normalize("NFKC").trim();
@@ -1244,10 +1244,30 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
     if(!clear("merchant_country",document.merchant_country))return null;
   }else{
     const inputs=frenchPostalInputs(document,regions,language);
-    if(!inputs||postalContext?.source!=="geo.api.gouv.fr"||postalContext.country!=="FR"||
-      postalContext.postcode!==inputs.postcode||postalContext.observed_city!==inputs.city||
-      !frenchPostalMatch(inputs.city,inputs.postcode,[{nom:postalContext.official_city,code:postalContext.commune_code,codesPostaux:[inputs.postcode]}]))return null;
-    country="fr";resolution="verified_french_postcode_date_order";
+    if(inputs&&postalContext?.source==="geo.api.gouv.fr"&&postalContext.country==="FR"&&
+      postalContext.postcode===inputs.postcode&&postalContext.observed_city===inputs.city&&
+      frenchPostalMatch(inputs.city,inputs.postcode,[{nom:postalContext.official_city,code:postalContext.commune_code,codesPostaux:[inputs.postcode]}])){
+      country="fr";resolution="verified_french_postcode_date_order";
+    }else{
+      // Require independent printed issuer and airport evidence plus an explicit
+      // month-name service date agreeing with exactly one calendar interpretation.
+      // Never use the customer's country or the user's locale.
+      const vat=String(document.supplier_tax_id??"").trim();
+      const airport=String(document.airport_icao??"").trim();
+      const anchor=String(document.service_date??"").trim();
+      const issuer=vat.match(/^([A-Z]{2})[\s.-]*[A-Z0-9][A-Z0-9\s.-]{5,15}$/i)?.[1]?.toUpperCase();
+      const station=globalThis.BillyAirportIntelligence?.combine([airport,document.airport]);
+      const m=raw.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{4})$/);
+      const euDmy=new Set(["FR","RO","DE","AT","IT","ES","PT","IE","BE","NL"]);
+      if(path!=="issue_date"||!issuer||!euDmy.has(issuer)||!clear("supplier_tax_id",vat)||
+        !clear("airport_icao",airport)||station?.status!=="resolved"||station.airport.country!==issuer||
+        !clear("service_date",anchor)||!/[a-z]{3,}/i.test(anchor)||!m)return null;
+      const dmy=m[4]+"-"+m[3].padStart(2,"0")+"-"+m[1].padStart(2,"0");
+      const mdy=m[4]+"-"+m[1].padStart(2,"0")+"-"+m[3].padStart(2,"0");
+      const explicit=canonicalDate(anchor);
+      if(explicit.status!=="ok"||explicit.value!==dmy||explicit.value===mdy)return null;
+      country=issuer.toLowerCase();resolution="corroborated_issuer_airport_month_date_order";
+    }
   }
   const dmy=new Set(["france","fr","romania","ro","germany","de","deutschland","austria","at","osterreich","italy","italia","it","spain","espana","es","united kingdom","uk","gb","australia","au","new zealand","nz","portugal","pt","ireland","ie","belgium","be","netherlands","nl","switzerland","ch"]);
   const mdy=new Set(["united states","united states of america","usa","us"]);
@@ -1352,12 +1372,12 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     else if(["fueling_arrival_time","fueling_start_time","fueling_end_time"].includes(name))add(name,raw,canonicalFuelClock);
     else if(name==="supplier_tax_id"&&type==="fuel_release")add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_quantity_words")add(name,raw,v=>{const parsed=fuelWords(v);return parsed?{value:parsed.value,status:"ok",unit:parsed.unit}:{value:null,status:"ambiguous",reason:"Written quantity could not be parsed reliably."};});
-    else if(["departure_airport","destination"].includes(name)){
+    else if(["departure_airport","destination","arrival_airport","departure_destination"].includes(name)){
       const match=globalThis.BillyAirportIntelligence?.resolve(raw);
       add(name,raw,v=>({value:match?.status==="resolved"?match.airport.key:String(v).trim().replace(/[\u2013\u2014]/g,"-"),status:"ok"}));
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
-    else if(["aircraft_type","batch_number"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
+    else if(["aircraft_type","batch_number","arrival_datetime","departure_datetime","service_reference"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_unit"||name==="quantity_unit")add(name,raw,canonicalUnit);
     else if(name==="tax_rate"||name==="vat_rate"){
       const rate=String(raw).trim();
@@ -1434,6 +1454,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     if(location.airport.icao)values.airport_icao=location.airport.icao;
     else delete values.airport_icao;
     values.airport_name=location.airport.name;
+    if(location.airport.country)values.service_country=location.airport.country;
     if(location.airport.iata)values.airport_iata=location.airport.iata;
   }else if(location&&location.status!=="missing"){
     delete values.airport;delete values.airport_icao;
@@ -1445,7 +1466,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   }
   const currency=values.currency||null;
   const amounts={};
-  for(const name of ["subtotal","vat_total","grand_total"]){
+  for(const name of ["subtotal","vat_total","grand_total","outstanding_balance"]){
     if(!(name in values))continue;
     amounts[name]={value:values[name],currency};
     const written=String(document[name]||"").match(/(?:^|\s)(CHF|EUR|RON|USD|GBP|RSD|PLN|HUF|CZK|TRY|MDL)(?:$|\s)/i);
@@ -3216,8 +3237,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       created_by:"eq."+principal.user_id,limit:"1"
     });
     timing.mark("parent_check_ms",started);
-    if(parents.length!==1||(!["approved",...(backgroundJobId?["extracted"]:[])].includes(parents[0].state))||parents[0].parent_document_id)
-      return timedError("Parent document must be approved and owned by your team account.",409);
+    if(parents.length!==1||(!["approved",...((backgroundJobId||intakeSubmissionId)?["extracted"]:[])].includes(parents[0].state))||parents[0].parent_document_id)
+      return timedError("Parent document must be available and owned by your team account.",409);
   }
   // Explicit overrides skip an extra classifier invocation.
   const classificationStarted=(typeof performance==="undefined"?Date.now():performance.now());
