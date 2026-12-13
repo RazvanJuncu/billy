@@ -42,7 +42,7 @@ const PROFILE_INSTRUCTIONS = {
   fuel_release:"Read the fuel delivery ticket itself; capture meters, delivered fuel and handwriting. Never derive unreadable meter digits.",
   fuel_invoice:"Fuel invoice: extract invoice totals, line items, delivered volume, unit, density, aircraft, flight and airport ONLY if printed.",
   handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed.",
-  taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration in minutes (convert hours:minutes only if explicitly labelled as duration), and single explicit VAT percentage as tax_rate in their own fields. Do not invent a trip location when the route is blank.",
+  taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration (preserve exact printed minutes or hours:minutes), and single explicit VAT percentage as tax_rate in their own fields. Do not invent a trip location when the route is blank.",
   city_tax_receipt:"City / tourist tax charge: extract accommodation property, guest if printed, stay dates, taxable nights, rate, amount and currency. Do not mistake the whole hotel bill for a standalone tax; never duplicate a hotel expense.",
   catering_bill:"Aviation catering bill or receipt: extract items, service date, delivery location, flight and aircraft only if printed. Meal count is NOT passenger count unless explicitly stated.",
   hotel_bill:"Hotel accommodation bill or receipt: extract hotel, guest, check-in/out dates, nights, booking reference, room charges, other fees and total if visible. Never invent stay dates from an invoice date.",
@@ -1116,6 +1116,13 @@ function canonicalLineMeasure(raw,kind){
   if(result.status!=="ok")return result;
   return {value:result.value,status:"ok",...(unit?{unit}:{}),...(currency?{currency}:{})};
 }
+function canonicalTripDuration(raw){
+  const source=String(raw??"").trim();
+  const hm=source.match(/^(\d{1,3}):(\d{2})$/);
+  if(hm&&+hm[2]<60)return {value:+hm[1]*60 + +hm[2],unit:"min",status:"ok"};
+  const parsed=canonicalNumber(source.replace(/\s*(?:min|minutes?)$/i,""));
+  return parsed.status==="ok"&&Number.isInteger(parsed.value)&&parsed.value>=0?{...parsed,unit:"min"}:{value:null,status:"ambiguous",reason:"Verify the printed elapsed time."};
+}
 function canonicalLineUnit(raw){
   const text=String(raw).toLowerCase().trim().replace(/\s+/g," ");
   if(/^(?:km|kilomet(?:er|re)s?)$/.test(text))return "km";
@@ -1231,6 +1238,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     }
     else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
     else if((name==="transaction_time"&&profile==="payment_slip")||["trip_departure_time","trip_arrival_time"].includes(name))add(name,raw,v=>{const m=String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(m[3]===undefined||+m[3]<60)?{value:m[1].padStart(2,"0")+":"+m[2]+(m[3]===undefined?"":":"+m[3]),status:"ok"}:{value:null,status:"ambiguous",reason:"Verify the printed local time; do not infer a timezone or AM/PM."};});
+    else if(name==="trip_duration_minutes")add(name,raw,canonicalTripDuration);
     else if(name==="trip_distance_km")add(name,raw,v=>{const parsed=canonicalLineMeasure(v,"quantity");return parsed.status==="ok"&&parsed.value>=0&&(!parsed.unit||parsed.unit==="km")?{...parsed,unit:"km"}:{value:null,status:"ambiguous",reason:"Verify the printed distance in kilometres."};});
     else if(name==="fuel_density"){
       add(name,raw,canonicalDensity);
@@ -1513,7 +1521,7 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   if(profile==="taxi_receipt"){
     const clock=v=>{const m=String(v??"").match(/^(\d{1,2}):(\d{2})$/);return m&&+m[1]<24&&+m[2]<60?+m[1]*60 + +m[2]:null;};
     const start=clock(doc.trip_departure_time),end=clock(doc.trip_arrival_time);
-    if(doc.trip_duration_minutes!=null)money("taxi_duration",number(doc.trip_duration_minutes),start!==null&&end!==null&&end>=start?end-start:null,["trip_departure_time","trip_arrival_time","trip_duration_minutes"],0,[],null,true);
+    if(doc.trip_duration_minutes!=null)money("taxi_duration",canonicalTripDuration(doc.trip_duration_minutes).value,start!==null&&end!==null&&end>=start?end-start:null,["trip_departure_time","trip_arrival_time","trip_duration_minutes"],0,[],null,true);
     const rate=String(doc.tax_rate??"").trim();const pct=rate.endsWith("%")?number(rate.slice(0,-1)):null;
     if(valid(pct)&&pct>=0&&pct<=100)money("taxi_printed_vat_rate",vat,valid(subtotal)?subtotal*pct/100:null,["subtotal","tax_rate","vat_total"],.01,[],currency);
   }
@@ -4102,8 +4110,11 @@ function photoBatchCandidate(expense,payment){
   if(!merchant(expense)||merchant(expense)!==merchant(payment))return null;
   const outcome=financialTransactionStatus(payment);
   if(outcome==="failed")return null;
+  const clock=v=>{const m=String(v??"").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(!m[3]||+m[3]<60)?+m[1]*3600 + +m[2]*60 + +(m[3]||0):null;};
+  const arrival=clock(expense.reviewed_data?.trip_arrival_time),paid=clock(payment.reviewed_data?.transaction_time);
+  const near=financialProfile(expense)==="taxi_receipt"&&arrival!==null&&paid!==null&&paid>=arrival&&paid-arrival<=300;
   return {currency:a.currency,amount_minor:a.minor,payment_result:outcome==="confirmed"?"confirmed":"unverified",
-    evidence:{version:"1.1",physical_relation:"same_photo_separate_papers",amount_equal:true,currency_equal:true,date_equal:true,merchant_equal:true,date:day,same_photo:true,unique_candidate:true}};
+    evidence:{version:"1.2",physical_relation:"same_photo_separate_papers",amount_equal:true,currency_equal:true,date_equal:true,merchant_equal:true,date:day,same_photo:true,unique_candidate:true,...(near?{payment_time_near_trip_end:true,seconds_after_trip_end:paid-arrival}:{})}};
 }
 function uniquePhotoPairs(rows){
   const pairs=[];
