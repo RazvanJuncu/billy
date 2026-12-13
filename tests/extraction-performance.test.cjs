@@ -44,7 +44,9 @@ test("Independent date rereading and public entity checks run concurrently witho
   assert.match(block,/timing\.mark\("entity_verification_ms",started\)/);
   assert.match(block,/timing\.count\("entity_lookup_calls",result\.attempts\)/);
   assert.match(block,/return \[\];/);
-  const afterward=server.slice(end,end+550);
+  const validationEnd=server.indexOf('timing.mark("validation_ms"',end);
+  assert.ok(validationEnd>end);
+  const afterward=server.slice(end,validationEnd);
   assert.match(afterward,/const warnings=validate\(fields,type,regions,profile,crossContext\)/);
   assert.match(afterward,/const normalized=normalizeDocument\(fields,type,profile,regions,translation\?\.source_language\)/);
   assert.match(server,/date_visual_corrections:dateVisualCorrections/);
