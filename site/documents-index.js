@@ -18,6 +18,7 @@
     'Aircraft Supplies':['path:M3 7l9-4 9 4v10l-9 4-9-4z','path:M3 7l9 4 9-4M12 11v10'],
     'Pax Gifts':['path:M3 10h18v11H3z','path:M2 7h20v3H2z','path:M12 7v14','path:M12 7c-8 0-8-6-4-6 2 0 4 3 4 6z','path:M12 7c8 0 8-6 4-6-2 0-4 3-4 6z'],
     Other:['circle:5 12 1','circle:12 12 1','circle:19 12 1'],
+    Payment:['path:M3 6h18v13H3z','path:M3 10h18M6 16h5'],
     Receipt:['path:M5 3h14v18l-3-2-4 2-4-2-3 2z','path:M8 8h8','path:M8 12h6','path:M8 16h4'],
     Unassigned:['circle:12 12 9','path:M9.5 9a2.5 2.5 0 1 1 4.2 1.8c-.8.7-1.7 1.2-1.7 2.7','path:M12 17h.01']
   };
@@ -40,7 +41,7 @@
     return svg;
   }
   const modes=["All","Aircraft","Services","Airports","Vendors","Flights"];
-  const state={mode:"Home",aircraft:null,flightAircraft:"",query:"",descending:true,records:[],host:null,list:null,navigation:null,opened:new Set(),monthOpened:new Map(),monthLimits:new Map(),flightOptions:null};
+  const state={mode:"Home",aircraft:null,flightAircraft:"",query:"",descending:true,records:[],host:null,list:null,navigation:null,opened:new Set(),monthOpened:new Map(),monthLimits:new Map(),familyOpened:new Set(),flightOptions:null};
   const el=(tag,cls,content)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(content!==undefined)n.textContent=content;return n;};
   const text=value=>typeof value==="string"?value.trim():"";
   const value=(data,...paths)=>{for(const p of paths){const v=data?.[p];if(text(v))return text(v);}return "";};
@@ -65,7 +66,7 @@
     if(record.state==="approved"&&record.reviewed_data){
       const d=record.reviewed_data,m=record.review_metadata||{};
       const normalized=m.normalization?.approved||{};
-      const keys=record.document_type==="fuel_release"?["delivery_date"]:["issue_date","service_date","receipt_date","delivery_date"];
+      const keys=record.document_type==="fuel_release"?["delivery_date"]:m.classification?.profile==="public_transport_ticket"?["issue_date","service_date","ticket_valid_from"]:["issue_date","service_date","receipt_date","delivery_date"];
       for(const key of keys){
         const field=normalized.fields?.[key];
         if(field&&!["ok","normalized","unchanged"].includes(field.status))continue;
@@ -130,7 +131,7 @@
     if(profile==="payment_slip"||profile==="pos_receipt"){
       const last4=/^\d{4}$/.test(d.card_last4||"")&&
         ["ai_source_evidence","operator_confirmed"].includes(m.card_intelligence?.last4_status)?d.card_last4:"";
-      const attached=Boolean(record.parent_document_id||record.financial_parent_id);
+      const attached=Boolean(record.parent_document_id||record.financial_parent_id||record.financial_group_parent_id);
       return [attached?"Payment":name?name+" · Payment":"Payment Slip",last4?"•••• "+last4:""].filter(Boolean).join(" · ");
     }
     const brand=tidy(d.commercial_brand);
@@ -167,11 +168,11 @@
     const service=categories[category]||(!category&&profile==="fuel_release"?"Fuel":"Unassigned");
     const typeLabel=profile?profile.replaceAll("_"," ").replace(/\b\w/g,x=>x.toUpperCase()):(record.document_type==="fuel_release"?"Fuel Release":"Invoice");
     const date=Date.parse(record.created_at||"");
-    const amount=value(norm,"grand_total")||value(d,"grand_total");
+    const amount=typeof norm.grand_total==="number"&&Number.isFinite(norm.grand_total)?String(norm.grand_total):value(norm,"grand_total")||value(d,"grand_total");
     const currency=value(norm,"currency")||value(d,"currency");
     const flight=flightContext(record,d,m,norm,aircraft||"Unassigned");
     const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight});
-    const search=[typeLabel,value(d,"invoice_number","release_number","flight_number"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
+    const search=[typeLabel,value(d,"ticket_reference"),value(d,"invoice_number","release_number","flight_number"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
       flight.number,flight.date,flight.from,flight.to,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
       identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
@@ -186,7 +187,17 @@
     node.__billyRecordId=record.id||null;
     node.__billyParentId=record.parent_document_id||record.financial_parent_id||null;
     if(!node.__billyParentId)node.__billyParentId=record.financial_group_parent_id||null;
-    if(button)button.prepend(serviceIcon(node.__billyParentId?"Receipt":node.__billyDocument.service));
+    const profile=record.review_metadata?.classification?.profile;
+    const icon=profile==="payment_slip"||profile==="pos_receipt"?"Payment":profile==="public_transport_ticket"?"Public Transport":node.__billyDocument.service;
+    if(button)button.prepend(serviceIcon(icon));
+    if(profile==="public_transport_ticket"&&record.state==="approved"){
+      const norm=record.review_metadata?.normalization?.approved;
+      const validity=isoFlightDate(value(norm?.values,"ticket_valid_from"));
+      if(validity&&archiveDate(record)===validity&&!value(norm?.values,"issue_date","service_date")&&!value(record.reviewed_data,"issue_date","service_date")){
+        const status=button?.querySelector(".simple-document-status");
+        if(status)status.textContent="✓ · Valid from "+new Date(validity+"T00:00:00Z").toLocaleDateString(undefined,{timeZone:"UTC"});
+      }
+    }
   }
   function session(node,item){node.dataset.docEntry="1";node.__billyDocument={aircraft:"Unassigned",service:"Unassigned",airport:"Unassigned",vendor:"Unassigned",title:item.file.name,date:Date.now(),archiveDate:archiveDay(Date.now()),status:"Session",amount:"",flight:{key:"",number:"",date:"",from:"",to:"",aircraft:"Unassigned"}};}
   function label(record){return info(record).title;}
@@ -261,35 +272,65 @@
     wrap.append(card,badge);
     return wrap;
   }
+  // A virtual archive group has no record ID or deletion action of its own.
+  // All original records remain individually accessible with their own actions.
+  function familySummary(family){
+    const {root,children,missingParent}=family;
+    const record=root.__billyRecord||{},info=root.__billyDocument||{};
+    const shared=record.shared_payment_group;
+    const members=[root,...children];
+    const isShared=Boolean(shared&&children.length===shared.expense_count);
+    const count=members.length;
+    return {title:missingParent?"Related document · parent unavailable":info.title||"Related documents",
+      subtitle:isShared?shared.expense_count+" tickets · 1 shared payment":count+" related document"+(count===1?"":"s"),
+      amount:isShared&&Number.isFinite(shared.amount_minor)?(shared.amount_minor/100).toFixed(2)+" "+shared.currency:"",
+      service:info.service||"Unassigned",isShared};
+  }
+  function familyMemberLabel(node,root,shared){
+    const record=node.__billyRecord||{},info=node.__billyDocument||{},d=record.reviewed_data||record.extracted_data||{};
+    const profile=record.review_metadata?.classification?.profile;
+    if(profile==="payment_slip"||profile==="pos_receipt")return info.title||"Payment slip";
+    const reference=profile==="public_transport_ticket"?value(d,"ticket_reference"):value(d,"release_number","invoice_number","receipt_number");
+    if(shared&&profile==="public_transport_ticket")return ["Ticket",reference].filter(Boolean).join(" · ");
+    if(node===root)return [info.typeLabel||"Document",reference].filter(Boolean).join(" · ");
+    return info.title||info.typeLabel||"Document";
+  }
   function familyCard(family){
     const {root,children,missingParent}=family;
-    if(!children.length&&!missingParent)return decorateDuplicate(root,root);
-    const shell=el("section","billy-doc-family");
-    shell.setAttribute("aria-label","Document with attached records");
-    const shared=root.__billyRecord?.shared_payment_group;
-    if(shared&&children.length===shared.expense_count){
-      shell.setAttribute("aria-label","Shared payment group");
-      const summary=el("div","billy-doc-family-missing",shared.expense_count+" tickets · 1 shared payment · "+(shared.amount_minor/100).toFixed(2)+" "+shared.currency);
-      shell.append(summary);
+    if(!children.length&&!missingParent){
+      const name=root.querySelector?.(".simple-document-name");
+      if(name&&root.__billyDocument?.title)name.textContent=root.__billyDocument.title;
+      return decorateDuplicate(root,root);
     }
-    if(children.length){
-      const parentRow=el("div","billy-doc-family-parent");
-      parentRow.append(root);shell.append(parentRow);
-    }else{
-      // Avoid asserting a child is independent if its referenced parent is
-      // unavailable (e.g. permissions or an old incomplete archive record).
-      const note=el("div","billy-doc-family-missing","Parent document unavailable");
-      shell.append(note);
-    }
-    const nested=el("div","billy-doc-family-children");
-    for(const child of children.length?children:[root]){
+    const summary=familySummary(family),key=root.__billyRecordId;
+    const shell=el("section","billy-doc-family billy-doc-family-group");
+    shell.setAttribute("aria-label",summary.isShared?"Shared payment group":"Related documents");
+    const header=el("button","billy-family-header");header.type="button";
+    const copy=el("span","billy-family-copy");
+    copy.append(el("span","billy-family-title",summary.title),el("span","billy-family-meta",summary.subtitle));
+    header.append(serviceIcon(summary.service),copy);
+    if(summary.amount)header.append(el("span","billy-family-total",summary.amount));
+    const chevron=el("span","billy-family-chevron","›");chevron.setAttribute("aria-hidden","true");header.append(chevron);
+    const nested=el("div","billy-doc-family-children billy-family-members");
+    const members=[root,...children].sort((a,b)=>{
+      const isPayment=n=>["payment_slip","pos_receipt"].includes(n.__billyRecord?.review_metadata?.classification?.profile);
+      if(summary.isShared)return Number(isPayment(a))-Number(isPayment(b))||familyMemberLabel(a,root,true).localeCompare(familyMemberLabel(b,root,true));
+      return Number(a!==root)-Number(b!==root);
+    });
+    for(const child of members){
       const line=el("div","billy-doc-family-child");
-      const connector=el("span","billy-doc-nested-connector");
-      connector.setAttribute("aria-hidden","true");
-      line.append(connector,child);
-      nested.append(line);
+      const name=child.querySelector?.(".simple-document-name");
+      if(name)name.textContent=familyMemberLabel(child,root,summary.isShared);
+      line.append(child);nested.append(line);
     }
-    shell.append(nested);
+    const setExpanded=open=>{
+      nested.hidden=!open;
+      header.setAttribute("aria-expanded",String(open));
+      if(key){if(open)state.familyOpened.add(key);else state.familyOpened.delete(key);}
+    };
+    setExpanded(Boolean(state.query.trim())||state.familyOpened.has(key));
+    header.addEventListener("click",()=>setExpanded(nested.hidden));
+    shell.append(header,nested);
     return decorateDuplicate(shell,root);
   }
   const MONTH_PAGE_SIZE=30;
@@ -517,5 +558,5 @@
     refresh();
   }
   window.BillyDocumentsIndex={tag,session,label,end,info,registration,navigate,back,start,serviceIcon,
-    groupFamilies,groupMonths,archiveDate,monthLabel,refresh,refreshOrganization,rememberVendorAlias};
+    groupFamilies,groupMonths,archiveDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,rememberVendorAlias};
 })();

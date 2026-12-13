@@ -200,9 +200,9 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   }
   assert.match(index,/createElementNS\("http:\/\/www\.w3\.org\/2000\/svg","svg"\)/);
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
-  assert.match(index,/button\.prepend\(serviceIcon\(node\.__billyParentId\?"Receipt":node\.__billyDocument\.service\)\)/);
+  assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.3/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.4/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -592,4 +592,15 @@ test("Archive accepts the normalizer's normalized and unchanged date statuses",(
     const row={state:"approved",document_type:"invoice",created_at:"2026-12-13T10:00:00Z",reviewed_data:{issue_date:"03/04/2026"},review_metadata:{normalization:{approved:{fields:{issue_date:{status}},values:{issue_date:"2026-04-03"}}}}};
     assert.equal(api.archiveDate(row),status==="ambiguous"?"2026-12-13":"2026-04-03");
   }
+});
+
+test("Public transport archive groups use verified validity date without inventing service dates",()=>{
+  const vm=require("node:vm"),context={window:{},Date,Map,Set,Intl};
+  vm.runInNewContext(read("site/documents-index.js"),context);
+  const api=context.window.BillyDocumentsIndex;
+  const record={state:"approved",document_type:"invoice",created_at:"2026-12-13T12:00:00Z",reviewed_data:{ticket_valid_from:"01.12.2026 00:00"},review_metadata:{classification:{profile:"public_transport_ticket"},normalization:{approved:{values:{ticket_valid_from:"2026-12-01T00:00"},fields:{ticket_valid_from:{status:"normalized"}},issues:[]}}}};
+  assert.equal(api.archiveDate(record),"2026-12-01");
+  assert.equal(record.reviewed_data.service_date,undefined);
+  record.review_metadata.normalization.approved.fields.ticket_valid_from.status="ambiguous";
+  assert.equal(api.archiveDate(record),"2026-12-13");
 });

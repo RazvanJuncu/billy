@@ -68,9 +68,10 @@ test("Backend supplies only referenced parents when paginated child appears with
 });
 test("Nested family shell matches standalone archive rows and preserves receipt semantics",()=>{
   assert.match(index,/Receipt:\[/);
-  assert.match(index,/serviceIcon\(node\.__billyParentId\?"Receipt":node\.__billyDocument\.service\)/);
+  assert.match(index,/serviceIcon\(icon\)/);
   assert.match(index,/billy-doc-family-children/);
-  assert.match(index,/billy-doc-nested-connector/);
+  assert.match(index,/billy-family-header/);
+  assert.match(index,/billy-family-members/);
   assert.match(css,/\.billy-doc-family\{[^}]*background:#191b1d/);
   assert.match(css,/#simpleUploaded \.billy-doc-family\{[^}]*background:#191b1d!important/);
   assert.match(css,/body\[data-billy-screen="uploaded"\] \.simple-document-item\{[^}]*background:#191b1d!important/);
@@ -133,7 +134,7 @@ test("Piggy marker only decorates duplicate root families and links to their ori
   assert.match(css,/--billy-duplicate-tone:#656565/);
   assert.match(css,/pointer-events:none/);
   assert.match(css,/#simpleUploaded \.billy-duplicate-wrap\{/);
-  assert.match(html,/documents-index\.js\?v=2\.3\.3/);
+  assert.match(html,/documents-index\.js\?v=2\.3\.4/);
   assert.match(html,/document-preview\.js\?v=1\.5\.5/);
   assert.match(preview,/Duplicate document/);
   assert.match(preview,/Open original/);
@@ -175,4 +176,21 @@ test("Financially linked payment evidence is displayed under its expense without
   assert.match(backend,/financial_parent_id:financialParents\.get\(record\.id\)/);
   assert.match(backend,/state:"eq.active",or:"\(expense_document_id\.in\./);
   assert.match(backend,/p\?\.state!=="approved"\|\|e\?\.state!=="approved"/);
+});
+
+test("All families use a neutral non-record group header, with equal member rows",()=>{
+  const api=ctx.window.BillyDocumentsIndex;
+  const root=node("ticket-a",null,{title:"SBB · Airport · Town",service:"Public Transport"});
+  root.__billyRecord={shared_payment_group:{expense_count:2,amount_minor:6800,currency:"CHF"}};
+  const b=node("ticket-b","ticket-a"),p=node("pos","ticket-a");
+  const shared=api.familySummary({root,children:[b,p],missingParent:false});
+  assert.equal(shared.subtitle,"2 tickets · 1 shared payment");
+  assert.equal(shared.amount,"68.00 CHF");
+  const plain=api.familySummary({root:{...root,__billyRecord:{}},children:[p],missingParent:false});
+  assert.equal(plain.subtitle,"2 related documents");
+  assert.equal(plain.amount,"");
+  assert.match(index,/const members=\[root,\.\.\.children\]/);
+  assert.match(index,/nested\.hidden=!open/);
+  assert.match(css,/\.billy-family-members\[hidden\]\{display:none!important/);
+  assert.match(index,/header\.addEventListener\("click",\(\)=>setExpanded\(nested\.hidden\)\)/);
 });

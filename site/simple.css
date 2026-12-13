@@ -1600,3 +1600,42 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 @media(prefers-reduced-motion:reduce){
   .billy-processing-bubble[data-status="running"] .billy-processing-ring{animation:none!important}
 }
+
+/* Unified, neutral document group. Group heading only expands/collapses;
+   document preview and deletion remain per-record. One continuous surface. */
+#simpleUploaded .billy-doc-family.billy-doc-family-group,
+#simpleUploaded .billy-doc-family.billy-doc-family-group:has(.simple-document-delete){
+  background:#191b1d!important;border-radius:8px!important;padding:0!important;gap:0!important;
+  isolation:auto;
+}
+#simpleUploaded .billy-doc-family.billy-doc-family-group::before{content:none!important;display:none!important}
+#simpleUploaded .billy-family-header{
+  display:flex;align-items:center;gap:12px;width:100%;min-height:58px;
+  padding:12px 15px!important;margin:0!important;border:0!important;border-radius:8px!important;
+  background:transparent!important;color:inherit!important;box-shadow:none!important;text-align:left;cursor:pointer;
+}
+#simpleUploaded .billy-family-header:focus-visible{outline:1px solid #92999d;outline-offset:-2px}
+#simpleUploaded .billy-family-copy{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
+#simpleUploaded .billy-family-title{font-size:13px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#simpleUploaded .billy-family-meta{font-size:11px;color:#a6a9ac}
+#simpleUploaded .billy-family-total{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#simpleUploaded .billy-family-chevron{font-size:19px;color:#b9bdc1;line-height:1;flex:none;transition:transform .15s ease}
+#simpleUploaded .billy-family-header[aria-expanded="true"] .billy-family-chevron{transform:rotate(90deg)}
+#simpleUploaded .billy-doc-family-group .billy-family-members{
+  display:flex;flex-direction:column;gap:0!important;padding:0 9px 5px 15px!important;
+  margin:0!important;border:0!important;
+}
+#simpleUploaded .billy-doc-family-group .billy-family-members[hidden]{display:none!important}
+#simpleUploaded .billy-doc-family-group .billy-doc-family-child>.simple-document-item{margin-right:0!important}
+#simpleUploaded .billy-doc-family-group .billy-doc-family-child .simple-document-item{min-height:42px!important;padding:8px 8px!important}
+#simpleUploaded .billy-doc-family-group .simple-document-delete{
+  align-self:center!important;flex:0 0 30px!important;width:30px!important;min-width:30px!important;
+  min-height:32px!important;opacity:.65;background:#292b2d!important;
+}
+#simpleUploaded .billy-doc-family-group .simple-document-delete:hover,
+#simpleUploaded .billy-doc-family-group .simple-document-delete:focus-visible{opacity:1}
+@media(max-width:720px){
+  #simpleUploaded .billy-family-header{padding:10px 12px!important;gap:8px}
+  #simpleUploaded .billy-family-title{white-space:normal;overflow-wrap:anywhere}
+  #simpleUploaded .billy-doc-family-group .billy-family-members{padding-left:8px!important}
+}
