@@ -229,7 +229,7 @@ test("Uploaded Documents defaults to a visual hub with no recent documents",()=>
   assert.match(index,/mode:"Home",aircraft:null/);
   assert.match(index,/function navigate\(mode,aircraft=null\)/);
   assert.match(index,/function back\(\)/);
-  assert.match(index,/function start\(list,preserveView=false\)/);
+  assert.match(index,/function start\(list,preserveView=false,reload=null\)/);
   assert.match(flow,/BillyDocumentsIndex\?\.start\?\.\(list,preserveView\)/);
   assert.match(flow,/BillyDocumentsIndex\?\.back\?\.\(\)/);
   assert.match(hub,/const views=\["All","Aircraft","Services","Airports","Vendors","Flights"\]/);
