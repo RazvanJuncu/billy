@@ -78,3 +78,30 @@ test("Review and titles use new facts without replacing supplier identity",()=>{
   assert.match(edge,/getPageCount\(\)===1/);
   assert.match(edge,/limitedTargets\|\|completenessTargets/);
 });
+
+test("Localized currencies normalize without changing the printed source",()=>{
+  for(const raw of ["TL","₺","TRY"]){
+    const d={currency:raw,grand_total:"675,00",payment_amount:"675,00",lines:[]};
+    assert.equal(ctx.normalize(d,"invoice","taxi_receipt").values.currency,"TRY");
+    assert.equal(paymentCheck(d).status,"consistent");
+    assert.equal(d.currency,raw);
+  }
+  assert.equal(ctx.normalize({currency:"$",grand_total:"10",lines:[]},"invoice","generic_receipt").values.currency,undefined);
+});
+test("All invoice profiles request independent POS identifiers and fiscal wording",()=>{
+  for(const profile of ["taxi_receipt","hotel_bill","generic_invoice","payment_slip"]){
+    for(const k of ["authorization_code","transaction_time","terminal_id","merchant_identifier","bank_reference","pos_transaction_number","fiscal_disclaimer"])
+      assert.ok(schema.schema(profile).properties[k],profile+" "+k);
+  }
+});
+test("Continuous receipt identifies logical sections without making another expense or proving settlement",()=>{
+  const section=vm.runInNewContext(edge.slice(edge.indexOf("function integratedReceiptSections("),edge.indexOf("function completenessTargets("))+"\nintegratedReceiptSections",{canonicalCurrency:r=>({value:r==="TL"?"TRY":null}),canonicalNumber:r=>({value:Number(String(r).replace(",","."))})});
+  const d={card_last4:"6437",payment_amount:"675,00",grand_total:"675,00",currency:"TL",transaction_reference:"633592097454",lines:[{description:"Fare",gross_amount:"600,00"},{description:"Fee",gross_amount:"75,00"}]};
+  const regions=[{field_path:"card_last4",visual_clarity:"clear",page:1,box_2d:[200,200,220,500]},{field_path:"payment_amount",visual_clarity:"clear",page:1,box_2d:[300,200,330,500]},{field_path:"grand_total",visual_clarity:"clear",page:1,box_2d:[800,200,830,500]}];
+  const result=section(d,regions,"taxi_receipt");
+  assert.equal(result.expense_count,1);
+  assert.equal(result.payment_outcome_verified,false);
+  assert.equal(section({...d,payment_amount:"700"},regions,"taxi_receipt"),null);
+  assert.equal(section(d,regions,"payment_slip"),null);
+  assert.equal(section(d,regions.map(r=>({...r,box_2d:[300,200,330,500]})),"taxi_receipt"),null);
+});

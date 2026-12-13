@@ -20,7 +20,7 @@
     subtotal:"Subtotal",vat_total:"Tax",grand_total:"Grand total",
     payment_method:"Payment method",payment_amount:"Amount paid / debited",payment_evidence:"Printed payment evidence",card_last4:"Card ending",
     card_brand:"Card brand",transaction_reference:"Payment reference",
-    transaction_status:"Payment outcome",transaction_type:"Transaction type"
+    transaction_status:"Payment outcome",transaction_type:"Transaction type",authorization_code:"Authorization code",transaction_time:"Transaction time (local)",terminal_id:"Terminal ID",merchant_identifier:"Merchant identifier",bank_reference:"Bank reference",pos_transaction_number:"POS transaction number",fiscal_disclaimer:"Printed fiscal disclaimer"
   };
   // Category-specific fields are visible only when present, or when truly
   // required to process that expense. Optional context must not turn yellow.
@@ -456,6 +456,7 @@
     const jar=create("div","ramp-jar");
     jar.setAttribute("role","group");
     jar.setAttribute("aria-label","Document fields. Select a yellow or red segment to verify it.");
+    if(result.classification?.integrated_payment_sections)compact.append(create("p","ramp-profile","Integrated receipt and POS payment evidence · one expense"));
     compact.append(jar);
     const progress=create("div","ramp-verification-progress");progress.hidden=true;
     const progressCopy=create("div","ramp-verification-copy");progressCopy.setAttribute("role","status");
