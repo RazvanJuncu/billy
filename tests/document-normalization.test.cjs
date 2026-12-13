@@ -422,3 +422,29 @@ test("Airport normalization retains OCR and exposes exact code and name",()=>{
   assert.ok(conflict.issues.some(i=>i.field_path==="airport"));
   assert.ok(n.convert({airport:"Bucharest"},"fuel_release","fuel_release").issues.some(i=>i.field_path==="airport"));
 });
+
+
+test("Identical day and month need no regional interpretation",()=>{
+  const n=normalizer();
+  assert.equal(n.date("12/12/2026").value,"2026-12-12");
+  assert.equal(n.date("04/04/26").value,"2026-04-04");
+  assert.equal(n.date("01/12/2026").status,"ambiguous");
+});
+test("Clear issuer country resolves date order across invoice profiles; conflicting or absent evidence fails closed",()=>{
+  const n=normalizer();
+  const doc={issue_date:"03/04/2026",merchant_country:"France"};
+  const region=(field_path,transcription)=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const evidence=[region("issue_date",doc.issue_date),region("merchant_country",doc.merchant_country)];
+  const convert=(d=doc,r=evidence,p="generic_invoice")=>n.convert(d,"invoice",p,r);
+  assert.equal(convert().values.issue_date,"2026-04-03");
+  assert.equal(convert().fields.issue_date.raw,"03/04/2026");
+  assert.equal(convert().fields.issue_date.resolution,"clear_printed_merchant_country_date_order");
+  assert.equal(convert({...doc,merchant_country:"United States"},[evidence[0],region("merchant_country","United States")]).values.issue_date,"2026-03-04");
+  assert.equal(convert(doc,[evidence[0]]).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,[evidence[0],{...evidence[1],visual_clarity:"slight_uncertainty"}]).fields.issue_date.status,"ambiguous");
+  assert.equal(convert({...doc,service_date:"04/23/2026"},[...evidence,region("service_date","04/23/2026")]).fields.issue_date.status,"ambiguous");
+  const taxi=convert({...doc,service_date:doc.issue_date},evidence,"taxi_receipt");
+  assert.equal(taxi.values.service_date,"2026-04-03");
+  assert.equal(taxi.fields.service_date.resolution,"same_printed_taxi_date");
+  assert.equal(convert({...doc,service_date:doc.issue_date},evidence,"hotel_bill").fields.service_date.status,"ambiguous");
+});
