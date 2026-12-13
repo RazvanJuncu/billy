@@ -3836,7 +3836,8 @@ async function approve(req,principal){
   const updated=await database(principal,"PATCH","document_records",{
     "select":"id",
     "id":"eq."+source.id,"organization_id":"eq."+principal.organization_id,
-    "created_by":"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),"state":"eq.extracted"
+    "created_by":"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),"state":"eq.extracted",
+    ...(intakeAccess?{"review_metadata->>reprocess_request":"is.null","review_metadata->>reprocessed_at":source.review_metadata?.reprocessed_at?"eq."+source.review_metadata.reprocessed_at:"is.null"}:{})
   },{
     state:"approved",reviewed_data:checked,validation_warnings:warnings,
     review_metadata:reviewMetadata,
