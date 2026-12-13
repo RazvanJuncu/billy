@@ -2803,7 +2803,7 @@ async function streamExtraction(req,principal,authMs){
     "Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin, Accept","X-Accel-Buffering":"no"
   }});
 }
-async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{},prepared=null,intakeSubmissionId=null){
+async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{},prepared=null,intakeSubmissionId=null,reprocessCapture=null){
   const scanDay=assistantDay();
   const timing=prepared?.timing||extractionTimer(authMs);
   const timedJson=(data,status=200)=>{
@@ -2979,7 +2979,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const semanticCorrections=reconcileFlightRegistration(fields);
   if(type==="fuel_release"){
     semanticCorrections.push(...reconcileFuelReadings(fields,regions));
-    const dateProof=fuelSameDayDate(fields.delivery_date,regions,scanDay);
+    const dateProof=reprocessCapture?null:fuelSameDayDate(fields.delivery_date,regions,scanDay);
     if(dateProof){
       fields.delivery_date=dateProof.value;
       semanticCorrections.push(dateProof);
@@ -3045,7 +3045,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const id=intakeSubmissionId||backgroundJobId||extractId();
   onStage("saving");
   const saveStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  await database(principal,"POST","document_records",{},{
+  const recordPayload={
     id,organization_id:principal.organization_id,created_by:principal.user_id,
     document_type:type,source_sha256:hash,state:"extracted",
     parent_document_id:parentId||null,relationship_type:parentId?"attached_document":null,
@@ -3060,7 +3060,12 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       ...(nestedPrimary?{nested_primary:true}:{}),
       ...(intakeSubmissionId?{intake_submission_id:intakeSubmissionId}:{})},
     model_name:extractionModel,token_usage:usage
-  });
+  };
+  if(reprocessCapture){
+    if(backgroundChildren.length||nestedPrimary||parentId||!intakeSubmissionId)return timedError("Reprocessing supports a single root document.",409);
+    return await reprocessCapture(recordPayload,crossEvidence,crossContext.report);
+  }
+  await database(principal,"POST","document_records",{},recordPayload);
   const auditSaved=await saveCrossCheckAudit(principal,id,"extracted",crossEvidence,crossContext.report);
   timing.mark("db_write_ms",saveStarted);
   if(backgroundChildren.length){
@@ -6132,12 +6137,63 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
         return await finish({status:"failed",attention_reason:"Original integrity check failed."});
       // Recover a committed extraction after an interrupted worker. Never
       // adopt an unrelated existing record merely because the UUID matches.
-      const existing=(await database(owner,"GET","document_records",{select:"id,state,parent_document_id,source_sha256,review_metadata",
+      const existing=(await database(owner,"GET","document_records",{select:"id,state,parent_document_id,source_sha256,review_metadata,document_type,extracted_data,regions_data,validation_warnings,translation_metadata,model_name,token_usage,reviewed_data,original_storage_key",
         id:"eq."+job.id,...scope,limit:"1"}))[0];
       if(existing){
         if(existing.source_sha256!==job.source_sha256||(existing.parent_document_id||null)!==(job.nested_parent_id||null)||
            existing.review_metadata?.intake_submission_id!==job.id||existing.state!=="extracted")
           return await finish({status:"failed",attention_reason:"Unexpected existing extraction. HQ must inspect."});
+        const request=existing.review_metadata?.reprocess_request;
+        if(request){
+          // Internal admin-queued reprocess; never expose an unauthenticated
+          // entrypoint or treat a document's printed content as a request.
+          if(!INTAKE_UUID.test(request)||existing.document_type!=="fuel_release"||
+            existing.reviewed_data||existing.original_storage_key||job.nested_parent_id||
+            job.nested_boxes||job.batch_id||!job.source_mime.startsWith("image/"))
+            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved single root fuel image."});
+          const guard={id:"eq."+job.id,...scope,state:"eq.extracted",source_sha256:"eq."+job.source_sha256,
+            "review_metadata->>reprocess_request":"eq."+request,reviewed_data:"is.null",original_storage_key:"is.null",select:"id"};
+          let meta=existing.review_metadata;
+          let staged=meta.reprocess_audit_pending;
+          if(!staged){
+            const prior=(await database(owner,"GET","document_cross_check_audit",{document_id:"eq."+job.id,
+              organization_id:scope.organization_id,phase:"eq.extracted",select:"evidence,report",limit:"1"}))[0];
+            if(!prior)throw Error("Previous audit unavailable.");
+            const form=new FormData();
+            form.set("file",new File([bytes],job.filename,{type:job.source_mime}));
+            form.set("document_type","fuel_release");
+            form.set("extraction_model","hydrogen");
+            form.set("classification_mode","adaptive");
+            const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),
+              owner,0,null,()=>{},null,job.id,async(payload,evidence,report)=>{
+                if(payload.id!==job.id||payload.source_sha256!==job.source_sha256||payload.document_type!==existing.document_type||
+                  payload.organization_id!==job.organization_id||payload.created_by!==job.created_by)throw Error("Reprocess identity mismatch.");
+                const {reprocess_request:_request,reprocess_history:history,reprocess_audit_pending:_pending,...oldMeta}=meta;
+                const snapshot={request,previous:{extracted_data:existing.extracted_data,regions_data:existing.regions_data,
+                  validation_warnings:existing.validation_warnings,translation_metadata:existing.translation_metadata,
+                  model_name:existing.model_name,token_usage:existing.token_usage,review_metadata:oldMeta,cross_check_audit:prior}};
+                staged={request,evidence,report};
+                meta={...payload.review_metadata,classification:oldMeta.classification,reprocess_request:request,
+                  reprocess_history:[...(Array.isArray(history)?history:[]),snapshot],
+                  reprocess_audit_pending:staged,reprocessed_at:new Date().toISOString()};
+                const updated=await database(owner,"PATCH","document_records",guard,{
+                  extracted_data:payload.extracted_data,regions_data:payload.regions_data,validation_warnings:payload.validation_warnings,
+                  translation_metadata:payload.translation_metadata,review_metadata:meta,model_name:payload.model_name,token_usage:payload.token_usage});
+                if(updated.length!==1)throw Error("Pending extraction changed.");
+                return json({extraction_id:job.id,source_sha256:job.source_sha256});
+              });
+            if(!response.ok||!staged)throw Error("Reprocessing did not produce an extraction.");
+          }
+          // If interrupted after saving the result, retry the audit, not the
+          // billed model call. The job stays unavailable for approval until ready.
+          if(staged.request!==request)throw Error("Reprocess audit identity mismatch.");
+          await database(owner,"POST","document_cross_check_audit",{on_conflict:"document_id,phase"},
+            {document_id:job.id,organization_id:job.organization_id,phase:"extracted",evidence:staged.evidence,report:staged.report},
+            "resolution=merge-duplicates,return=representation");
+          const {reprocess_request:_done,reprocess_audit_pending:_audit,...completed}=meta;
+          const cleared=await database(owner,"PATCH","document_records",guard,{review_metadata:completed});
+          if(cleared.length!==1)throw Error("Reprocess finalization changed.");
+        }
         return await finish({status:"ready",attention_reason:null});
       }
       if(job.source_mime==="application/pdf"){
