@@ -325,3 +325,9 @@ test("Close independent papers never acquire intersecting padded crops",()=>{
   const result=split([{x1:10,y1:100,x2:400,y2:800},{x1:419,y1:100,x2:900,y2:800}]);
   assert.ok(result[0].x2<=result[1].x1);
 });
+test("Separated photos use stronger classification and conflict with the original box label stops automatic extraction",()=>{
+  assert.match(backend,/form\.set\("classification_mode",job\.batch_id\?"flash":"adaptive"\)/);
+  assert.match(backend,/photoHint&&PROFILE_NAMES\.includes\(photoHint\)&&photoHint!==classification\.profile/);
+  assert.match(backend,/classification=\{\.\.\.classification,status:"ambiguous",reason:"Separated paper classification differs/);
+  assert.match(backend,/PHYSICAL FORM takes precedence over merchant business/);
+});

@@ -138,6 +138,7 @@ const CLASSIFIER_PROMPT =
   "Select ONE primary document profile: "+PROFILE_NAMES.join(", ")+". Expense category (independent of document profile): "+CATEGORIES.join(", ")+". " +
   "A fuel release is a delivery ticket with quantities/meters, not a fuel invoice. Handling invoices itemize airport services. " +
   "Taxi receipts are transportation receipts. Payment card slips are payment_slip, not expenses. A supplier statement summarizes other invoices. " +
+  "PHYSICAL FORM takes precedence over merchant business: a standalone POS card slip showing card scheme/masked card, authorization, terminal or debit details but no fare or itemized goods/service breakdown must be payment_slip, even from a taxi, hotel, fuel or catering merchant. Do not select taxi_receipt merely because a card receipt says taxi. The expense category can still be taxi. A service bill with its own itemized charges may include card evidence and is not automatically a POS slip. " +
   "For airport City Tax use city_tax_receipt, for catering use catering_bill, for hotel lodging use hotel_bill, " +
   "for passenger gifts use pax_gifts_receipt, for parking use parking_receipt, for crew expenses use crew_expense_receipt, " +
   "for aircraft consumables and supplies use aircraft_supplies_invoice, and for miscellaneous expenses use other_expense. " +
@@ -2237,6 +2238,8 @@ async function tryLiteClassification(bytes,mime,timing){
        !Array.isArray(data.nested_documents)||data.nested_documents.length!==0||
        typeof data.reason!=="string"||!data.reason.trim())return null;
     const c=parseClassificationResponse(raw);
+    // Reject a Lite expense label when its own explanation identifies a standalone payment slip.
+    if(c.profile!=="payment_slip"&&/\b(?:payment (?:card )?slip|(?:card|pos) (?:payment )?receipt|card transaction slip)\b/i.test(c.reason)&&!/\b(?:fare breakdown|itemized|itemised|tax invoice|service breakdown)\b/i.test(c.reason))return null;
     delete c.nested_geometry_reusable;
     c.classifier_model=model;
     return c;
@@ -3106,6 +3109,10 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       return timedError(e?.priorityRejected?"Priority classification was rejected by the AI provider. Check billing or switch to Standard and retry.":"Automatic classification failed. Retry or select a document profile manually.",502);
     }
     timing.mark("classification_ms",classificationStarted);
+    const photoHint=intakeSubmissionId?form.get("photo_profile_hint"):null;
+    if(photoHint&&PROFILE_NAMES.includes(photoHint)&&photoHint!==classification.profile&&!classification.multiple_documents_visible){
+      classification={...classification,status:"ambiguous",reason:"Separated paper classification differs from the original photo label ("+photoHint+"). Confirm the physical document type."};
+    }
     if(classification.status!=="confident"||classification.profile==="unknown"||
       (classification.expense_category==="unknown"&&!NON_EXPENSE_PROFILES.includes(classification.profile))||
       classification.multiple_documents_visible){
@@ -6506,7 +6513,7 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
           if(!INTAKE_UUID.test(request)||!["fuel_release","invoice"].includes(existing.document_type)||
             !PROFILE_NAMES.includes(existing.review_metadata?.classification?.profile)||existing.review_metadata?.classification?.profile==="unknown"||
             existing.reviewed_data||existing.original_storage_key||job.nested_parent_id||
-            job.nested_boxes||job.batch_id||!job.source_mime.startsWith("image/"))
+            job.nested_boxes||!job.source_mime.startsWith("image/"))
             return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved single root image with a known profile."});
           const guard={id:"eq."+job.id,...scope,state:"eq.extracted",source_sha256:"eq."+job.source_sha256,
             "review_metadata->>reprocess_request":"eq."+request,reviewed_data:"is.null",original_storage_key:"is.null",select:"id"};
@@ -6519,8 +6526,8 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
             const form=new FormData();
             form.set("file",new File([bytes],job.filename,{type:job.source_mime}));
             form.set("document_type","auto");
-            form.set("profile_override",existing.review_metadata.classification.profile);
-            form.set("category_override",existing.review_metadata.classification.expense_category||"unknown");
+            form.set("profile_override",job.profile_override||existing.review_metadata.classification.profile);
+            form.set("category_override",job.category_override||existing.review_metadata.classification.expense_category||"unknown");
             form.set("extraction_model","hydrogen");
             form.set("classification_mode","adaptive");
             const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),
@@ -6532,7 +6539,7 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
                   validation_warnings:existing.validation_warnings,translation_metadata:existing.translation_metadata,
                   model_name:existing.model_name,token_usage:existing.token_usage,review_metadata:oldMeta,cross_check_audit:prior}};
                 staged={request,evidence,report};
-                meta={...payload.review_metadata,classification:oldMeta.classification,reprocess_request:request,
+                meta={...payload.review_metadata,classification:job.profile_override?payload.review_metadata.classification:oldMeta.classification,reprocess_request:request,
                   reprocess_history:[...(Array.isArray(history)?history:[]),snapshot],
                   reprocess_audit_pending:staged,reprocessed_at:new Date().toISOString()};
                 const updated=await database(owner,"PATCH","document_records",guard,{
@@ -6564,10 +6571,17 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
       form.set("file",new File([bytes],job.filename,{type:job.source_mime}));
       form.set("document_type","auto");
       form.set("extraction_model","hydrogen");
-      form.set("classification_mode","adaptive");
+      // Every separated paper gets an independent stronger classification; the parent label is a safety cross-check, not an override.
+      form.set("classification_mode",job.batch_id?"flash":"adaptive");
       if(job.profile_override){form.set("profile_override",job.profile_override);form.set("category_override",job.category_override||"unknown");}
       if(job.nested_boxes){form.set("nested_primary","true");form.set("nested_exclude",JSON.stringify(job.nested_boxes));}
       if(job.nested_parent_id)form.set("parent_document_id",job.nested_parent_id);
+      if(job.batch_id&&!job.profile_override){
+        const parent=(await database(owner,"GET",INTAKE_TABLE,{select:"classification,source_mime,status",id:"eq."+job.batch_id,organization_id:scope.organization_id,limit:"1"}))[0];
+        const hint=parent?.classification?.separation?.boxes?.[job.page_from-1]?.label;
+        if(parent?.status==="split"&&["image/jpeg","image/png"].includes(parent.source_mime)&&PROFILE_NAMES.includes(hint)&&hint!=="unknown")
+          form.set("photo_profile_hint",hint);
+      }
       // All verification runs server-side; no deferred interactive verifier.
       const response=await extract(new Request("https://billy.internal/extract",{method:"POST",body:form}),
         owner,0,null,()=>{},null,job.id);
