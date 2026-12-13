@@ -364,7 +364,7 @@
         const row=create("div","ramp-attachment-row");
         const header=create("div","ramp-attachment-header");
         const name=result.parent_document_id?"Attached to invoice":p?.profile==="payment_slip"?"Attached payment slip":
-          p?"Attached "+p.profile.replaceAll("_"," "):"Attachment "+child.slot;
+          p?"Attached "+(p.profile||"document").replaceAll("_"," "):"Attachment "+child.slot;
         header.append(create("span","ramp-attachment-title",name));
         if(p)header.append(create("span","ramp-attachment-amount",fmtMoney(p)));
         row.append(header);
