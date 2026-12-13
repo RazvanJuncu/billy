@@ -5112,6 +5112,15 @@ async function reconcilePhotoBatch(principal,recordId){
   const rows=await database(principal,"GET","document_records",{select:"id,state,parent_document_id,document_type,reviewed_data,review_metadata",
     organization_id:org,id:"in.("+ids.join(",")+")",limit:"5"});
   if(rows.length!==ids.length||rows.some(r=>r.state!=="approved"))return "pending_batch";
+  const shared=sharedTicketPaymentCandidate(rows);
+  if(shared){
+    try{
+      const result=await database(principal,"POST","rpc/billy_link_shared_tickets",{},{
+        p_org:principal.organization_id,p_actor:principal.user_id,p_payment:shared.payment_document_id});
+      if(result?.linked===true)return "linked";
+    }catch{/* Existing, revoked or ambiguous groups require explicit review. */}
+    return "needs_review";
+  }
   let linked=0;
   for(const {expense,payment,proof} of uniquePhotoPairs(rows)){
     const prior=await database(principal,"GET","billy_financial_links",{select:"id,state",organization_id:org,
@@ -5441,10 +5450,21 @@ function financialIntegrityReport(operations,proofs,activeLinks,audit,partial){
       "Payment slips, fuel releases and nested documents are excluded from spending totals.",
     misplaced.length);
   let linkFaults=0,unverifiedLinks=0;
-  const reused=new Set();
+  const groupedProofs=new Map();
   for(const link of active){
-    if(reused.has(link.payment_document_id))linkFaults++;
-    reused.add(link.payment_document_id);
+    if(!groupedProofs.has(link.payment_document_id))groupedProofs.set(link.payment_document_id,[]);
+    groupedProofs.get(link.payment_document_id).push(link);
+  }
+  for(const [id,group] of groupedProofs){
+    const shared=group.some(l=>l.match_method==="same_photo_shared");
+    if(shared){
+      const amount=assistantMoney(paymentById.get(id)||{});
+      if(group.length<2||group.length>3||new Set(group.map(l=>l.expense_document_id)).size!==group.length||
+         group.some(l=>l.match_method!=="same_photo_shared"||l.payment_result!=="unverified"||l.evidence?.group_size!==group.length||l.currency!==amount?.currency)||
+         !amount||group.reduce((sum,l)=>sum+l.amount_minor,0)!==amount.minor)linkFaults++;
+    }else if(group.length!==1)linkFaults++;
+  }
+  for(const link of active){
     const proof=paymentById.get(link.payment_document_id);
     const invoice=canonicalById.get(link.expense_document_id);
     if(!proof||!invoice||proof.state!=="approved"||
@@ -5454,7 +5474,7 @@ function financialIntegrityReport(operations,proofs,activeLinks,audit,partial){
     const expenseMoney=assistantMoney(invoice),paymentMoney=assistantMoney(proof);
     if(!expenseMoney||!paymentMoney||expenseMoney.currency!==link.currency||
        paymentMoney.currency!==link.currency||expenseMoney.minor!==link.amount_minor||
-       paymentMoney.minor!==link.amount_minor)linkFaults++;
+       (link.match_method!=="same_photo_shared"&&paymentMoney.minor!==link.amount_minor))linkFaults++;
     const transaction=financialTransactionStatus(proof);
     if(transaction==="failed"||
        link.payment_result==="confirmed"&&transaction!=="confirmed")linkFaults++;
@@ -5744,6 +5764,16 @@ async function financialLink(req,principal){
   let input;
   try{const raw=await req.text();if(raw.length>500)throw Error("Too long");input=JSON.parse(raw);}
   catch{return error("Invalid financial link request.",400);}
+  if(input&&Object.keys(input).length===1&&UUID_FORMAT.test(input.shared_payment_document_id||"")){
+    const proposal=await sharedTicketPaymentFor(principal,input.shared_payment_document_id);
+    if(!proposal||proposal.payment_document_id!==input.shared_payment_document_id)return error("No eligible shared payment group.",409);
+    try{
+      const result=await database(principal,"POST","rpc/billy_link_shared_tickets",{},{
+        p_org:principal.organization_id,p_actor:principal.user_id,p_payment:proposal.payment_document_id});
+      if(result?.linked===true)return json(result);
+    }catch{/* Fail closed on concurrent changes or invalid allocations. */}
+    return error("Shared payment could not be allocated. Refresh and review.",409);
+  }
   if(!input||Object.keys(input).length!==2||
       !UUID_FORMAT.test(input.expense_document_id||"")||
       !UUID_FORMAT.test(input.payment_document_id||""))
@@ -6100,7 +6130,7 @@ async function financialGet(principal,req){
   const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/Bucharest",
     year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
   const links=await database(principal,"GET","billy_financial_links",{
-    select:"id,expense_document_id,payment_document_id,payment_result,amount_minor,currency,created_at",
+    select:"id,expense_document_id,payment_document_id,payment_result,amount_minor,currency,created_at,match_method,evidence",
     organization_id:"eq."+principal.organization_id,state:"eq.active",
     order:"created_at.desc",limit:"100"
   });
@@ -6146,7 +6176,7 @@ async function financialUnlink(req,principal){
   if(!input||Object.keys(input).length!==1||!UUID_FORMAT.test(input.link_id||""))
     return error("Invalid financial link.",400);
   const links=await database(principal,"GET","billy_financial_links",{
-    select:"id,expense_document_id,payment_document_id,created_by,state",
+    select:"id,expense_document_id,payment_document_id,created_by,state,match_method",
     id:"eq."+input.link_id,organization_id:"eq."+principal.organization_id,
     state:"eq.active",limit:"1"
   });
@@ -6158,14 +6188,15 @@ async function financialUnlink(req,principal){
   });
   if(owned.length!==1||owned[0].created_by!==principal.user_id)
     return error("Only the document owner can unlink its payment.",403);
+  const shared=link.match_method==="same_photo_shared";
   const updated=await database(principal,"PATCH","billy_financial_links",{
-    select:"id",id:"eq."+link.id,organization_id:"eq."+principal.organization_id,
+    select:"id",...(shared?{payment_document_id:"eq."+link.payment_document_id,match_method:"eq.same_photo_shared",created_by:"eq."+principal.user_id}:{id:"eq."+link.id}),organization_id:"eq."+principal.organization_id,
     state:"eq.active"
   },{
     state:"revoked",revoked_by:principal.user_id,
     revoke_reason:"operator_unlinked"
   });
-  if(updated.length!==1)return error("Financial link has already changed.",409);
+  if(shared?!updated.length:updated.length!==1)return error("Financial link has already changed.",409);
   return json({unlinked:true,link_id:link.id});
 }
 
@@ -6321,22 +6352,36 @@ async function listRecords(principal,req) {
   // Financial links are display relationships, not physical attachments.
   // Both ends must be approved and visible in this organization; keep the
   // original parent_document_id and all deletion semantics unchanged.
-  const financialParents=new Map();
+  const financialParents=new Map(),sharedGroups=new Map(),sharedParents=new Map();
   if(page.length){
     try{
       const ids=page.map(r=>r.id).filter(id=>UUID_FORMAT.test(id)).join(",");
-      const links=ids?await database(principal,"GET","billy_financial_links",{
-        select:"expense_document_id,payment_document_id",organization_id:"eq."+principal.organization_id,
+      let links=ids?await database(principal,"GET","billy_financial_links",{
+        select:"expense_document_id,payment_document_id,match_method,amount_minor,currency,evidence",organization_id:"eq."+principal.organization_id,
         state:"eq.active",or:"(expense_document_id.in.("+ids+"),payment_document_id.in.("+ids+"))",limit:"501"
       }):[];
+      const sharedIds=[...new Set(links.filter(l=>l.match_method==="same_photo_shared").map(l=>l.payment_document_id))].filter(id=>UUID_FORMAT.test(id));
+      if(sharedIds.length&&links.length<501){
+        const full=await database(principal,"GET","billy_financial_links",{
+          select:"expense_document_id,payment_document_id,match_method,amount_minor,currency,evidence",organization_id:"eq."+principal.organization_id,state:"eq.active",payment_document_id:"in.("+sharedIds.join(",")+")",limit:"501"});
+        links=full.length>=501?[]:[...links.filter(l=>!sharedIds.includes(l.payment_document_id)),...full];
+      }
       if(links.length<501){
         const counts=new Map();
         for(const link of links)counts.set(link.payment_document_id,(counts.get(link.payment_document_id)||0)+1);
         for(const link of links){
           const e=link.expense_document_id,p=link.payment_document_id;
-          if(e===p||!UUID_FORMAT.test(e)||!UUID_FORMAT.test(p)||counts.get(p)!==1)continue;
+          if(e===p||!UUID_FORMAT.test(e)||!UUID_FORMAT.test(p)||counts.get(p)!==1||link.match_method==="same_photo_shared")continue;
           financialParents.set(p,e);
           for(const id of [e,p])if(!known.has(id)&&!missing.includes(id)&&missing.length<50)missing.push(id);
+        }
+        for(const p of sharedIds){
+          const group=links.filter(l=>l.payment_document_id===p);
+          if(group.length<2||group.length>3||group.some(l=>l.match_method!=="same_photo_shared"||l.evidence?.group_size!==group.length||!UUID_FORMAT.test(l.expense_document_id)))continue;
+          const expenses=[...new Set(group.map(l=>l.expense_document_id))].sort();
+          if(expenses.length!==group.length)continue;
+          for(const id of [p,...expenses])if(!known.has(id)&&!missing.includes(id)&&missing.length<50)missing.push(id);
+          sharedGroups.set(p,{anchor:expenses[0],expenses,links:group});
         }
       }
     }catch{/* Archive remains accessible when financial relationships cannot be loaded. */}
@@ -6356,11 +6401,23 @@ async function listRecords(principal,req) {
     if(p?.state!=="approved"||e?.state!=="approved"||financialProfile(p)!=="payment_slip"||p.parent_document_id||e.parent_document_id||
        ["payment_slip","supplier_statement","generic_document","fuel_release"].includes(financialProfile(e)))financialParents.delete(paymentId);
   }
+  for(const [p,g] of sharedGroups){
+    const payment=familyRecords.get(p),tickets=g.expenses.map(id=>familyRecords.get(id));
+    const money=assistantMoney(payment||{});
+    if(payment?.state!=="approved"||payment.parent_document_id||financialProfile(payment)!=="payment_slip"||
+       !money||tickets.some(t=>t?.state!=="approved"||t.parent_document_id||financialProfile(t)!=="public_transport_ticket")||
+       g.links.some(l=>l.currency!==money.currency||assistantMoney(familyRecords.get(l.expense_document_id))?.minor!==l.amount_minor)||
+       g.links.reduce((n,l)=>n+l.amount_minor,0)!==money.minor){sharedGroups.delete(p);continue;}
+    for(const id of [p,...g.expenses.filter(id=>id!==g.anchor)])sharedParents.set(id,g.anchor);
+    g.summary={payment_document_id:p,expense_count:g.expenses.length,amount_minor:money.minor,currency:money.currency};
+  }
   const visible=record=>{
     const effective=withResolvedAirport(withResolvedVendor(record,directory));
     const {original_storage_key,...rest}=effective;
     return {...rest,has_original:Boolean(original_storage_key),
       ...(financialParents.has(record.id)?{financial_parent_id:financialParents.get(record.id)}:{}),
+      ...(sharedParents.has(record.id)?{financial_group_parent_id:sharedParents.get(record.id)}:{}),
+      ...([...sharedGroups.values()].find(g=>g.anchor===record.id&&g.summary)?{shared_payment_group:[...sharedGroups.values()].find(g=>g.anchor===record.id&&g.summary).summary}:{}),
       ...(duplicateById.get(record.id)||{}),
       organization_missing_fields:organizationMissing(record,directory),
       original_validation_warnings:validate(record.extracted_data||{},record.document_type,

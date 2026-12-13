@@ -309,3 +309,12 @@ test("Shared ticket payment proposal preserves two separate expenses and never c
   assert.equal(fn([a,b,record("p","payment_slip","68.00","EUR")]),null);
   p.reviewed_data.transaction_status="DECLINED";assert.equal(fn([a,b,p]),null);
 });
+test("Shared payment writes use one atomic RPC and preserve one-to-one exclusivity",()=>{
+  const migration=read("supabase/migrations/202612131600_shared_ticket_payments.sql");
+  assert.match(migration,/where state='active' and match_method<>'same_photo_shared'/);
+  assert.match(migration,/used\+new.amount_minor>cap/);
+  assert.match(migration,/total<>private.billy_financial_amount_minor\(payment.review_metadata\)/);
+  assert.match(migration,/revoke all on function public.billy_link_shared_tickets\(uuid,uuid,uuid\) from public,anon,authenticated/);
+  assert.match(source,/rpc\/billy_link_shared_tickets/);
+  assert.match(source,/financial_group_parent_id/);
+});

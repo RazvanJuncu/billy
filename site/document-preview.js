@@ -237,7 +237,7 @@
               const remove=node("button","billy-preview-financial-action","Unlink");
               remove.type="button";
               remove.addEventListener("click",async()=>{
-                if(!window.confirm("Unlink this payment evidence from the invoice? The original documents remain saved."))return;
+                if(!window.confirm(link.match_method==="same_photo_shared"?"Unlink the entire shared payment group? The original documents remain saved.":"Unlink this payment evidence from the invoice? The original documents remain saved."))return;
                 remove.disabled=true;
                 try{
                   const h=await window.BillyAccounts.sessionHeaders();
@@ -291,8 +291,18 @@
             const money=n=>(Number(n)/100).toFixed(2)+" "+shared.currency;
             copy.append(node("strong","","Shared payment candidate"));
             copy.append(node("small","",shared.allocations.length+" tickets · "+shared.allocations.map(a=>money(a.amount_minor)).join(" + ")+" = "+money(shared.payment_amount_minor)));
-            copy.append(node("small","","Proposed allocation only · not linked or confirmed paid"));
-            strip.append(copy);financial.append(strip);
+            copy.append(node("small","","Proposed allocation · payment settlement not independently confirmed"));
+            const actions=node("div","billy-preview-financial-actions");
+            const confirm=node("button","billy-preview-financial-action","Link shared payment");
+            confirm.type="button";confirm.addEventListener("click",async()=>{
+              confirm.disabled=true;
+              try{
+                const h=await window.BillyAccounts.sessionHeaders();
+                const r=await fetch(api+"/api/vision/financial-link",{method:"POST",headers:{"Content-Type":"application/json",...h},body:JSON.stringify({shared_payment_document_id:shared.payment_document_id})});
+                const result=await r.json();if(!r.ok||result.linked!==true)throw Error(result.detail||"Shared payment unavailable");
+                if(overlay===shade)open(record);void window.BillyFinancial?.refresh?.();
+              }catch(e){confirm.disabled=false;confirm.title=e.message||"Shared payment could not be linked";}
+            });actions.append(confirm);strip.append(copy,actions);financial.append(strip);
           }
           financial.hidden=!financial.childElementCount;
         }catch{

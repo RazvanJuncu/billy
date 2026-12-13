@@ -185,6 +185,7 @@
     node.__billyRecord=record;
     node.__billyRecordId=record.id||null;
     node.__billyParentId=record.parent_document_id||record.financial_parent_id||null;
+    if(!node.__billyParentId)node.__billyParentId=record.financial_group_parent_id||null;
     if(button)button.prepend(serviceIcon(node.__billyParentId?"Receipt":node.__billyDocument.service));
   }
   function session(node,item){node.dataset.docEntry="1";node.__billyDocument={aircraft:"Unassigned",service:"Unassigned",airport:"Unassigned",vendor:"Unassigned",title:item.file.name,date:Date.now(),archiveDate:archiveDay(Date.now()),status:"Session",amount:"",flight:{key:"",number:"",date:"",from:"",to:"",aircraft:"Unassigned"}};}
@@ -265,6 +266,12 @@
     if(!children.length&&!missingParent)return decorateDuplicate(root,root);
     const shell=el("section","billy-doc-family");
     shell.setAttribute("aria-label","Document with attached records");
+    const shared=root.__billyRecord?.shared_payment_group;
+    if(shared&&children.length===shared.expense_count){
+      shell.setAttribute("aria-label","Shared payment group");
+      const summary=el("div","billy-doc-family-missing",shared.expense_count+" tickets · 1 shared payment · "+(shared.amount_minor/100).toFixed(2)+" "+shared.currency);
+      shell.append(summary);
+    }
     if(children.length){
       const parentRow=el("div","billy-doc-family-parent");
       parentRow.append(root);shell.append(parentRow);
