@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(node\.__billyParentId\?"Receipt":node\.__billyDocument\.service\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.2\.0/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.0/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -563,4 +563,33 @@ test("Airport catalog unifies IATA, ICAO, names, preserves conflicts and browser
   assert.equal(a.combine(["BBU","XYZ UNKNOWN"]).status,"unknown");
   assert.equal(idx.info({reviewed_data:{airport:"BBU",airport_icao:"LROP"}}).airport,"Airport needs review");
   assert.match(read("site/sw.js"),/airport-intelligence\.js/);
+});
+
+
+test("Archive titles prioritize reviewed vendor and resolved airport, keep type searchable and distinguish supporting payments",()=>{
+  const vm=require("node:vm"),context={window:{},Date,Map,Set,Intl};
+  vm.runInNewContext(read("site/documents-index.js"),context);
+  const api=context.window.BillyDocumentsIndex;
+  const row=(profile,data={},meta={},extra={})=>({state:"approved",document_type:profile==="fuel_release"?"fuel_release":"invoice",created_at:"2026-12-13T10:00:00Z",reviewed_data:data,review_metadata:{classification:{profile},...meta},...extra});
+  const fuel=row("fuel_release",{supplier_name:"Example Energy",airport:"TEST"},{},{airport_resolution:{status:"resolved",airport:{icao:"EGLL",iata:"LHR",name:"Heathrow",key:"example"}}});
+  assert.equal(api.label(fuel),"Example Energy · EGLL");
+  assert.match(api.info(fuel).search,/Fuel Release/);
+  assert.equal(api.label({...fuel,airport_resolution:{status:"ambiguous"}}),"Example Energy");
+  assert.equal(api.label(row("taxi_receipt",{supplier_name:"Example Taxi"})),"Example Taxi");
+  const payment=row("payment_slip",{supplier_name:"Example Hotel",card_last4:"1234"},{card_intelligence:{last4_status:"ai_source_evidence"}});
+  assert.equal(api.label(payment),"Example Hotel · Payment · •••• 1234");
+  assert.equal(api.label({...payment,financial_parent_id:"parent"}),"Payment · •••• 1234");
+  assert.equal(api.label(row("payment_slip",{card_last4:"1234"})),"Payment Slip");
+  assert.equal(api.label(row("fuel_release",{release_number:"R123"})),"Fuel Release · R123");
+  assert.equal(api.label(row("generic_invoice",{})),"Generic Invoice");
+  assert.equal(api.label(row("taxi_receipt",{supplier_name:"Raw Vendor"},{organization_overrides:{vendor:"Verified Vendor"}})),"Verified Vendor");
+});
+test("Archive accepts the normalizer's normalized and unchanged date statuses",()=>{
+  const vm=require("node:vm"),context={window:{},Date,Map,Set,Intl};
+  vm.runInNewContext(read("site/documents-index.js"),context);
+  const api=context.window.BillyDocumentsIndex;
+  for(const status of ["normalized","unchanged","ok","ambiguous"]){
+    const row={state:"approved",document_type:"invoice",created_at:"2026-12-13T10:00:00Z",reviewed_data:{issue_date:"03/04/2026"},review_metadata:{normalization:{approved:{fields:{issue_date:{status}},values:{issue_date:"2026-04-03"}}}}};
+    assert.equal(api.archiveDate(row),status==="ambiguous"?"2026-12-13":"2026-04-03");
+  }
 });

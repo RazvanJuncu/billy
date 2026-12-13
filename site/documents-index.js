@@ -67,7 +67,7 @@
       const keys=record.document_type==="fuel_release"?["delivery_date"]:["issue_date","service_date","receipt_date","delivery_date"];
       for(const key of keys){
         const field=normalized.fields?.[key];
-        if(field&&field.status!=="ok")continue;
+        if(field&&!["ok","normalized","unchanged"].includes(field.status))continue;
         if(normalized.issues?.some(i=>i.field_path===key&&i.requires_review!==false))continue;
         const day=isoFlightDate(value(normalized.values,key)||value(d,key));
         if(day)return day;
@@ -120,6 +120,25 @@
       number&&date&&aircraft!=="Unassigned"?"observed:"+number.toUpperCase()+"|"+date+"|"+aircraft:"";
     return {key,number,date,from,to,aircraft};
   };
+  // Archive titles are a deterministic presentation of reviewed data. Never
+  // spend an AI call or manufacture an airport/vendor/flight to name a record.
+  function contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight}){
+    const tidy=raw=>text(raw).replace(/\s+/g," ").slice(0,120);
+    const name=tidy(vendor);
+    const airport=identity?.icao||identity?.iata||"";
+    if(profile==="payment_slip"||profile==="pos_receipt"){
+      const last4=/^\d{4}$/.test(d.card_last4||"")&&
+        ["ai_source_evidence","operator_confirmed"].includes(m.card_intelligence?.last4_status)?d.card_last4:"";
+      const attached=Boolean(record.parent_document_id||record.financial_parent_id);
+      return [attached?"Payment":name?name+" · Payment":"Payment Slip",last4?"•••• "+last4:""].filter(Boolean).join(" · ");
+    }
+    const aviation=["fuel_release","fuel_invoice","handling_invoice","aircraft_supplies_invoice","catering_bill"].includes(profile)||record.document_type==="fuel_release";
+    if(aviation&&airport)return [name||typeLabel,airport].join(" · ");
+    if(name)return name;
+    if(aviation&&flight.number&&/^MYJ\s*\d{1,5}$/i.test(flight.number))return typeLabel+" · "+flight.number.replace(/\s+/g,"").toUpperCase();
+    const reference=tidy(value(d,"release_number","invoice_number"));
+    return reference?typeLabel+" · "+reference:typeLabel;
+  }
   const info=record=>{
     const d=record.reviewed_data||record.extracted_data||{};
     const m=record.review_metadata||{};
@@ -140,17 +159,18 @@
     const vendor=text(overrides.vendor)||
       (record.organization_missing_fields?.includes("vendor")?"":readVendor);
     const service=categories[category]||(!category&&profile==="fuel_release"?"Fuel":"Unassigned");
-    const title=profile?profile.replaceAll("_"," ").replace(/\b\w/g,x=>x.toUpperCase()):(record.document_type==="fuel_release"?"Fuel Release":"Invoice");
+    const typeLabel=profile?profile.replaceAll("_"," ").replace(/\b\w/g,x=>x.toUpperCase()):(record.document_type==="fuel_release"?"Fuel Release":"Invoice");
     const date=Date.parse(record.created_at||"");
     const amount=value(norm,"grand_total")||value(d,"grand_total");
     const currency=value(norm,"currency")||value(d,"currency");
     const flight=flightContext(record,d,m,norm,aircraft||"Unassigned");
-    const search=[value(d,"invoice_number","release_number","flight_number"),
+    const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight});
+    const search=[typeLabel,value(d,"invoice_number","release_number","flight_number"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
       flight.number,flight.date,flight.from,flight.to,readVendor,airport,value(d,"airport"),value(d,"airport_icao"),
       identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
     return {aircraft:aircraft||"Unassigned",service,airport:airportKey,airportIdentity:identity||null,
-      vendor:vendor||"Unassigned",title,date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
+      vendor:vendor||"Unassigned",title,typeLabel,date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
       amount:amount?(amount+" "+currency).trim():"",status:record.state==="approved"?"Approved":"Incomplete",search,flight};
   };
   function tag(node,record){
@@ -457,6 +477,7 @@
       if(overrides.vendor&&Array.isArray(r.organization_missing_fields))
         r.organization_missing_fields=r.organization_missing_fields.filter(x=>x!=="vendor");
       row.__billyDocument=info(r);
+      const name=row.querySelector?.(".simple-document-name");if(name)name.textContent=row.__billyDocument.title;
     }
     refresh();
   }
@@ -478,6 +499,7 @@
       if(Array.isArray(record.organization_missing_fields))
         record.organization_missing_fields=record.organization_missing_fields.filter(x=>x!=="vendor");
       row.__billyDocument=info(record);
+      const name=row.querySelector?.(".simple-document-name");if(name)name.textContent=row.__billyDocument.title;
     }
     refresh();
   }
