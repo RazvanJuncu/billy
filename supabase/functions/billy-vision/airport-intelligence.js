@@ -75,6 +75,36 @@ function combine(values){
   if(results.some(r=>r.status!=="resolved"))return {status:"unknown",airport:null};
   return {status:"resolved",airport:known[0]};
 }
+// Use the catalog's country codes and the runtime's CLDR region names.
+let countryIndex=null,countryCodes=null;
+function countryCode(raw){
+  const key=fold(raw);if(!key)return null;
+  if(!countryIndex){
+    countryCodes=new Set(rows.map(r=>r[4]).filter(c=>/^[A-Z]{2}$/.test(c)&&c!=="ZZ"));
+    countryIndex=new Map();
+    const add=(name,code)=>{const k=fold(name);if(!k)return;if(!countryIndex.has(k))countryIndex.set(k,new Set());countryIndex.get(k).add(code);};
+    for(const locale of ["en","de","fr","it","es","pt","ro","nl","pl","cs","sk","hu","tr","sr","hr","el","uk","ru","bg","da","sv","fi","no","ar"]){
+      try{
+        const dn=new Intl.DisplayNames([locale],{type:"region",fallback:"none"});
+        for(const code of countryCodes){const name=dn.of(code);if(name&&name!==code)add(name,code);}
+      }catch{}
+    }
+    for(const [name,code] of [["UK","GB"],["U.K.","GB"],["USA","US"],["U.S.A.","US"],["United States of America","US"],["Great Britain","GB"],["UAE","AE"],["Česká republika","CZ"],["Czech Republic","CZ"],["Swiss Confederation","CH"]])if(countryCodes.has(code))add(name,code);
+  }
+  if(countryCodes.has(key))return key;
+  const matches=countryIndex.get(key);
+  return matches?.size===1?matches.values().next().value:null;
+}
+function supplierAirportCandidate(doc){
+  const name=String(doc?.supplier_name??"").normalize("NFKC").trim();
+  const city=fold(doc?.merchant_city);
+  const country=countryCode(doc?.merchant_country);
+  if(!city||!country||!/\b(?:airport|aéroport|aeroport|flughafen)\b/i.test(name))return null;
+  const legal=name.replace(/\s+(?:AG|SA|S\.A\.|GmbH|Ltd\.?|PLC|SRL)\.?$/i,"").trim();
+  if(!(" "+fold(legal)+" ").includes(" "+city+" "))return null;
+  const result=resolve(legal);
+  return result.status==="resolved"&&result.airport.country===country&&result.airport.icao?result.airport:null;
+}
 function record(record){
   const m=record.review_metadata||{},d=record.reviewed_data||record.extracted_data||{};
   const manual=m.organization_overrides?.airport;
@@ -84,5 +114,5 @@ function record(record){
   const raw=[d.airport_icao,d.airport].filter(v=>typeof v==="string"&&v.trim());
   return combine(raw.length?raw:[norm.airport_icao,norm.airport]);
 }
-globalThis.BillyAirportIntelligence=Object.freeze({version:"1.1",source:"OurAirports",count:rows.length,sanitizeName,fold,resolve,combine,record});
+globalThis.BillyAirportIntelligence=Object.freeze({version:"1.2",source:"OurAirports",count:rows.length,sanitizeName,fold,resolve,combine,countryCode,supplierAirportCandidate,record});
 })();
