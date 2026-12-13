@@ -331,3 +331,32 @@ test("Separated photos use stronger classification and conflict with the origina
   assert.match(backend,/classification=\{\.\.\.classification,status:"ambiguous",reason:"Separated paper classification differs/);
   assert.match(backend,/PHYSICAL FORM takes precedence over merchant business/);
 });
+
+
+test("Same-photo preview proposes only corroborated payment evidence and never approves it",()=>{
+  const preview=vm.runInNewContext(block+"\n;intakeGroupPreview",{});
+  const rec=(profile,amount,date,doc={})=>({state:"extracted",extracted_data:doc,
+    review_metadata:{classification:{profile},normalization:{extracted:{values:{grand_total:amount,currency:"EUR",issue_date:date}}}}});
+  const parent=rec("handling_invoice",100,"2027-04-03");
+  const child=rec("payment_slip",100,"2027-04-03",{transaction_type:"DEBIT",card_last4:"1234"});
+  assert.equal(preview(parent,child).candidate,"proposed");
+  assert.equal(preview(parent,child).payment.transaction_status,null);
+  assert.equal(preview(parent,rec("payment_slip",99,"2027-04-03")).candidate,"conflict");
+  assert.equal(preview(parent,rec("payment_slip",100,null)).candidate,"needs_review");
+  assert.equal(preview(parent,rec("payment_slip",100,"2027-04-03",{transaction_status:"declined"})).candidate,"conflict");
+  assert.equal(preview(parent,rec("payment_slip",100,"2027-04-03",{transaction_type:"CREDIT"})).candidate,"conflict");
+  assert.equal(preview(parent,rec("generic_document",100,"2027-04-03")).candidate,"not_applicable");
+  assert.equal(preview(parent,null).payment,null);
+  assert.equal(child.state,"extracted");
+});
+test("Intake child claims allow extracted parents without broadening approval or tenant scope",()=>{
+  const sql=fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261213121500_extract_nested_intake_before_approval.sql"),"utf8");
+  assert.match(sql,/p\.status='ready'/);
+  assert.match(sql,/d\.state in \('extracted','approved'\)/);
+  assert.match(sql,/d\.source_sha256=p\.source_sha256/);
+  assert.match(sql,/p\.organization_id=j\.organization_id and p\.created_by=j\.created_by/);
+  assert.match(sql,/grant execute on function public\.billy_claim_intake\(\) to service_role/);
+  assert.ok(backend.includes('((backgroundJobId||intakeSubmissionId)?["extracted"]:[])'));
+  assert.ok(backend.includes('if(!parents[0]?.original_storage_key)return error("Approve and archive the parent'));
+  assert.ok(backend.includes('if(group&&!group.ready)return error("Finish processing'));
+});
