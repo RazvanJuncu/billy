@@ -1004,7 +1004,7 @@ function fuelNoteTemperature(doc){
   const candidates=(doc.notes||[]).flatMap(note=>{
     const m=String(note).trim().match(/^(?:temp(?:erature|eratura)?\.?\s*\/\s*dens(?:ity|itate)?\.?)\s*:\s*([+-]?\d+(?:[.,]\d+)?\s*°?\s*[CF])\s*\/\s*(\d+(?:[.,]\d+)?\s*(?:kg\/m[³3]|kg\/[lL]|g\/[mM][lL]))\s*$/i);
     if(!m||canonicalFuelTemperature(m[1]).status!=="ok"||!doc.fuel_density)return [];
-    const a=canonicalFuelDensity(m[2]),b=canonicalFuelDensity(doc.fuel_density);
+    const a=canonicalDensity(m[2]),b=canonicalDensity(doc.fuel_density);
     return a.status==="ok"&&b.status==="ok"&&a.value===b.value?[m[1]]:[];
   });
   const distinct=[...new Set(candidates)];
@@ -7131,13 +7131,22 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
                   model_name:existing.model_name,token_usage:existing.token_usage,review_metadata:oldMeta,cross_check_audit:prior}};
                 const priorVersions=[existing,...(Array.isArray(history)?history.slice().reverse().map(h=>h.previous):[])];
                 const regressionPlan=extractionRegressionPlan(payload.extracted_data,priorVersions,existing.document_type);
-                const regressionRead=job.nested_boxes||job.nested_parent_id?{status:"skipped_layout",readings:[]}:await localizedReviewRead(bytes,job.source_mime,regressionPlan,null,"regression_recheck");
+                const regressionRead=!regressionPlan.length?{status:"not_needed",readings:[]}:job.nested_boxes||job.nested_parent_id?{status:"skipped_layout",readings:[]}:await localizedReviewRead(bytes,job.source_mime,regressionPlan,null,"regression_recheck");
                 for(const item of regressionPlan){
                   const reading=(regressionRead.readings||[]).filter(r=>r.field_path===item.field_path&&r.page===item.page);
                   const candidate=reading.length===1&&reading[0].clarity==="clear"&&safeRecoveredText(reading[0].value)?reading[0].value.trim():null;
                   item.visual_candidate=candidate;
                   item.status=candidate&&String(item.current_value??"").trim()===candidate?"current_confirmed":"needs_review";
                   if(item.status==="current_confirmed")continue;
+                  const norm=payload.review_metadata.normalization?.extracted;
+                  if(norm){
+                    norm.status="needs_review";
+                    norm.issues.push({field_path:item.field_path,code:"reprocess_regression",message:"Prior source-localized reading changed or disappeared; verify the original."});
+                    const field=norm.fields[item.field_path]||{raw:String(item.current_value??""),value:null,status:"ambiguous"};
+                    field.regression_previous_value=item.previous_value;
+                    field.regression_visual_candidate=candidate;
+                    norm.fields[item.field_path]=field;
+                  }
                   payload.validation_warnings.push("Needs verification: "+item.field_path+" — Reprocessing "+(item.kind==="missing"?"omitted":"changed")+" a previously localized reading; confirm from original source.");
                 }
                 payload.review_metadata.regression_audit={version:"1.0",status:regressionPlan.length?regressionRead.status:"not_needed",changes:regressionPlan};
