@@ -6,7 +6,7 @@ const invoiceFieldKeys = [["supplier_name","Supplier"],["supplier_tax_id","Suppl
 const paymentEvidenceFields=[
   ["payment_method","Payment method"],["card_last4","Card ending"],
   ["card_brand","Card brand"],["transaction_reference","Payment reference"],
-  ["transaction_status","Payment status"]
+  ["transaction_status","Payment outcome"],["transaction_type","Transaction type"]
 ];
 // Layouts share existing review, approval, evidence and CSV infrastructure.
 const receiptFields=[
