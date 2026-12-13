@@ -2,7 +2,7 @@
 (() => {
 "use strict";
 const $ = id => document.getElementById(id);
-const invoiceFieldKeys = [["supplier_name","Supplier"],["supplier_tax_id","Supplier tax ID"],["customer_name","Customer"],["invoice_number","Invoice #"],["issue_date","Issue date"],["due_date","Due date"],["currency","Currency"],["subtotal","Subtotal"],["vat_total","VAT total"],["grand_total","Grand total"]];
+const invoiceFieldKeys = [["supplier_name","Supplier"],["supplier_tax_id","Supplier tax ID"],["customer_name","Customer"],["customer_tax_id","Customer tax ID"],["supplier_email","Supplier email"],["invoice_number","Invoice #"],["issue_date","Issue date"],["due_date","Due date"],["payment_date","Payment date"],["currency","Currency"],["subtotal","Subtotal"],["vat_total","VAT total"],["grand_total","Grand total"]];
 const paymentEvidenceFields=[
   ["payment_method","Payment method"],["payment_amount","Amount paid / debited"],["payment_evidence","Printed payment evidence"],["invoice_issuer","Invoice issuer"],["issuer_tax_id","Issuer tax ID"],["commercial_brand","Brand"],["card_last4","Card ending"],
   ["card_brand","Card brand"],["transaction_reference","Payment reference"],
