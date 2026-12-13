@@ -294,3 +294,17 @@ test("Fuel date editor uses native date selection and guards existing date remov
   assert.match(backend,/fuelSameDayDate\(fields.delivery_date,regions,scanDay\)/);
   assert.match(backend,/fuelSameDayDate\(dayProof.original,source.regions_data\|\|\[\],dayProof.reference_day\)/);
 });
+
+test("Payment slip review includes new extracted details and flags a missing reference",()=>{
+  const injected=ramp.replace("  function mount(result,endpoint,getHeaders,sourceFile){",
+    "  window.__testPayment={fieldsFor,classification};\n  function mount(result,endpoint,getHeaders,sourceFile){");
+  const context={window:{BillyReview:{render:()=>{}}}};
+  vm.runInNewContext(injected,context);
+  const {fieldsFor,classification}=context.window.__testPayment;
+  const doc={supplier_name:"Example",issue_date:"03/04/26",currency:"EUR",grand_total:"8.20",payment_method:"CARD",card_brand:"Visa",card_last4:"1234",transaction_time:"09:03:11",authorization_code:"001234",merchant_city:"Example City",merchant_postcode:"12345",transaction_reference:null,lines:[]};
+  const paths=fieldsFor(doc,"invoice","payment_slip");
+  assert.equal(paths.length,12);
+  for(const key of ["transaction_time","authorization_code","merchant_city","merchant_postcode","transaction_reference"])assert.ok(paths.includes(key),key);
+  assert.equal(classification("transaction_reference",doc,"invoice",[],[],"payment_slip").level,"yellow");
+  assert.doesNotMatch(review,/\["invoice_number","Transaction reference"\]/);
+});
