@@ -44,7 +44,7 @@ test("Autonomous entity checks are selective, public and bounded",()=>{
 test("Search grounding is a provenance sidecar, never an OCR auto-correction",()=>{
   assert.match(backend,/async function autoVerifyEntities\(fields,regions/);
   assert.match(backend,/const result=await autoVerifyEntities\(fields,regions,identityHints\)/);
-  assert.match(backend,/review_metadata:\{classification,extraction_profile_version:[^,\n]+,external_checks:externalChecks,completeness_audit:completenessAudit,\s*card_intelligence:\{version:"1\.1",last4_status:cardEvidenceStatus\(fields,regions\)\},\s*normalization:/);
+  assert.match(backend,/review_metadata:\{classification,extraction_profile_version:[^,\n]+,external_checks:externalChecks,completeness_audit:completenessAudit,invoice_evidence_audit:invoiceEvidenceAudit,tax_id_review:\{visual:taxVisualReview,company:taxCompanyReview\},\s*card_intelligence:\{version:"1\.1",last4_status:cardEvidenceStatus\(fields,regions\)\},\s*normalization:/);
   assert.match(backend,/tools:\[\{google_search:\{\}\}\]/);
   assert.match(backend,/candidate\?\.groundingMetadata/);
   assert.match(backend,/MAX_AUTO_ENTITY_LOOKUPS=2/);
