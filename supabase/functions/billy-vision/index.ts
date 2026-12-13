@@ -4,7 +4,7 @@ import "./airport-intelligence.js";
    All document data is untrusted; every org/user authorization is server-side.
 */
 // Stage 1/2: profiles are separate from invoice/fuel_release persistence types.
-const BASE_INVOICE_FIELDS = ["supplier_name","supplier_tax_id","customer_name","invoice_number","issue_date","due_date","currency","subtotal","vat_total","grand_total"];
+const BASE_INVOICE_FIELDS = ["supplier_name","supplier_tax_id","customer_name","invoice_number","issue_date","due_date","currency","subtotal","vat_total","grand_total","merchant_city","merchant_postcode","merchant_country"];
 // Safe, nullable fields for card evidence visible on bills AND POS receipts.
 // The full PAN, expiry, IBAN and cardholder identity are never requested.
 const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
@@ -224,7 +224,7 @@ const INSTRUCTIONS =
   "Do not invent missing wording. For uncertain translations, omit the entry, " +
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
-  "For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
+  "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
   "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
   "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
@@ -5376,6 +5376,29 @@ async function listRecords(principal,req) {
   const known=new Set(page.map(record=>record.id));
   const missing=[...new Set(page.map(record=>record.parent_document_id)
     .filter(id=>id&&UUID_FORMAT.test(id)&&!known.has(id)))].slice(0,50);
+  // Financial links are display relationships, not physical attachments.
+  // Both ends must be approved and visible in this organization; keep the
+  // original parent_document_id and all deletion semantics unchanged.
+  const financialParents=new Map();
+  if(page.length){
+    try{
+      const ids=page.map(r=>r.id).filter(id=>UUID_FORMAT.test(id)).join(",");
+      const links=ids?await database(principal,"GET","billy_financial_links",{
+        select:"expense_document_id,payment_document_id",organization_id:"eq."+principal.organization_id,
+        state:"eq.active",or:"(expense_document_id.in.("+ids+"),payment_document_id.in.("+ids+"))",limit:"501"
+      }):[];
+      if(links.length<501){
+        const counts=new Map();
+        for(const link of links)counts.set(link.payment_document_id,(counts.get(link.payment_document_id)||0)+1);
+        for(const link of links){
+          const e=link.expense_document_id,p=link.payment_document_id;
+          if(e===p||!UUID_FORMAT.test(e)||!UUID_FORMAT.test(p)||counts.get(p)!==1)continue;
+          financialParents.set(p,e);
+          for(const id of [e,p])if(!known.has(id)&&!missing.includes(id)&&missing.length<50)missing.push(id);
+        }
+      }
+    }catch{/* Archive remains accessible when financial relationships cannot be loaded. */}
+  }
   const parents=missing.length?await database(principal,"GET","document_records",{
     select:"id,created_by,document_type,state,created_at,approved_at,model_name,source_sha256,extracted_data,reviewed_data,review_metadata,regions_data,validation_warnings,translation_metadata,original_storage_key,original_mime,original_bytes,original_saved_at,parent_document_id,relationship_type",
     organization_id:"eq."+principal.organization_id,id:"in.("+missing.join(",")+")",limit:"50"
@@ -5385,10 +5408,17 @@ async function listRecords(principal,req) {
   let duplicateById=new Map();
   try{duplicateById=await duplicateAnnotations(principal,[...page,...parents],directory);}
   catch(e){console.warn("Duplicate hints unavailable; archive remains readable.");}
+  const familyRecords=new Map([...page,...parents].map(r=>[r.id,r]));
+  for(const [paymentId,expenseId] of financialParents){
+    const p=familyRecords.get(paymentId),e=familyRecords.get(expenseId);
+    if(p?.state!=="approved"||e?.state!=="approved"||financialProfile(p)!=="payment_slip"||p.parent_document_id||e.parent_document_id||
+       ["payment_slip","supplier_statement","generic_document","fuel_release"].includes(financialProfile(e)))financialParents.delete(paymentId);
+  }
   const visible=record=>{
     const effective=withResolvedAirport(withResolvedVendor(record,directory));
     const {original_storage_key,...rest}=effective;
     return {...rest,has_original:Boolean(original_storage_key),
+      ...(financialParents.has(record.id)?{financial_parent_id:financialParents.get(record.id)}:{}),
       ...(duplicateById.get(record.id)||{}),
       organization_missing_fields:organizationMissing(record,directory),
       original_validation_warnings:validate(record.extracted_data||{},record.document_type,
