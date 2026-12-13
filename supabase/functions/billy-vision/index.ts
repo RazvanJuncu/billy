@@ -470,8 +470,9 @@ function canonicalNumber(raw){
   let x=String(raw).normalize("NFKC").replace(/[\u00a0\u202f]/g," ").trim().replace(/\u2212/g,"-");
   // Only documented currency identifiers/symbols can accompany a monetary
   // amount. Other text stays invalid rather than being stripped destructively.
-  x=x.replace(/^(?:[€£]|(?:[A-Z]{3}|LEI|EURO))\s*/i,"")
-     .replace(/\s*(?:[€£]|(?:[A-Z]{3}|LEI|EURO))$/i,"").trim();
+  const currencyToken=token=>["€","£","LEI","EURO"].includes(token.toUpperCase())||ISO_CURRENCIES.has(token.toUpperCase());
+  x=x.replace(/^([€£]|EURO|LEI|[A-Z]{3})\s*/i,(full,token)=>currencyToken(token)?"":full)
+     .replace(/\s*([€£]|EURO|LEI|[A-Z]{3})$/i,(full,token)=>currencyToken(token)?"":full).trim();
   if(!x)return {value:null,status:"invalid",reason:"No numeric value."};
   // Swiss grouping is explicit: accept apostrophes only between complete
   // three-digit groups, not as arbitrary characters to strip.
