@@ -356,7 +356,7 @@ test("Intake child claims allow extracted parents without broadening approval or
   assert.match(sql,/d\.source_sha256=p\.source_sha256/);
   assert.match(sql,/p\.organization_id=j\.organization_id and p\.created_by=j\.created_by/);
   assert.match(sql,/grant execute on function public\.billy_claim_intake\(\) to service_role/);
-  assert.ok(backend.includes('((backgroundJobId||intakeSubmissionId)?["extracted"]:[])'));
+  assert.ok(backend.includes('...(intakeSubmissionId?["extracted"]:[])'));
   assert.ok(backend.includes('if(!parents[0]?.original_storage_key)return error("Approve and archive the parent'));
   assert.ok(backend.includes('if(group&&!group.ready)return error("Finish processing'));
 });
