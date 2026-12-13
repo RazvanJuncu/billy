@@ -86,3 +86,10 @@ test("Operator review exposes optional payment fields for invoices without addin
  assert.match(review,/selected\.fields\.some\(\(\[existing\]\)=>existing===key\)/);
  assert.match(site,/ramp-review\.js/);
 });
+
+test("Hash-masked card evidence is valid but terminal, reference and full PAN evidence are not",()=>{
+ const data={card_last4:"2212"};
+ assert.equal(helpers.evidence(data,clear("############2212")),"ai_source_evidence");
+ assert.equal(helpers.evidence(data,clear("VISA #### 2212")),"ai_source_evidence");
+ for(const raw of ["Terminal ####2212","Reference ####2212","Card 1234567890122212","####2213","Card 1234 + ####2212"])assert.equal(helpers.evidence(data,clear(raw)),"needs_operator_review");
+});

@@ -423,3 +423,17 @@ test("Group reprocessing is service-only, scoped, atomic and blocks concurrent a
   assert.ok(backend.includes("Classify the foreground paper only"));
   assert.ok(backend.includes("Foreground crop classification disagrees"));
 });
+
+test("Attached payment date is suggested only with matching paid parent and clear compatible receipt date",()=>{
+ const preview=vm.runInNewContext(block+"\n;intakeGroupPreview",{
+   dateEvidenceClear:(r,k,v)=>r.some(x=>x.field_path===k&&x.transcription===v&&x.visual_clarity==="clear"),
+   cardPaymentMethod:v=>v==="card",
+   canonicalDate:v=>({status:/^2027-0[34]-0[34]$/.test(v)?"ok":"invalid"})});
+ const p={id:"parent",state:"extracted",extracted_data:{transaction_status:"PAID",payment_method:"card"},review_metadata:{classification:{profile:"handling_invoice"},normalization:{extracted:{values:{grand_total:100,currency:"EUR",issue_date:"2027-04-03"}}}}};
+ const c={id:"child",parent_document_id:"parent",state:"extracted",extracted_data:{issue_date:"03/04/27"},regions_data:[{field_path:"issue_date",transcription:"03/04/27",visual_clarity:"clear"}],review_metadata:{classification:{profile:"payment_slip"},normalization:{extracted:{values:{grand_total:100,currency:"EUR"}}}}};
+ assert.equal(preview(p,c).payment.suggested_date,"2027-04-03");
+ assert.equal(preview(p,c).candidate,"needs_review");
+ assert.equal(preview(p,{...c,parent_document_id:"other"}).payment.suggested_date,undefined);
+ assert.equal(preview(p,{...c,regions_data:[]}).payment.suggested_date,undefined);
+ assert.equal(preview({...p,extracted_data:{transaction_status:"declined",payment_method:"card"}},c).payment.suggested_date,undefined);
+});

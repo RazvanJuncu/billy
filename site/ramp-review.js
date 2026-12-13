@@ -208,7 +208,7 @@
         const observed=String(region.transcription||"").trim();
         const tokens=observed.match(/\d+/g)||[];
         return tokens.length===1&&tokens[0]===digits&&
-          /(?:[•●*xX]{2,}|card|visa|mastercard|maestro|amex|revolut|carte)/i.test(observed);
+          /(?:[•●*xX#]{2,}|\b(?:card|visa|mastercard|maestro|amex|revolut|carte)\b)/i.test(observed)&&!/\b(?:terminal|merchant|reference|authorization|authorisation|auth|aid)\b/i.test(observed);
       });
       if(!clearSource&&severity.yellow>severity[level]){
         level="yellow";
