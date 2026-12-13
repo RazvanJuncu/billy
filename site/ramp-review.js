@@ -44,7 +44,8 @@
       flight_number:"Flight",payment_method:"Payment method"},
     aircraft_supplies_invoice:{aircraft_registration:"Registration",part_number:"Part number",
       purchase_order_number:"Purchase order",service_date:"Purchase date"},
-    other_expense:{service_date:"Expense date",expense_purpose:"Purpose",payment_method:"Payment method"}
+    other_expense:{service_date:"Expense date",expense_purpose:"Purpose",payment_method:"Payment method"},
+    payment_slip:{supplier_name:"Merchant",issue_date:"Transaction date",transaction_time:"Transaction time (local)",authorization_code:"Authorization code",transaction_reference:"Transaction reference",terminal_id:"Terminal ID",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",merchant_identifier:"Merchant identifier"}
   };
   const requiredByProfile={
     fuel_invoice:["supplier_name","grand_total","fuel_quantity","fuel_unit"],
@@ -59,7 +60,7 @@
     aircraft_supplies_invoice:["supplier_name","grand_total","invoice_number"],
     other_expense:["grand_total"],
     generic_receipt:["grand_total"],
-    payment_slip:["grand_total"],
+    payment_slip:["grand_total","supplier_name","currency","issue_date","transaction_time","authorization_code","transaction_reference"],
     supplier_statement:["supplier_name"],
     generic_document:[]
   };
