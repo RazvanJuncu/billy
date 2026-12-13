@@ -375,6 +375,30 @@ test("Romanian split tens normalize without changing the source text",()=>{
   assert.equal(b.fuel.written_quantity_status,"conflict");
 });
 
+test("Fuel separator ambiguity resolves only with consistent litre meters",()=>{
+  const n=normalizer();
+  const source={delivered_quantity:"1.900",quantity_unit:"L",meter_start:"17.596.828",meter_finish:"17.598.728"};
+  const out=n.convert(source,"fuel_release","fuel_release");
+  assert.equal(out.values.delivered_quantity,1900);
+  assert.equal(out.fields.delivered_quantity.raw,"1.900");
+  assert.equal(out.fields.delivered_quantity.resolution,"fuel_meter_thousands_separator");
+  assert.equal(out.issues.some(i=>i.field_path==="delivered_quantity"),false);
+  for(const change of [{meter_finish:"17.598.729"},{quantity_unit:"kg"},{meter_start:null}]){
+    assert.equal(n.convert({...source,...change},"fuel_release","fuel_release").fields.delivered_quantity.status,"ambiguous");
+  }
+  assert.equal(n.convert(source,"fuel_release","fuel_release",[{field_path:"meter_start",visual_clarity:"ambiguous",transcription:source.meter_start}]).fields.delivered_quantity.status,"ambiguous");
+  assert.equal(n.convert({...source,delivered_quantity:"1.95"},"fuel_release","fuel_release").values.delivered_quantity,1.95);
+});
+test("Chambery station suffix resolves only with agreeing airport name and code",()=>{
+  const n=normalizer();
+  const out=n.convert({airport:"Aéroport de Chambéry - CMF01"},"fuel_release","fuel_release");
+  assert.equal(out.values.airport_icao,"LFLB");
+  assert.equal(out.values.airport_iata,"CMF");
+  assert.equal(out.fields.airport.raw,"Aéroport de Chambéry - CMF01");
+  for(const airport of ["CMF01","Aéroport de Chambéry - BBU01"]){
+    assert.equal(n.convert({airport},"fuel_release","fuel_release").values.airport_icao,undefined);
+  }
+});
 test("Airport normalization retains OCR and exposes exact code and name",()=>{
   const n=normalizer(),out=n.convert({airport:"BBU"},"fuel_release","fuel_release");
   assert.equal(out.fields.airport.raw,"BBU");

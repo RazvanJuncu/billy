@@ -226,6 +226,7 @@ const INSTRUCTIONS =
   "For invoice: list all line items and separately identify net, VAT and gross. " +
   "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
   "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
+  "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. " +
   "For fuel release: extract meter_start and meter_finish as numbers transcribed directly from the visible meter; never derive unreadable meter digits from arithmetic. " +
   "If digits are faint, ambiguous, or only guessed, use null and clearly describe the uncertainty. " +
   "For fuel release, also extract the optional fuel_density (include the visible unit, never assume it), density_temperature, fuel_temperature, delivered_volume_temperature, reported_quantity, reported_quantity_unit, reported_quantity_temperature, aircraft_type, batch_number, departure_airport, destination, fuel_quantity_words. Reported quantity is a separate reference-temperature or mass reading, NOT the delivered quantity. Preserve the literal unit even if it looks wrong; use null if absent. Temperatures must include explicit °C or °F from the reading or heading; only assign a reference temperature if the document explicitly applies it to that measurement. For each present fuel measurement and unit provide its own localized region and alternate readings; never infer a mass, density unit, or temperature basis from arithmetic. Preserve handwritten words exactly, not their translation. " +
@@ -499,6 +500,46 @@ function canonicalNumber(raw){
     return {value:null,status:"invalid",reason:"Number exceeds supported safe range."};
   return {value,status:"ok"};
 }
+// Resolve separator ambiguity only when the printed integer meters independently
+// corroborate one candidate. Never change the literal source or invent a reading.
+function contextualFuelQuantity(doc,regions=[]){
+  const literal=value=>String(value??"").normalize("NFKC").trim();
+  const split=value=>literal(value).match(/^(\d{1,3})([.,])(\d{3})(?:\s*(L|LT|LTR|litres?|liters?|litri|litru))?$/i);
+  const m=split(doc.delivered_quantity);
+  if(!m||m[1]==="0"||canonicalUnit(doc.quantity_unit).value!=="L")return null;
+  const meter=value=>{
+    const raw=literal(value);
+    if(!/^\d+$/.test(raw)&&!/^\d{1,3}(?:[., ]\d{3})+$/.test(raw))return null;
+    const n=Number(raw.replace(/[., ]/g,""));
+    return Number.isSafeInteger(n)&&n>=0?n:null;
+  };
+  const start=meter(doc.meter_start),finish=meter(doc.meter_finish);
+  const grouped=Number(m[1]+m[3]),decimal=Number(m[1]+"."+m[3]);
+  if(start===null||finish===null||finish-start!==grouped||grouped===decimal)return null;
+  const words=fuelWords(doc.fuel_quantity_words);
+  if(words&&(words.value!==grouped||(words.unit&&words.unit!=="L")))return null;
+  const equivalent=(path,value)=>{
+    if(path==="quantity_unit")return canonicalUnit(value).value==="L";
+    if(path==="delivered_quantity"){
+      const v=split(value);return !!v&&v[1]===m[1]&&v[3]===m[3]&&v[2]===m[2];
+    }
+    return meter(value)===(path==="meter_start"?start:finish);
+  };
+  // Explicit uncertainty or conflicting source transcriptions still require review.
+  for(const path of ["delivered_quantity","meter_start","meter_finish","quantity_unit"]){
+    const rows=regions.filter(r=>r.field_path===path);
+    if(rows.some(r=>r.visual_clarity!=="clear"||!equivalent(path,r.transcription)||
+      (r.alternate_readings||[]).some(a=>!equivalent(path,a))))return null;
+  }
+  return {value:grouped,status:"ok",unit:"L",resolution:"fuel_meter_thousands_separator"};
+}
+function interpretedFuelQuantity(doc,regions=[]){
+  const proof=contextualFuelQuantity(doc,regions);
+  if(proof)return proof.value;
+  const raw=String(doc.delivered_quantity??"").trim().replace(/\s*(?:LT|LTR|LITRES?|LITERS?|L)\s*$/i,"");
+  if(canonicalNumber(raw).status==="ambiguous")return null;
+  return parseFuelQuantity(doc.delivered_quantity);
+}
 function canonicalDate(raw){
   const text=String(raw??"").normalize("NFKC").trim();
   let year,month,day;
@@ -647,7 +688,7 @@ function fuelWords(raw){
 }
 function fuelMeasurementProof(doc,regions=[]){
   const unit=canonicalUnit(doc.quantity_unit).value;
-  const volume=unit==="L"?canonicalNumber(doc.delivered_quantity).value:null;
+  const volume=unit==="L"?(contextualFuelQuantity(doc,regions)?.value??canonicalNumber(doc.delivered_quantity).value):null;
   const density=canonicalDensity(doc.fuel_density).value;
   const reported=canonicalNumber(doc.reported_quantity).value;
   const reportedUnit=canonicalUnit(doc.reported_quantity_unit).value;
@@ -1109,6 +1150,10 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[]){
       }
     }
     else if(NUMERIC_FIELDS.has(name)){
+      if(name==="delivered_quantity"&&type==="fuel_release"){
+        const proof=contextualFuelQuantity(document,regions);
+        if(proof){add(name,raw,()=>proof);continue;}
+      }
       if(name==="delivered_quantity"||name==="fuel_quantity"||name==="requested_quantity"){
         const match=String(raw).trim().match(/^(.+?)\s*(US gal|Imp gal|imperial gallons?|us gallons?|litres?|liters?|litri|litru|l|kg|tonnes?|t|m³|m3)$/i);
         if(match){
@@ -1281,7 +1326,7 @@ function cleanCrossEvidence(raw){
   }
   return out;
 }
-function documentCrossChecks(doc,type,profile,evidence=[]){
+function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const checks=[],warnings=[];
   const number=v=>{const n=canonicalNumber(v).value;return typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<1e12?n:null;};
   const valid=n=>typeof n==="number"&&Number.isFinite(n);
@@ -1298,7 +1343,7 @@ function documentCrossChecks(doc,type,profile,evidence=[]){
     return status;
   };
   if(type==="fuel_release"){
-    const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish),amount=parseFuelQuantity(doc.delivered_quantity);
+    const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish),amount=interpretedFuelQuantity(doc,regions);
     const result=money("fuel_meter_arithmetic",amount,start!==null&&finish!==null&&finish>=start?finish-start:null,
       ["meter_start","meter_finish","delivered_quantity"],.01,[],null,true);
     if(start!==null&&finish!==null){
@@ -1306,7 +1351,7 @@ function documentCrossChecks(doc,type,profile,evidence=[]){
       else if(amount===null)warnings.push("Meter difference is "+(finish-start)+"; delivered quantity is absent or unreadable.");
       else if(result==="conflict")warnings.push("Meter mismatch: finish minus start is "+(finish-start)+" but delivered quantity is "+doc.delivered_quantity+". Check the original meter ticket.");
     }
-    const proof=fuelMeasurementProof(doc);
+    const proof=fuelMeasurementProof(doc,regions);
     if(proof.reported!==null&&proof.reportedUnit==="kg")money("fuel_volume_density_mass",proof.reported,proof.sameBasis?proof.product:null,["reported_quantity","reported_quantity_unit","fuel_density","delivered_quantity"],proof.tolerance??.5,[],null,true);
     if(proof.words)money("fuel_written_quantity",proof.words.value,proof.words.unit&&proof.words.unit!==canonicalUnit(doc.quantity_unit).value?null:amount,["fuel_quantity_words","delivered_quantity"],.01,[],null,true);
     return {version:"1.0",checks,warnings};
@@ -1575,7 +1620,7 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     }
     for(const row of doc.handwritten_entries){if(row.legibility!=="clear")warnings.push("Needs verification: handwriting in '"+row.label+"' ("+row.legibility+").");}
     const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish);
-    const amount=parseFuelQuantity(doc.delivered_quantity);
+    const amount=interpretedFuelQuantity(doc,regions);
     if(doc.meter_start && start===null)warnings.push("Needs verification: meter start reading has invalid or ambiguous digits.");
     if(doc.meter_finish && finish===null)warnings.push("Needs verification: meter finish reading has invalid or ambiguous digits.");
     if((doc.meter_start&&!doc.meter_finish)||(!doc.meter_start&&doc.meter_finish))
@@ -1613,7 +1658,7 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     const reason=typeof region.visual_reason==="string"&&region.visual_reason.trim()?" ("+region.visual_reason.slice(0,120)+")":"";
     warnings.push("Needs verification: "+field+" has "+quality.replaceAll("_"," ")+" source evidence"+reason+".");
   }
-  const cross=documentCrossChecks(doc,type,profile,crossContext?.evidence||[]);
+  const cross=documentCrossChecks(doc,type,profile,crossContext?.evidence||[],regions);
   if(crossContext)crossContext.report=cross;
   return [...new Set([...cross.warnings,...warnings])].slice(0,60);
 }

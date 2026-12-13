@@ -12,6 +12,7 @@ const aliases={
   LRBC:["Bacau George Enescu","George Enescu Airport","Bacau Airport"],
   LRCK:["Mihail Kogalniceanu","Mihail Kogalniceanu Airport","Constanta Airport"],
   LRSV:["Suceava Airport","Stefan cel Mare Airport","Suceava Stefan cel Mare"],
+  LFLB:["Aéroport de Chambéry","Chambéry Airport","Aéroport Chambéry"],
   LIML:["Milano Linate","Milan Linate","Linate Airport"],
   LYBE:["Belgrade Nikola Tesla","Nikola Tesla Airport","Belgrade Airport"],
   LTFM:["Istanbul Airport","Istanbul Havalimani"],
@@ -45,7 +46,20 @@ function resolve(raw){
   if(/^OA:\d+$/.test(String(raw).trim())){
     const a=byKey.get(String(raw).trim());if(a)return {status:"resolved",airport:a};
   }
-  const matches=index.get(key);
+  let matches=index.get(key);
+  // Supplier station suffixes are accepted only when a distinctive airport
+  // name AND its exact catalog IATA code independently identify the same airport.
+  if(!matches){
+    const composite=String(raw).trim().match(/^(.+?)\s*[-–—]\s*([A-Z]{3})(?:\d{1,4})?$/i);
+    if(composite){
+      const named=index.get(fold(composite[1])),coded=index.get(composite[2].toUpperCase());
+      if(named?.size===1&&coded?.size===1){
+        const a=named.values().next().value,b=coded.values().next().value;
+        if(a.id===b.id&&a.iata===composite[2].toUpperCase())matches=named;
+        else return {status:"ambiguous",airport:null};
+      }
+    }
+  }
   if(!matches)return {status:"unknown",airport:null};
   if(matches.size!==1)return {status:"ambiguous",airport:null,candidates:[...matches.values()].slice(0,12)};
   return {status:"resolved",airport:matches.values().next().value};

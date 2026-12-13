@@ -20,8 +20,9 @@
     const boxWidth=(x2-x1)/1000*width;
     const boxHeight=(y2-y1)/1000*height;
     // Keep some surrounding print for context, but not the full document.
-    const desiredWidth=Math.min(width,Math.max(boxWidth*1.5,width*.12));
-    const desiredHeight=Math.min(height,Math.max(boxHeight*1.85,height*.075));
+    const tallReceipt=height/width>=2.5;
+    const desiredWidth=Math.min(width,Math.max(boxWidth*(tallReceipt?2.2:1.5),width*(tallReceipt?.65:.12)));
+    const desiredHeight=Math.min(height,Math.max(boxHeight*(tallReceipt?2.2:1.85),height*(tallReceipt?.12:.075)));
     const sx=Math.max(0,Math.min(width-desiredWidth,centerX-desiredWidth/2));
     const sy=Math.max(0,Math.min(height-desiredHeight,centerY-desiredHeight/2));
     return {sx,sy,sw:desiredWidth,sh:desiredHeight};
