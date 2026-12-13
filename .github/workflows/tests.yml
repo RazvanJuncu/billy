@@ -22,3 +22,4 @@ jobs:
       - run: node --test tests/december-intake.test.cjs
 
       - run: node --test tests/fuel-release-context.test.cjs tests/tax-id-intelligence.test.cjs tests/extraction-regression.test.cjs tests/semantic-tax-cooperation.test.cjs
+      - run: node --test tests/international-invoice-intelligence.test.cjs
