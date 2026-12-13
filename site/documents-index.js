@@ -132,6 +132,8 @@
       const attached=Boolean(record.parent_document_id||record.financial_parent_id);
       return [attached?"Payment":name?name+" · Payment":"Payment Slip",last4?"•••• "+last4:""].filter(Boolean).join(" · ");
     }
+    const brand=tidy(d.commercial_brand);
+    if(profile==="taxi_receipt"&&brand&&!m.organization_overrides?.vendor)return [brand,"Taxi",airport].filter(Boolean).join(" · ");
     const aviation=["fuel_release","fuel_invoice","handling_invoice","aircraft_supplies_invoice","catering_bill"].includes(profile)||record.document_type==="fuel_release";
     if(aviation&&airport)return [name||typeLabel,airport].join(" · ");
     if(name)return name;
@@ -167,7 +169,7 @@
     const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight});
     const search=[typeLabel,value(d,"invoice_number","release_number","flight_number"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
-      flight.number,flight.date,flight.from,flight.to,readVendor,airport,value(d,"airport"),value(d,"airport_icao"),
+      flight.number,flight.date,flight.from,flight.to,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
       identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
     return {aircraft:aircraft||"Unassigned",service,airport:airportKey,airportIdentity:identity||null,
       vendor:vendor||"Unassigned",title,typeLabel,date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
