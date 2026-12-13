@@ -351,3 +351,97 @@ test("Same-photo debit evidence is confirmed only after explicit review and a un
   assert.equal(c.status({...modern,reviewed_data:{...modern.reviewed_data,transaction_status:"APPROVED",transaction_type:"REFUND"}}),"failed");
   assert.equal(c.status({...modern,reviewed_data:{...modern.reviewed_data,transaction_status:"REVERSED"}}),"failed");
 });
+
+
+// An anonymized structural regression fixture: no vendor, card or aircraft identifiers.
+const hierarchyCtx={};
+vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
+  "\nthis.shadow=hierarchicalFinancialShadow;this.legacy=documentCrossChecks;",hierarchyCtx);
+const hierarchyFixture=()=>({currency:"EUR",subtotal:"1641.82",grand_total:"1691.07",vat_total:null,
+  notes:["Subtotal: 1510.78 EUR","Subtotal Third-party: 117.00 EUR"],
+  lines:[
+    ["Basic handling","1","900.00","900.00"],
+    ["Parking","12","3.66","43.92"],
+    ["Passenger handling","7","25.00","175.00"],
+    ["Slot coordination","1","30.00","30.00"],
+    ["Push out","1","67.48","67.48"],
+    ["Waste","1","15.00","15.00"],
+    ["Hangar","12","22.90","274.80"],
+    ["Apron","1","4.58","4.58"],
+    ["Landing","1","72.00","72.00"],
+    ["Lighting","1","45.00","45.00"],
+    ["Disbursement fee (12%)",null,null,"14.04"],
+    ["Credit Card Fee (3%)",null,null,"49.25"]
+  ].map(([description,quantity,unit_price,net_amount])=>({description,quantity,unit_price,net_amount,vat_amount:null,vat_rate:null,gross_amount:null}))});
+const shadowRun=doc=>hierarchyCtx.shadow(doc,"invoice","handling_invoice");
+test("Hierarchical reconciliation: printed checkpoints and both fee percentages reconcile without changing legacy warnings or source",()=>{
+  const doc=hierarchyFixture(),original=JSON.stringify(doc),report=shadowRun(doc);
+  assert.equal(report.mode,"shadow");
+  assert.equal(report.status,"consistent_candidate");
+  assert.equal(report.checks.length,16);
+  assert.ok(report.checks.every(c=>c.status==="consistent"));
+  assert.equal(byId(report,"payment_fee_percentage").expected_minor,4925);
+  assert.equal(byId(report,"disbursement_fee_percentage").expected_minor,1404);
+  assert.equal(byId(report,"section_checkpoints_plus_disbursement").expected_minor,164182);
+  assert.equal(report.legacy_candidates[0],"invoice_line_net_sum");
+  assert.ok(report.limitations.includes("section_membership_not_independently_localized"));
+  assert.equal(byId(hierarchyCtx.legacy(doc,"invoice","handling_invoice"),"invoice_line_net_sum").status,"conflict");
+  assert.equal(JSON.stringify(doc),original);
+});
+test("Hierarchical reconciliation catches a wrong fee even when the final total is adjusted to match",()=>{
+  const doc=hierarchyFixture();doc.lines[11].net_amount="49.26";doc.grand_total="1691.08";
+  const report=shadowRun(doc);
+  assert.equal(report.status,"conflict");
+  assert.equal(byId(report,"subtotal_plus_payment_fee").status,"consistent");
+  assert.equal(byId(report,"payment_fee_percentage").status,"conflict");
+  assert.equal(report.legacy_candidates.length,0);
+});
+test("Wrong percentage, total or service amount remains a real discrepancy",()=>{
+  for(const [mutate,id] of [
+    [d=>d.lines[10].description="Disbursement fee (13%)","disbursement_fee_percentage"],
+    [d=>d.lines[11].description="Credit Card Fee (4%)","payment_fee_percentage"],
+    [d=>d.grand_total="1690.07","subtotal_plus_payment_fee"],
+    [d=>d.lines[2].net_amount="174.00","pre_payment_fee_subtotal"]
+  ]){
+    const doc=hierarchyFixture();mutate(doc);const report=shadowRun(doc);
+    assert.equal(report.status,"conflict");
+    assert.equal(byId(report,id).status,"conflict");
+    assert.equal(report.legacy_candidates.length,0);
+  }
+  const doc=hierarchyFixture();
+  doc.lines[0].net_amount="901.00";doc.lines[1].net_amount="42.92";
+  const report=shadowRun(doc);
+  assert.equal(byId(report,"all_charge_rows_total").status,"consistent");
+  assert.equal(report.checks.filter(c=>c.id==="line_quantity_times_price"&&c.status==="conflict").length,2);
+});
+test("Unknown, contradictory, taxed, signed, and mixed-currency hierarchies abstain rather than force a fit",()=>{
+  for(const mutate of [
+    d=>d.subtotal=null,
+    d=>d.lines[11].net_amount=null,
+    d=>d.lines[11].net_amount="49.25 USD",
+    d=>d.currency="JPY",
+    d=>d.vat_total="10.00",
+    d=>d.lines[0].vat_rate="21%",
+    d=>d.lines[0].net_amount="-900.00",
+    d=>d.lines[0].gross_amount="901.00",
+    d=>d.lines.reverse(),
+    d=>d.lines.push({...d.lines[11]}),
+    d=>d.notes=[],
+    d=>d.lines[10].description="Disbursement fee (101%)"
+  ]){
+    const doc=hierarchyFixture();mutate(doc);const report=shadowRun(doc);
+    assert.equal(report.status,"inconclusive");
+    assert.equal(report.legacy_candidates.length,0);
+  }
+  const ordinary=structuredClone(invoice);
+  assert.equal(shadowRun(ordinary).status,"not_applicable");
+  assert.equal(hierarchyCtx.shadow(hierarchyFixture(),"fuel_release","fuel_release").status,"not_applicable");
+  const noRate=hierarchyFixture();noRate.lines[11].description="Card payment fee";
+  assert.equal(shadowRun(noRate).legacy_candidates.length,0);
+});
+test("Shadow integration is private audit metadata and never a source of approval warnings or promotions",()=>{
+  assert.match(edge,/cross\.hierarchical_shadow=hierarchicalFinancialShadow\(doc,type,profile\)/);
+  assert.match(edge,/catch\{cross\.hierarchical_shadow=\{version:"2\.0-alpha\.1",mode:"shadow",status:"unavailable"/);
+  assert.match(edge,/return \[\.\.\.new Set\(\[\.\.\.cross\.warnings,\.\.\.warnings\]\)\]\.slice\(0,60\)/);
+  assert.doesNotMatch(edge,/cross\.warnings\s*=\s*.*hierarchical_shadow/);
+});
