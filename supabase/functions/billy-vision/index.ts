@@ -12,7 +12,7 @@ const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
 const PROFILE_FIELDS = {
   fuel_invoice:["aircraft_registration","flight_number","airport_icao","service_date","fuel_quantity","fuel_unit","fuel_density"],
   handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date"],
-  taxi_receipt:["service_date","route_from","route_to","payment_method"],
+  taxi_receipt:["service_date","route_from","route_to","payment_method","merchant_city","merchant_postcode","merchant_country","licensing_municipality","trip_departure_time","trip_arrival_time","trip_distance_km"],
   city_tax_receipt:["property_name","guest_name","stay_start","stay_end","night_count","tax_rate"],
   catering_bill:["service_date","delivery_location","flight_number","aircraft_registration","service_reference","meal_count"],
   hotel_bill:["guest_name","check_in_date","check_out_date","number_of_nights","booking_reference","property_city"],
@@ -42,7 +42,7 @@ const PROFILE_INSTRUCTIONS = {
   fuel_release:"Read the fuel delivery ticket itself; capture meters, delivered fuel and handwriting. Never derive unreadable meter digits.",
   fuel_invoice:"Fuel invoice: extract invoice totals, line items, delivered volume, unit, density, aircraft, flight and airport ONLY if printed.",
   handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed.",
-  taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent.",
+  taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times and distance in km in their own fields. Do not invent a trip location when the route is blank.",
   city_tax_receipt:"City / tourist tax charge: extract accommodation property, guest if printed, stay dates, taxable nights, rate, amount and currency. Do not mistake the whole hotel bill for a standalone tax; never duplicate a hotel expense.",
   catering_bill:"Aviation catering bill or receipt: extract items, service date, delivery location, flight and aircraft only if printed. Meal count is NOT passenger count unless explicitly stated.",
   hotel_bill:"Hotel accommodation bill or receipt: extract hotel, guest, check-in/out dates, nights, booking reference, room charges, other fees and total if visible. Never invent stay dates from an invoice date.",
@@ -53,11 +53,11 @@ const PROFILE_INSTRUCTIONS = {
   other_expense:"Other operational expense: identify its actual nature from printed items, amount, currency and date. Do not force a different category or infer operational details.",
   generic_invoice:"Extract only visible invoice facts, without making up fields.",
   generic_receipt:"Extract visible receipt date, vendor, amount and currency. Do not invent invoice fields.",
-  payment_slip:"Card POS/payment receipt, NOT an independent expense. Read merchant as supplier_name, transaction date as issue_date, exact amount as grand_total, currency, printed card brand, ONLY the masked last 4 card digits, terminal ID, method, exact printed local transaction_time (including seconds when visible), merchant_city, merchant_postcode, explicitly printed merchant_country, and labelled merchant_identifier (merchant establishment or merchant ID, never a bank account). Capture authorization_code separately from transaction_reference: authorization labels such as No AUTO, AUTH, approval code or authorisation number are NOT transaction references. Preserve the entire printed transaction reference including leading zeros and spaces; an unlabelled candidate must have uncertain region evidence. Never treat a POS reference as invoice_number. If the receipt does not identify the underlying purchase, do not infer a city tax or other expense from the merchant alone. Inspect every line of the receipt before returning null. transaction_status is approved/declined/refunded/unknown ONLY if explicitly printed: never infer successful payment from a receipt being approved by a human. Never store full card numbers, account numbers, expiry, or cardholder names in fields or notes.",
+  payment_slip:"Card POS/payment receipt, NOT an independent expense. Read merchant as supplier_name, transaction date as issue_date, exact amount as grand_total, currency, printed card brand, ONLY the masked last 4 card digits, terminal ID, method, exact printed local transaction_time (including seconds when visible), merchant_city, merchant_postcode, explicitly printed merchant_country, and labelled merchant_identifier (merchant establishment or merchant ID, never a bank account). Capture authorization_code separately from transaction_reference: authorization labels such as No AUTO, AUTH, approval code or authorisation number are NOT transaction references. Preserve the entire printed transaction reference including leading zeros and spaces; an unlabelled candidate must have uncertain region evidence. Never treat a POS reference as invoice_number. If the receipt does not identify the underlying purchase, do not infer a city tax or other expense from the merchant alone. Inspect every line of the receipt before returning null. For transaction_status preserve the exact printed outcome, including a debit marker (DÉBIT/DEBIT) distinct from a generic card method; never substitute approved for a debit marker. Capture approved/declined/refunded/unknown ONLY if explicitly printed: never infer successful payment from a receipt being approved by a human. Never store full card numbers, account numbers, expiry, or cardholder names in fields or notes.",
   supplier_statement:"Summary of supplier invoices. Never interpret a statement as several new bills.",
   generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal."
 };
-const LINE_FIELDS = ["description","quantity","unit_price","net_amount","vat_rate","vat_amount"];
+const LINE_FIELDS = ["description","quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"];
 const FUEL_FIELDS = ["release_number","supplier_name","supplier_tax_id","fuel_service_operator","meter_difference","meter_difference_unit","fueling_arrival_time","fueling_start_time","fueling_end_time","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
 const MIME = new Map([["pdf","application/pdf"],["png","image/png"],["jpg","image/jpeg"],["jpeg","image/jpeg"],["jpe","image/jpeg"],["webp","image/webp"]]);
 const MAX_BYTES = 10*1024*1024;
@@ -214,7 +214,7 @@ const INSTRUCTIONS =
   "Return digits only (for example 2212); return null if partially legible, multiple cards conflict or uncertain. "+
   "Card brand, authorization_code and transaction_reference are distinct, and only if actually printed. For payment slips, return visual regions for each visible transaction identifier, merchant location and time; do not silently omit visible fields. Never include full PANs or sensitive banking identifiers in evidence. "+
   "Return transaction_status only when the SAME PRIMARY document explicitly shows PAID, APPROVED, SUCCESS, "+
-  "COMPLETED, DECLINED, REFUNDED or equivalent printed transaction outcome; do not infer PAID from "+
+  "COMPLETED, DECLINED, REFUNDED or an explicit debit transaction marker on a standalone POS receipt; do not infer PAID from "+
   "an invoice being approved by an operator, from printing a card last4, or from a generic payment method. "+
   "For every extracted card_last4 include a region with field_path='card_last4', exact printed "+
   "masked-card transcription, and correct visual_clarity. For uncertain card digits use null. "+
@@ -224,7 +224,7 @@ const INSTRUCTIONS =
   "Do not invent missing wording. For uncertain translations, omit the entry, " +
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
-  "For invoice: list all line items and separately identify net, VAT and gross. " +
+  "For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
   "For line vat_rate, return a percentage with % only when the cell or its column heading explicitly establishes a percentage. " +
   "Copy the numeric rate exactly as printed. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead, and leave vat_rate null if no rate is printed. Never infer a rate from a code. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
@@ -443,7 +443,7 @@ function parseFuelQuantity(value){
 const NORMALIZATION_VERSION="1.2";
 const ISO_CURRENCIES=new Set(("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW").split(" "));
 const NUMERIC_FIELDS=new Set(["reported_quantity","grand_total","subtotal","vat_total","unit_price","net_amount","vat_amount","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
-const MONETARY_FIELDS=new Set(["grand_total","subtotal","vat_total","unit_price","net_amount","vat_amount"]);
+const MONETARY_FIELDS=new Set(["grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount"]);
 const COUNT_FIELDS=new Set(["night_count","number_of_nights","meal_count","item_count","meter_start","meter_finish"]);
 const DATE_FIELDS=new Set(["issue_date","due_date","delivery_date","service_date","document_date","check_in_date","check_out_date","stay_start","stay_end","parking_start","parking_end"]);
 function canonicalCurrency(raw){
@@ -1092,7 +1092,7 @@ function canonicalFlight(raw){
 // Their meaning is retained for accounting/inventory and downstream exports.
 function canonicalLineMeasure(raw,kind){
   const source=String(raw??"").normalize("NFKC").replace(/[\u00a0\u202f]/g," ").trim();
-  const unitPattern="(?:t|tonnes?|metric\\s+tons?|h|hr|hrs|hours?|ore)";
+  const unitPattern="(?:km|kilomet(?:er|re)s?|t|tonnes?|metric\\s+tons?|h|hr|hrs|hours?|ore)";
   const currencyPattern="(?:€|EUR|RON|LEI|USD|\\$|CHF|GBP|£)";
   let amount=source,unit=null,currency=null;
   if(kind==="quantity"){
@@ -1117,6 +1117,7 @@ function canonicalLineMeasure(raw,kind){
 }
 function canonicalLineUnit(raw){
   const text=String(raw).toLowerCase().trim().replace(/\s+/g," ");
+  if(/^(?:km|kilomet(?:er|re)s?)$/.test(text))return "km";
   if(/^(?:t|tonne|tonnes|metric ton|metric tons)$/.test(text))return "t";
   if(/^(?:h|hr|hrs|hour|hours|ore)$/.test(text))return "h";
   return null;
@@ -1172,12 +1173,12 @@ function contextualInvoiceDueDate(document,regions,profile){
 
 // Context is a review suggestion, not a change to the printed date. Language
 // alone is not proof of regional convention (e.g. French Canadian receipts).
-function paymentDateSuggestion(document,regions,language){
-  const raw=String(document.issue_date??"").trim();
+function paymentDateSuggestion(document,regions,language,path="issue_date"){
+  const raw=String(document[path]??"").trim();
   const m=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
   if(!m||canonicalDate(raw).status!=="ambiguous"||+m[1]>12||+m[2]>12||+m[1]===+m[2])return null;
   if(m[3].length===2&&+m[3]>49)return null;
-  const evidence=regions.filter(r=>r.field_path==="issue_date");
+  const evidence=regions.filter(r=>r.field_path===path);
   if(!evidence.length||!evidence.every(r=>r.visual_clarity==="clear"&&String(r.transcription??"").trim()===raw))return null;
   const country=String(document.merchant_country??"").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
   const dmyCountries=new Set(["france","fr","romania","ro","germany","de","deutschland","austria","at","osterreich","italy","italia","it","spain","espana","es","united kingdom","uk","gb","australia","au","new zealand","nz","portugal","pt","ireland","ie","belgium","be","netherlands","nl","switzerland","ch"]);
@@ -1228,7 +1229,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
     else if(DATE_FIELDS.has(name))add(name,raw,v=>name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile)||canonicalDate(v):canonicalDate(v));
-    else if(name==="transaction_time"&&profile==="payment_slip")add(name,raw,v=>{const m=String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(m[3]===undefined||+m[3]<60)?{value:m[1].padStart(2,"0")+":"+m[2]+(m[3]===undefined?"":":"+m[3]),status:"ok"}:{value:null,status:"ambiguous",reason:"Verify the printed local time; do not infer a timezone or AM/PM."};});
+    else if((name==="transaction_time"&&profile==="payment_slip")||["trip_departure_time","trip_arrival_time"].includes(name))add(name,raw,v=>{const m=String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(m[3]===undefined||+m[3]<60)?{value:m[1].padStart(2,"0")+":"+m[2]+(m[3]===undefined?"":":"+m[3]),status:"ok"}:{value:null,status:"ambiguous",reason:"Verify the printed local time; do not infer a timezone or AM/PM."};});
+    else if(name==="trip_distance_km")add(name,raw,v=>{const parsed=canonicalLineMeasure(v,"quantity");return parsed.status==="ok"&&parsed.value>=0&&(!parsed.unit||parsed.unit==="km")?{...parsed,unit:"km"}:{value:null,status:"ambiguous",reason:"Verify the printed distance in kilometres."};});
     else if(name==="fuel_density"){
       add(name,raw,canonicalDensity);
       // A clearly transcribed, unitless density is useful raw data, but not a
@@ -1294,13 +1296,14 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       }
     }
   }
-  if(profile==="payment_slip"&&fields.issue_date?.status==="ambiguous"){
-    const suggestion=paymentDateSuggestion(document,regions,language);
+  if(["payment_slip","taxi_receipt","generic_receipt","parking_receipt","crew_expense_receipt","other_expense","catering_bill","hotel_bill","pax_gifts_receipt","city_tax_receipt"].includes(profile))for(const path of ["issue_date","service_date"]){
+    if(fields[path]?.status!=="ambiguous")continue;
+    const suggestion=paymentDateSuggestion(document,regions,language,path);
     if(suggestion){
       const reason="Suggested "+suggestion.value+" ("+suggestion.reason+"). Confirm date order before approval.";
-      fields.issue_date.suggested_value=suggestion.value;
-      fields.issue_date.reason=reason;
-      const dateIssue=issues.find(i=>i.field_path==="issue_date");
+      fields[path].suggested_value=suggestion.value;
+      fields[path].reason=reason;
+      const dateIssue=issues.find(i=>i.field_path===path);
       if(dateIssue){dateIssue.message=reason;dateIssue.suggested_value=suggestion.value;}
     }
   }
@@ -1331,7 +1334,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   const lines=Array.isArray(document.lines)?document.lines:[];
   for(let i=0;i<lines.length;i++){
     const raw=lines[i],item={index:i,values:{}};
-    for(const name of ["quantity","unit_price","net_amount","vat_rate","vat_amount"]){
+    for(const name of ["quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"]){
       if(raw?.[name]===null||raw?.[name]===undefined||String(raw[name]).trim()==="")continue;
       let text=raw[name];
       if(name==="vat_rate"&&typeof text==="string"&&text.trim().endsWith("%")){
@@ -1502,6 +1505,10 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const subtotal=number(doc.subtotal),vat=number(doc.vat_total),total=number(doc.grand_total);
   money("invoice_subtotal_plus_vat",total,sum([subtotal,vat]),["subtotal","vat_total","grand_total"],.05,[],currency);
   money("invoice_line_net_sum",subtotal,sum(rows.map(r=>number(r.net_amount))),["subtotal",...rows.map((_,i)=>"lines["+i+"].net_amount")],.05,[],currency);
+  if(rows.some(r=>r.gross_amount!=null&&String(r.gross_amount).trim())){
+    money("invoice_line_gross_sum",total,sum(rows.map(r=>number(r.gross_amount))),["grand_total",...rows.map((_,i)=>"lines["+i+"].gross_amount")],.05,[],currency);
+    rows.forEach((r,i)=>money("line_net_plus_vat",number(r.gross_amount),sum([number(r.net_amount),number(r.vat_amount)]),["lines["+i+"].gross_amount","lines["+i+"].net_amount","lines["+i+"].vat_amount"],.05,[],currency));
+  }
   rows.forEach((row,i)=>{
     const p="lines["+i+"].",quantity=canonicalLineMeasure(row.quantity,"quantity"),
       price=canonicalLineMeasure(row.unit_price,"unit_price"),q=quantity.value,
@@ -2514,11 +2521,11 @@ function applyDateVisualReadings(fields,regions,requests,readings){
 // scalars, never overwrite a first-pass value or silently certify a new one.
 const COMPLETENESS_PROFILE_FIELDS={
   fuel_release:["release_number","supplier_name","airport","delivery_date","aircraft_registration","delivered_quantity","quantity_unit","meter_start","meter_finish","flight_number","meter_difference","fueling_start_time","fueling_end_time"],
-  payment_slip:["grand_total","currency","issue_date","transaction_reference","authorization_code","transaction_time","supplier_name","merchant_city","merchant_postcode","terminal_id"],
+  payment_slip:["grand_total","currency","issue_date","transaction_status","transaction_reference","authorization_code","transaction_time","supplier_name","merchant_city","merchant_postcode","terminal_id"],
   generic_invoice:["invoice_number","subtotal","vat_total","due_date"],
   fuel_invoice:["invoice_number","fuel_quantity","fuel_unit","aircraft_registration","flight_number","airport_icao","service_date"],
   handling_invoice:["invoice_number","aircraft_registration","flight_number","airport_icao","service_date"],
-  taxi_receipt:["service_date","route_from","route_to"],
+  taxi_receipt:["service_date","licensing_municipality","merchant_city","merchant_postcode","trip_departure_time","trip_arrival_time","trip_distance_km","route_from","route_to"],
   city_tax_receipt:["property_name","night_count","tax_rate"],
   catering_bill:["service_date","delivery_location","flight_number","aircraft_registration"],
   hotel_bill:["check_in_date","check_out_date","number_of_nights","booking_reference","property_city"],
