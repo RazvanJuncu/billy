@@ -276,8 +276,8 @@ function cardEvidenceStatus(doc,regions,operatorConfirmed=false){
     const observed=String(region.transcription||"").trim();
     const chunks=observed.match(/\d+/g)||[];
     // A four-digit terminal ID or transaction reference is not a card.
-    const context=/(?:[•●*xX]{2,}|card|visa|mastercard|master card|maestro|amex|revolut|carte)/i.test(observed);
-    return context&&chunks.length===1&&chunks[0]===digits;
+    const context=/(?:[•●*xX#]{2,}|\b(?:card|visa|mastercard|master card|maestro|amex|revolut|carte)\b)/i.test(observed);
+    return context&&chunks.length===1&&chunks[0]===digits&&!/\b(?:terminal|merchant|reference|authorization|authorisation|auth|aid)\b/i.test(observed);
   });
   return clear?"ai_source_evidence":"needs_operator_review";
 }
@@ -649,8 +649,7 @@ function canonicalDate(raw){
   }else if((m=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))){
     if(+m[1]<=12&&+m[2]<=12&&+m[1]!==+m[2])
       return {value:null,status:"ambiguous",reason:"Slash date could be DD/MM or MM/DD; confirm the source."};
-    day=+m[1];month=+m[2];year=+m[3];
-    if(month>12)return {value:null,status:"ambiguous",reason:"Likely US-style date; review rather than guessing order."};
+    const a=+m[1],b=+m[2];day=b>12?b:a;month=b>12?a:b;year=+m[3];
   }else if((m=text.match(/^(\d{1,2})([/.])(\d{1,2})\2(\d{2})$/))){
     // Short years on contemporary operational receipts: 00..49 => 2000..2049.
     // Older short years remain ambiguous instead of silently assuming a century.
@@ -659,29 +658,28 @@ function canonicalDate(raw){
       return {value:null,status:"ambiguous",reason:"Two-digit year does not establish the century; confirm the source."};
     if(m[2]==="/"&&first<=12&&second<=12&&first!==second)
       return {value:null,status:"ambiguous",reason:"Slash date could be DD/MM or MM/DD; confirm the source."};
-    if(second>12)
-      return {value:null,status:"ambiguous",reason:"Likely US-style date; review rather than guessing order."};
-    day=first;month=second;year=2000+shortYear;
+    day=m[2]==="/"&&second>12?second:first;month=m[2]==="/"&&second>12?first:second;year=2000+shortYear;
   }else if((m=text.match(/^(\d{1,2})\s+(\d{1,2})\s+(\d{2}|\d{4})$/))){
     const first=+m[1],second=+m[2];
     if(first<=12&&second<=12&&first!==second)
       return {value:null,status:"ambiguous",reason:"Space-separated date could be DD MM or MM DD; confirm the calendar date."};
-    if(second>12)
-      return {value:null,status:"ambiguous",reason:"Possible month-first date; confirm the calendar date."};
     if(m[3].length===2&&+m[3]>49)
       return {value:null,status:"ambiguous",reason:"Two-digit year does not establish the century; confirm the source."};
-    day=first;month=second;year=m[3].length===2?2000+(+m[3]):+m[3];
-  }else if((m=text.match(/^(\d{1,2})[ .\/-]+([a-zăâîșşțţ]{3,12})[ .\/-]+(\d{2}|\d{4})\.?$/i))){
+    day=second>12?second:first;month=second>12?first:second;year=m[3].length===2?2000+(+m[3]):+m[3];
+  }else if((m=text.match(/^([\p{L}]{3,12})\.?[ .\/-]+(\d{1,2}),?[ .\/-]+(\d{2}|\d{4})\.?$/iu))){
+    return canonicalDate(m[2]+" "+m[1]+" "+m[3]);
+  }else if((m=text.match(/^(\d{1,2})[ .\/-]+([\p{L}]{3,12})[ .\/-]+(\d{2}|\d{4})\.?$/iu))){
     // Romanian and English printed month names, including 09 NOI 26 on POS slips.
     // A recognized named month establishes month/day order unambiguously.
     const key=m[2].toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"")
       .replace(/ş/g,"s").replace(/ţ/g,"t").slice(0,3);
     const months={
-      ian:1,jan:1,ene:1,feb:2,mar:3,apr:4,mai:5,may:5,
-      iun:6,jun:6,iul:7,jul:7,aug:8,sep:9,oct:10,okt:10,
-      noi:11,nov:11,dec:12,dez:12
+      ian:1,jan:1,ene:1,feb:2,fev:2,mar:3,apr:4,avr:4,abr:4,mai:5,may:5,
+      iun:6,jun:6,jui:6,iul:7,jul:7,aug:8,aou:8,ago:8,sep:9,set:9,oct:10,okt:10,
+      noi:11,nov:11,dec:12,dez:12,dic:12
     };
-    day=+m[1];month=months[key]||0;
+    const full=m[2].toLowerCase().normalize("NFD").replace(/\p{M}/gu,"");
+    day=+m[1];month=full.startsWith("juil")?7:full.startsWith("juin")?6:full==="jui"?0:months[key]||0;
     if(!month)return {value:null,status:"ambiguous",reason:"Unrecognized printed month name."};
     if(m[3].length===2&&+m[3]>49)
       return {value:null,status:"ambiguous",reason:"Two-digit year does not establish the century; confirm the source."};
@@ -1254,18 +1252,22 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
       // Never use the customer's country or the user's locale.
       const vat=String(document.supplier_tax_id??"").trim();
       const airport=String(document.airport_icao??"").trim();
-      const anchor=String(document.service_date??"").trim();
+      const anchors=["service_date","departure_datetime"].flatMap(key=>{
+        const printed=String(document[key]??"").trim();
+        if(!clear(key,printed))return [];
+        const date=key==="departure_datetime"?printed.replace(/\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:z|UTC|GMT|[+-]\d{2}:?\d{2})?$/i,""):printed;
+        return /[\p{L}]{3,}/u.test(date)&&canonicalDate(date).status==="ok"?[canonicalDate(date).value]:[];
+      });
       const issuer=vat.match(/^([A-Z]{2})[\s.-]*[A-Z0-9][A-Z0-9\s.-]{5,15}$/i)?.[1]?.toUpperCase();
       const station=globalThis.BillyAirportIntelligence?.combine([airport,document.airport]);
       const m=raw.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{4})$/);
       const euDmy=new Set(["FR","RO","DE","AT","IT","ES","PT","IE","BE","NL"]);
       if(path!=="issue_date"||!issuer||!euDmy.has(issuer)||!clear("supplier_tax_id",vat)||
         !clear("airport_icao",airport)||station?.status!=="resolved"||station.airport.country!==issuer||
-        !clear("service_date",anchor)||!/[a-z]{3,}/i.test(anchor)||!m)return null;
+        !anchors.length||!m)return null;
       const dmy=m[4]+"-"+m[3].padStart(2,"0")+"-"+m[1].padStart(2,"0");
       const mdy=m[4]+"-"+m[1].padStart(2,"0")+"-"+m[3].padStart(2,"0");
-      const explicit=canonicalDate(anchor);
-      if(explicit.status!=="ok"||explicit.value!==dmy||explicit.value===mdy)return null;
+      if(!anchors.includes(dmy)||anchors.includes(mdy)||dmy===mdy)return null;
       country=issuer.toLowerCase();resolution="corroborated_issuer_airport_month_date_order";
     }
   }
@@ -1273,14 +1275,14 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
   const mdy=new Set(["united states","united states of america","usa","us"]);
   const order=dmy.has(country)?"DMY":mdy.has(country)?"MDY":null;
   if(!order)return null;
-  const candidates=raw.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})$/);
+  const candidates=raw.match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
   if(!candidates||(candidates[4].length===2&&+candidates[4]>49))return null;
   // Do not ignore a different clearly printed date on the same document that
   // contradicts the regional format. Multi-source documents may mix formats.
   for(const key of DATE_FIELDS){
     const value=String(document[key]??"").trim();
     if(key===path||!clear(key,value))continue;
-    const m=value.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})$/);
+    const m=value.match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
     if(m&&((order==="DMY"&&+m[3]>12)||(order==="MDY"&&+m[1]>12)))return null;
   }
   const year=candidates[4].length===2?"20"+candidates[4]:candidates[4];
@@ -1507,6 +1509,10 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
         fields[path]={raw:String(raw[name]),value:null,status:parsed.status,reason:parsed.reason};
         issue(path,parsed.status,parsed.reason);
       }
+    }
+    if(item.values.vat_rate===0&&item.values.net_amount?.currency&&Number.isFinite(item.values.net_amount.value)&&
+      (raw.vat_amount==null||String(raw.vat_amount).trim()==="")&&(raw.gross_amount==null||String(raw.gross_amount).trim()==="")){
+      item.derived={vat_amount:{value:0,currency:item.values.net_amount.currency},gross_amount:{...item.values.net_amount},basis:"explicit_zero_rate_and_net_amount"};
     }
     // A rate in EUR/h cannot be combined with a quantity in tonnes.
     const qUnit=item.values.quantity_unit;
@@ -2739,13 +2745,13 @@ function mergeCompletenessReadings(doc,regions,type,profile,targets,rows){
   }
   return recovered;
 }
-async function recheckMissingFields(bytes,mime,fields,regions,type,profile,timing){
+async function recheckMissingFields(bytes,mime,fields,regions,type,profile,timing,foregroundOnly=false){
   const targets=completenessTargets(fields,type,profile);
   if(!targets.length)return {version:"1.0",status:"not_needed",targets:[],recovered:[]};
   const started=typeof performance==="undefined"?Date.now():performance.now();
   timing?.count("completeness_recheck_calls");
   try{
-    const prompt="INDEPENDENT MISSING FIELD AUDIT. Read the original primary document from top to bottom. "+
+    const prompt="INDEPENDENT MISSING FIELD AUDIT. "+(foregroundOnly?"Inspect ONLY the foreground attached payment slip in this crop. Ignore the larger background invoice and all its data. Read rotated text upright, but report original image coordinates. ":"Read the original primary document from top to bottom. ")+
       "Return only requested fields that are visibly present, with exact printed value, source transcription and tight source region. "+
       "Do not infer missing data, calculate totals, fill dates from current time, guess aircraft/flight, or copy unrelated papers. "+
       "The field role must be explicitly supported by a printed label or its clear document layout. "+
@@ -3358,9 +3364,10 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   onStage("checking");
   // Do not re-read overlays or multi-document sources outside their explicit
   // boundaries. A cropped attachment can be handled in its own extraction.
-  const completenessAudit=nestedPrimary||nestedHint||classification.nested_crop_background_visible||classification.multiple_documents_visible||backgroundChildren.length||mime==="application/pdf"?
+  const foregroundPayment=nestedHint==="payment_slip"&&profile==="payment_slip"&&!classification.multiple_documents_visible;
+  const completenessAudit=nestedPrimary||(!foregroundPayment&&(nestedHint||classification.nested_crop_background_visible))||classification.multiple_documents_visible||backgroundChildren.length||mime==="application/pdf"?
     {version:"1.0",status:"skipped_layout",targets:[],recovered:[]}:
-    await recheckMissingFields(bytes,mime,fields,regions,type,profile,timing);
+    await recheckMissingFields(bytes,mime,fields,regions,type,profile,timing,foregroundPayment);
   const semanticCorrections=reconcileFlightRegistration(fields);
   if(profile==="payment_slip")semanticCorrections.push(...separatePosTransactionType(fields,regions));
   if(type==="fuel_release"){
