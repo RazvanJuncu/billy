@@ -10,6 +10,7 @@
   const visible=()=>document.body.dataset.billyScreen==="uploaded"&&!document.hidden&&window.BillyApp?.supportsHQReview?.()===true&&window.BillyAccounts?.active?.();
   const bubbleJobs=()=>visible()&&snapshotScope===currentScope()?jobsSnapshot:[];
   function stageText(job){
+    if(job.archive_pending)return "Approved · archive pending";
     const children=jobsSnapshot.filter(j=>j.nested_parent_id===job.id);
     if(job.status==="ready"&&children.some(j=>["queued","running"].includes(j.status)))return "Processing attachments";
     if(job.status==="ready"&&children.some(j=>["failed","needs_type"].includes(j.status)))return "Attachment needs attention";
@@ -26,24 +27,34 @@
     if(!res.ok)throw Error(reviewCopy(result.detail)||"Pending documents unavailable.");
     return result;
   }
+  async function archive(job,message,scope){
+    message.textContent="Finishing original archive…";
+    const headers=await window.BillyAccounts.sessionHeaders();
+    if(scope!==currentScope())throw Error("Account changed.");
+    const response=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/original?record_id="+encodeURIComponent(job.id)+"&staged=1",{method:"POST",headers,cache:"no-store"});
+    const result=await response.json();
+    if(!response.ok||result.stored!==true)throw Error(reviewCopy(result.detail)||"Could not archive original. Retry.");
+    if(scope!==currentScope())return;
+    message.textContent="Original archived";
+    publish(jobsSnapshot.filter(j=>j.id!==job.id));
+    window.dispatchEvent(new CustomEvent("billy:original-archived",{detail:{recordId:job.id}}));
+  }
   async function open(job,control,message){
     if(opening||!visible())return;
     opening=true;clearTimeout(timer);control.disabled=true;
     const scope=currentScope(),version=++generation;
     try{
+      if(job.archive_pending){await archive(job,message,scope);return;}
       const data=await get("?job_id="+encodeURIComponent(job.id));
       if(version!==generation||scope!==currentScope()||!visible())return;
       if(data.done)return;
       if(data.job_id!==job.id||data.result?.extraction_id!==job.id||data.result?.hq_intake!==true)
         throw Error("Pending document identity mismatch.");
+      if(data.approved){await archive(job,message,scope);return;}
       const bytes=Uint8Array.from(atob(data.source_b64||""),c=>c.charCodeAt(0));
       if(!bytes.length)throw Error("Original unavailable.");
       const file=new File([bytes],data.filename,{type:data.source_mime});
-      if(data.approved){
-        message.textContent="Finishing original archive…";
-        if(!await window.BillyOriginals?.save(job.id,file,data.result.classification))
-          throw Error("Could not archive original. Retry.");
-      }else if(!window.BillyApp?.resumeExtraction?.(file,data.result))
+      if(!window.BillyApp?.resumeExtraction?.(file,data.result))
         throw Error("Finish the current scan before opening this review.");
     }catch(error){if(scope===currentScope()&&visible())message.textContent=error.message||"Unable to open review.";}
     finally{opening=false;control.disabled=false;if(visible()&&scope===currentScope())timer=setTimeout(()=>void refresh(),10000);}
@@ -130,7 +141,8 @@
   }
   function queueSummary(jobs){
     const active=jobs.filter(j=>!["done","split"].includes(j.status));
-    return {active,review:active.filter(j=>j.status==="ready").length,
+    return {active,review:active.filter(j=>j.status==="ready"&&!j.archive_pending).length,
+      archive:active.filter(j=>j.archive_pending).length,
       working:active.filter(j=>["queued","running"].includes(j.status)).length,
       attention:active.filter(j=>["needs_type","failed"].includes(j.status)).length};
   }
