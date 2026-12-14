@@ -222,6 +222,14 @@ function localMeterCheck(doc){
     ? "" // A passing check stays silent; arithmetic is not OCR proof.
     : "METER MISMATCH: "+difference+" calculated from readings vs "+doc.delivered_quantity+" delivered. Needs verification.";
 }
+// Bound both authentication and submission. A missing response does not
+// prove that the server failed to commit; never automatically retry.
+async function approvalDeadline(task,ms,message,onTimeout=()=>{}){
+  let timer;
+  try{return await Promise.race([Promise.resolve().then(task),new Promise((_,reject)=>{
+    timer=setTimeout(()=>{onTimeout();reject(Error(message));},ms);
+  })]);}finally{clearTimeout(timer);}
+}
 function render(result,endpoint,authHeaders,sourceFile=null){
  documentType=result?.document_type||"invoice";
  const source=documentType==="fuel_release"?result?.fuel_release:result?.invoice;
@@ -326,26 +334,44 @@ function render(result,endpoint,authHeaders,sourceFile=null){
  // Operator approval stores the document's reviewed values, not training crops.
  approveButton=node("button","review-approve","Approve document");
  approveButton.type="button";approveButton.disabled=false;
+ let approvalInFlight=false;
+ const reviewButton=approveButton;
+ const reviewId=extractId;
  async function submitReview(){
-   if(approved)return;
+   if(approved||approvalInFlight||extractId!==reviewId||!root.contains(reviewButton))return false;
    // Ramp verification flow is a mandatory gate when active.
-   if(typeof window.BillyReview?.canApprove==="function"&&!window.BillyReview.canApprove())return;
+   if(typeof window.BillyReview?.canApprove==="function"&&!window.BillyReview.canApprove())return false;
+   approvalInFlight=true;
    approveButton.disabled=true;
    approveButton.textContent="Saving corrections…";
+   const controller=new AbortController();
+   let requestSent=false;
    try{
-     const response=await fetch(api+"/api/vision/approve",{
-       method:"POST",
-       headers:{"Content-Type":"application/json",...await getHeaders()},
-       body:JSON.stringify({
+     const headers=await approvalDeadline(()=>getHeaders(),15000,"Sign-in verification timed out. Your corrections are still in this review. Try again.");
+     if(extractId!==reviewId||!root.contains(reviewButton))return false;
+     const payload=JSON.stringify({
          extraction_id:extractId,document_type:documentType,document:draft,confirmed:true,
          reviewed_category:window.BillyReview?.rampAudit?.()?.reviewed_category,
          not_on_document:window.BillyReview?.rampAudit?.()?.not_on_document||[],
          manual_confirmations:window.BillyReview?.rampAudit?.()?.manual_confirmations||[],
           confidence_engine:window.BillyReview?.rampAudit?.()?.confidence_engine||null
-       })
      });
-     const resultBody=await response.json();
-     if(!response.ok)throw Error(resultBody.detail||"Approval was not saved");
+     requestSent=true;
+     const {response,resultBody}=await approvalDeadline(async()=>{
+       const response=await fetch(api+"/api/vision/approve",{
+       method:"POST",
+       headers:{"Content-Type":"application/json",...headers},
+       body:payload,signal:controller.signal
+       });
+       const resultBody=await response.json();
+       return {response,resultBody};
+     },60000,"Approval response timed out. Check Pending or Archived before retrying.",()=>controller.abort());
+     if(extractId!==reviewId||!root.contains(reviewButton))return false;
+     if(!response.ok){
+       requestSent=false;
+       throw Error(resultBody.detail||"Approval was not saved");
+     }
+     if(!resultBody.approval_id)throw Error("Approval response did not contain a record ID.");
      approved=true;approvalResult=resultBody;
      if(resultBody.review_metadata?.classification)classification=resultBody.review_metadata.classification;
      approveButton.textContent="Submitted · record "+resultBody.approval_id;
@@ -355,15 +381,18 @@ function render(result,endpoint,authHeaders,sourceFile=null){
      window.dispatchEvent(new CustomEvent("billy:document-approved",{
        detail:{approvalId:resultBody.approval_id,documentType}
      }));
+     return true;
    }catch(error){
+     if(extractId!==reviewId||!root.contains(reviewButton))return false;
      approveButton.textContent="Approve document";
      approveButton.disabled=false;
-     notice.textContent="Submission failed: "+(error.message||"Unknown error");
-     window.dispatchEvent(new CustomEvent("billy:approval-failed",{
-       detail:{message:"Submission failed: "+(error.message||"Unknown error")}
-     }));
-   }
+     const message=(requestSent?"Approval outcome unconfirmed. Check Pending or Archived before retrying. ":"Submission failed: ")+(error.message||"Unknown error");
+     notice.textContent=message;
+     window.dispatchEvent(new CustomEvent("billy:approval-failed",{detail:{message,extractionId:reviewId}}));
+     return false;
+   }finally{approvalInFlight=false;}
  }
+ window.BillyReview.submitReview=submitReview;
  approveButton.addEventListener("click",submitReview);
  footer.appendChild(approveButton);
  notice=node("p","review-approval-note","Review the highlighted regions and fields before submitting.");
