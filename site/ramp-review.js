@@ -492,7 +492,7 @@
       const checks=estimate.operational_checks||[];
       const advisory=checks.filter(c=>c.status==="advisory").length,incomplete=checks.filter(c=>c.status==="inconclusive").length;
       const observations=[advisory?advisory+" advisor"+(advisory===1?"y":"ies"):null,incomplete?incomplete+" incomplete":null].filter(Boolean).join(" · ");
-      const sub=create("span","ramp-relationship-subtitle",observations||"Supporting evidence · non-expense");
+      const sub=create("span","ramp-relationship-subtitle",["Non-expense",observations].filter(Boolean).join(" · "));
       titleBlock.append(sub);header.append(titleBlock);
       if(Number.isFinite(estimate.amount)&&/^[A-Z]{3}$/.test(estimate.currency||""))
         header.append(create("span","ramp-attachment-amount",new Intl.NumberFormat(undefined,{style:"currency",currency:estimate.currency}).format(estimate.amount)));
