@@ -289,9 +289,9 @@ test("Fuel review isolates exact warning paths and accepts nonblocking reference
   assert.match(ramp,/normalizedData\.issues\.filter\(issue=>issue\.requires_review!==false\)/);
 });
 
-test("Fuel date editor uses native date selection and guards existing date removal",()=>{
-  assert.match(ramp,/fieldInput.type="date"/);
-  assert.match(ramp,/fieldInput.value=isoDate\(raw\)/);
+test("Date editor supports explicit typed dates and optional native calendar, and guards existing date removal",()=>{
+  assert.match(ramp,/fieldInput.type=native\?"date":"text"/);
+  assert.match(ramp,/dateEditorMode\(false,isoDate\(raw\)/);
   assert.match(ramp,/Select a valid calendar date before confirming/);
   assert.match(ramp,/Only mark it absent if no date actually appears/);
   assert.match(ramp,/same_day_fuel_date_order/);
@@ -343,16 +343,23 @@ test("Independent completeness audit handles expense and fuel profiles without o
 });
 test("Calendar confirmation uses the normalized suggestion only for the unchanged source reading",()=>{
   const a=ramp.indexOf("    const isFuelDate=path");
-  const b=ramp.indexOf("    function setEditMode(enabled)",a);
+  const b=ramp.indexOf("    const dateEditorMode=",a);
   const doc={issue_date:"03/04/26"};
   const context={type:"invoice",profile:"payment_slip",doc,valueAt:(d,p)=>d[p],
     normalizationIssues:[{field_path:"issue_date"}],
     normalizedData:{fields:{issue_date:{raw:"03/04/26",suggested_value:"2026-04-03"}}}};
-  vm.runInNewContext(ramp.slice(a,b)+"\nthis.suggestion=suggestedCalendarDate;",context);
+  vm.runInNewContext(ramp.slice(a,b)+"\nthis.suggestion=suggestedCalendarDate;this.entry=calendarEntry;",context);
   assert.equal(context.suggestion("issue_date"),"2026-04-03");
   doc.issue_date="04/04/26";
   assert.equal(context.suggestion("issue_date"),"");
-  assert.match(ramp,/const value=editMode\?fieldInput\.value\.trim\(\):suggestedCalendarDate\(path\)/);
+  assert.equal(context.entry("02.12.2026"),"2026-12-02");
+  assert.equal(context.entry("2.12.2026"),"2026-12-02");
+  assert.equal(context.entry("2026-12-02"),"2026-12-02");
+  assert.equal(context.entry("2024-02-29"),"2024-02-29");
+  for(const invalid of ["02/12/2026","31.02.2026","2026-02-29","2026-13-01","02.12.26",""])assert.equal(context.entry(invalid),"",invalid);
+  assert.match(ramp,/const entered=editMode\?fieldInput\.value\.trim\(\):suggestedCalendarDate\(path\)/);
+  assert.match(ramp,/const value=editMode&&isCalendarDate\(path\)\?calendarEntry\(entered\):entered/);
+  assert.match(ramp,/if\(fieldInput.type==="date"\)dateEditorMode\(false,""\)/);
 });
 
 test("Accounting category can be reviewed without changing the extraction profile",()=>{
