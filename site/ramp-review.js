@@ -420,7 +420,7 @@
           multiple_candidates:"Multiple possible payments",not_applicable:"Separate attachment"};
         const dateUnresolved=p?.profile==="payment_slip"&&(!p.issue_date||!i?.issue_date);
         const statusText=!p?String(child.status||"pending").replaceAll("_"," "):
-          child.candidate==="needs_review"&&dateUnresolved?"Payment date needs confirmation":
+          child.candidate==="needs_review"&&dateUnresolved?(p.suggested_date?"Confirm payment date · "+p.suggested_date:"Payment date needs confirmation"):
           status[child.candidate]||"Review attachment";
         const detail=[p?.card_last4?"Card •••• "+p.card_last4:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
         const meta=create("div","ramp-attachment-meta");
@@ -466,7 +466,7 @@
         header.append(create("span","ramp-attachment-amount",new Intl.NumberFormat(undefined,{style:"currency",currency:estimate.currency}).format(estimate.amount)));
       row.append(header,create("p","ramp-attachment-context",estimate.status==="proposed"?
         "Matches "+estimate.line_description+" on the handling invoice. Supporting evidence only; not a separate expense.":
-        estimate.date_suggestions&&estimate.line_description?"Matches "+estimate.line_description+" in amount and context. Confirm the suggested date before reconciliation; not a separate expense.":
+        estimate.date_suggestions&&estimate.line_description?"Matches "+estimate.line_description+" in amount and context. Confirm date "+(estimate.date_suggestions.service_date||estimate.date_suggestions.issue_date)+" before reconciliation; not a separate expense.":
         "Same uploaded PDF. Reconciliation needs review; estimate is not a separate expense."));
       section.append(row);compact.append(section);
     }
