@@ -3,6 +3,8 @@
 (()=>{
   "use strict";
   let generation=0,timer=null,opening=false,jobsSnapshot=[],snapshotScope=null;
+  const recovery=new Map();
+  let recovering=false;
   const root=()=>document.getElementById("simpleHQPending");
   const reviewCopy=value=>String(value||"").replace(/\bHQ must inspect the original\b/g,"The original needs review").replace(/\bHQ must inspect boundaries\b/g,"Document boundaries need review").replace(/\bHQ must inspect\b/g,"Manual review required").replace(/\bHQ (?:layout )?inspection\b/g,"manual inspection").replace(/\bHQ reviewer\b/g,"Reviewer").replace(/\bHQ intake\b/g,"Document upload").replace(/\bHQ\s+/g,"");
 
@@ -10,7 +12,7 @@
   const visible=()=>document.body.dataset.billyScreen==="uploaded"&&!document.hidden&&window.BillyApp?.supportsHQReview?.()===true&&window.BillyAccounts?.active?.();
   const bubbleJobs=()=>visible()&&snapshotScope===currentScope()?jobsSnapshot:[];
   function stageText(job){
-    if(job.archive_pending)return "Approved · archive pending";
+    if(job.archive_pending)return job.archive_failed?"Approved · archive needs attention":"Approved · archiving automatically";
     const children=jobsSnapshot.filter(j=>j.nested_parent_id===job.id);
     if(job.status==="ready"&&children.some(j=>["queued","running"].includes(j.status)))return "Processing attachments";
     if(job.status==="ready"&&children.some(j=>["failed","needs_type"].includes(j.status)))return "Attachment needs attention";
@@ -39,12 +41,25 @@
     publish(jobsSnapshot.filter(j=>j.id!==job.id));
     window.dispatchEvent(new CustomEvent("billy:original-archived",{detail:{recordId:job.id}}));
   }
+  // Retry boundedly in an active HQ session as well as the scheduled server worker.
+  async function recover(jobs,scope){
+    if(recovering||scope!==currentScope())return;
+    const job=jobs.find(j=>j.archive_pending&&(recovery.get(scope+":"+j.id)?.attempts||0)<3&&
+      (recovery.get(scope+":"+j.id)?.next||0)<=Date.now());
+    if(!job)return;
+    const key=scope+":"+job.id,attempts=(recovery.get(key)?.attempts||0)+1;
+    recovery.set(key,{attempts,next:Date.now()+Math.min(60000,10000*attempts)});
+    recovering=true;
+    try{await archive(job,{textContent:""},scope);recovery.delete(key);}
+    catch{if(scope===currentScope()&&attempts>=3)publish(jobsSnapshot.map(j=>j.id===job.id?{...j,archive_failed:true}:j));}
+    finally{recovering=false;}
+  }
   async function open(job,control,message){
     if(opening||!visible())return;
     opening=true;clearTimeout(timer);control.disabled=true;
     const scope=currentScope(),version=++generation;
     try{
-      if(job.archive_pending){await archive(job,message,scope);return;}
+      if(job.archive_pending){if(recovering)return;await archive(job,message,scope);recovery.delete(scope+":"+job.id);return;}
       const data=await get("?job_id="+encodeURIComponent(job.id));
       if(version!==generation||scope!==currentScope()||!visible())return;
       if(data.done)return;
@@ -149,7 +164,7 @@
   function render(jobs,more){
     // The existing header processing strip is the single source of queue UI.
     const panel=root();panel.replaceChildren();panel.hidden=true;
-    publish(queueSummary(jobs).active.map(job=>({...job,attention_reason:reviewCopy(job.attention_reason)})));
+    publish(queueSummary(jobs).active.map(job=>({...job,archive_failed:job.archive_pending&&(recovery.get(currentScope()+":"+job.id)?.attempts||0)>=3,attention_reason:reviewCopy(job.attention_reason)})));
   }
   function openBubble(job,control,message){
     if(!bubbleJobs().some(j=>j.id===job.id&&j.status===job.status))return;
@@ -166,13 +181,15 @@
       const data=await get();
       if(version!==generation||scope!==currentScope()||!visible())return;
       if(!data.can_review){panel.hidden=true;panel.replaceChildren();publish([]);return;}
-      render(Array.isArray(data.jobs)?data.jobs:[],data.has_more===true);
+      const jobs=Array.isArray(data.jobs)?data.jobs:[];
+      render(jobs,data.has_more===true);
+      void recover(jobs,scope);
     }catch(error){
       if(version!==generation||scope!==currentScope()||!visible())return;
       panel.hidden=false;panel.replaceChildren(el("p","Pending documents unavailable. "+error.message,"simple-subline"),button("Retry",()=>void refresh()));
     }finally{if(version===generation&&visible())timer=setTimeout(()=>void refresh(),10000);}
   }
-  window.addEventListener("billy:account-ready",()=>{generation++;opening=false;publish([]);void refresh();});
+  window.addEventListener("billy:account-ready",()=>{generation++;opening=false;recovery.clear();publish([]);void refresh();});
   window.addEventListener("billy:engine-updated",()=>void refresh());
   window.addEventListener("billy:original-archived",()=>void refresh());
   document.addEventListener("visibilitychange",()=>void refresh());
