@@ -23,7 +23,7 @@ const PROFILE_FIELDS = {
   aircraft_supplies_invoice:["aircraft_registration","part_number","purchase_order_number","service_date"],
   other_expense:["service_date","expense_purpose","payment_method"],
   generic_invoice:[],generic_receipt:[],payment_slip:["card_last4","card_brand","transaction_reference",
-    "transaction_status","terminal_id","payment_method","authorization_code","transaction_time","merchant_city","merchant_postcode","merchant_identifier","merchant_country"],supplier_statement:[],generic_document:[]
+    "transaction_status","terminal_id","payment_method","authorization_code","transaction_time","merchant_city","merchant_postcode","merchant_identifier","merchant_country"],supplier_statement:[],generic_document:["service_reference","aircraft_registration","aircraft_type","airport_icao","service_date","flight_number"]
 };
 const INVOICE_FIELDS = [...new Set([...BASE_INVOICE_FIELDS,
   ...Object.values(PROFILE_FIELDS).flat(),...CARD_EVIDENCE_FIELDS])];
@@ -218,7 +218,7 @@ const INSTRUCTIONS =
   "dates, meter readings, currency codes, numeric values, quantities, brands or fuel grades. " +
   "For invoices issued on behalf of another party, supplier_name and supplier_tax_id belong to the legal supplier, not the intermediary or buyer. Capture the distinct invoice_issuer and issuer_tax_id only if explicitly identified, and commercial_brand only when visibly printed; never guess a brand or combine tax IDs. The merchant address belongs to the legal supplier, not the intermediary. "+
   "For all tax identifiers read the exact printed country prefix and digits from the specific entity block, with a separate tight evidence region per identifier. Do not repair digits to make a checksum pass, infer a country prefix, or borrow a number from another entity. "+
-  "For every invoice or receipt, inspect only the PRIMARY document for printed payment evidence. "+
+  "For every invoice or receipt, inspect only the PRIMARY document for printed payment evidence. Capture an explicit estimate-not-final-invoice disclaimer verbatim in fiscal_disclaimer with a tight printed evidence region; do not treat an estimate as a fiscal invoice. "+
   "For an explicitly printed card payment fee or percentage surcharge after a subtotal, preserve the original row order and literal description including percentage. Provide separate tight source regions for the fee row description and amount and the printed subtotal and grand total. Do not invent an amount, percentage or source region. Distinguish fee rows from tax and discounts. "+
   "For every populated line VAT rate, include a tight localized region with its exact printed transcription. Do not omit repeated identical zeros. For a printed paid sentence localize the full payment_evidence and the individual date, method and amount where visible. " +
   "Inspect bottom-of-invoice payment summaries as well as card sections. Capture payment_amount as a separate explicitly printed full invoice amount paid, debited or charged, never copy grand_total or a partial instalment, deposit, balance due or amount merely payable. Capture payment_evidence as the exact printed payment label (excluding sensitive account identifiers), with its own visual region; payment_amount must have a separate region. "+
@@ -3686,6 +3686,12 @@ const PDF_PAGE_MAP_SCHEMA={
     }}
   },required:["groups","page_overlays"],additionalProperties:false
 };
+function explicitNonFinalEstimate(raw,regions=[]){
+  const fold=v=>String(v??"").normalize("NFKC").toLowerCase().replace(/\s+/g," ").trim();
+  const text=fold(raw);
+  if(!/\bestimate\b/.test(text)||!/\b(?:cannot|can not|must not|is not|does not constitute|should not)\b.{0,60}\b(?:final|fiscal|tax)?\s*invoice\b/.test(text))return false;
+  return regions.some(r=>r.field_path==="fiscal_disclaimer"&&r.script_type==="printed"&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&fold(r.transcription)===text);
+}
 function validatedPageGroups(input,pageCount){
   if(!Number.isInteger(pageCount)||pageCount<1||pageCount>30||
     !Array.isArray(input)||!input.length||input.length>30)return null;
@@ -4701,6 +4707,14 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   }catch(e){
     console.error("Gemini invalid structured response",String(e).slice(0,180));
     return timedError("The AI engine returned an invalid structured document. Try another scan.",502);
+  }
+  // Refuse to stage an explicitly non-final estimate as an independent
+  // expense even if the primary classifier selected a financial profile.
+  if(type==="invoice"&&!NON_EXPENSE_PROFILES.includes(profile)&&
+    explicitNonFinalEstimate(fields.fiscal_disclaimer,regions)){
+    return timedJson({classification_required:true,classification:{...classification,status:"ambiguous",profile:"generic_document",expense_category:"unknown",
+      reason:"Printed disclaimer establishes a non-final estimate. Confirm supporting document classification."},classification_input:classificationInput,
+      detail:"A non-final estimate cannot be staged as an independent expense."});
   }
   onStage("checking");
   // Do not re-read overlays or multi-document sources outside their explicit
@@ -8059,35 +8073,58 @@ function createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes,j
       return error("Upload a document using multipart form data.",400);
     if(Number(req.headers.get("content-length")||0)>maxBytes+1024*1024)
       return error("Document exceeds 10 MiB.",413);
+    const clock=()=>typeof performance==="undefined"?Date.now():performance.now();
+    const started=clock(),timings={};
+    const mark=(key,at)=>{timings[key]=Math.max(0,Math.round(clock()-at));};
     let form;
     try{form=await req.formData();}catch{return error("Incomplete document upload. Retry.",400);}
+    mark("multipart_ms",started);
     const file=form.get("file"),id=form.get("submission_id");
     if(typeof id!=="string"||!INTAKE_UUID.test(id))return error("Invalid submission ID.",400);
     if(!(file instanceof File)||!file.size||file.size>maxBytes)
       return error("Document must be between 1 byte and 10 MiB.",413);
+    const readStarted=clock();
     const bytes=new Uint8Array(await file.arrayBuffer());
     let mime;
     try{mime=mimeOf(file.name,bytes);}catch(e){return error(e.message,400);}
     const hash=await sha256(bytes);
+    mark("read_hash_ms",readStarted);
     const submissionId=id.toLowerCase();
     // A second UUID must not reprocess identical source bytes for the same
     // uploader. Preserve legitimate same-ID retries and server-split children.
+    const duplicateStarted=clock();
     const duplicate=(await database(principal,"GET",INTAKE_TABLE,{select:"id",...scope,
       source_sha256:"eq."+hash,source_bytes:"eq."+bytes.byteLength,id:"neq."+submissionId,
       batch_id:"is.null",nested_parent_id:"is.null",limit:"1"}))[0];
+    mark("duplicate_check_ms",duplicateStarted);
     if(duplicate)return error("This exact document is already uploaded. Open the existing document instead.",409);
     // Same ID + same bytes is an idempotent retry. Different bytes or another
     // tenant's ID must not replace the first submission or disclose its data.
-    await database(principal,"POST",INTAKE_TABLE,{on_conflict:"id",select:"id"},{
+    const encodeStarted=clock(),encoded=b64(bytes);
+    mark("encode_ms",encodeStarted);
+    const writeStarted=clock();
+    const inserted=await database(principal,"POST",INTAKE_TABLE,{on_conflict:"id",select:INTAKE_PUBLIC_FIELDS+",organization_id"},{
       id:submissionId,organization_id:principal.organization_id,created_by:principal.user_id,
       filename:safeFileName(file.name),source_mime:mime,source_sha256:hash,
-      source_bytes:bytes.byteLength,source_b64:b64(bytes)
+      source_bytes:bytes.byteLength,source_b64:encoded
     },"resolution=ignore-duplicates,return=representation");
-    const rows=await database(principal,"GET",INTAKE_TABLE,{select:INTAKE_PUBLIC_FIELDS,id:"eq."+submissionId,...scope,limit:"1"});
-    const job=rows[0];
+    mark("database_write_ms",writeStarted);
+    // PostgREST returns the persisted row for a fresh insertion. Only a
+    // conflict/idempotent retry needs the extra scoped read.
+    let job=Array.isArray(inserted)&&inserted.length===1&&inserted[0].id===submissionId&&
+      inserted[0].organization_id===principal.organization_id&&inserted[0].created_by===principal.user_id?inserted[0]:null;
+    if(!job){
+      const lookupStarted=clock();
+      const rows=await database(principal,"GET",INTAKE_TABLE,{select:INTAKE_PUBLIC_FIELDS,id:"eq."+submissionId,...scope,limit:"1"});
+      job=rows[0];mark("retry_lookup_ms",lookupStarted);
+    }
     if(!job||job.source_sha256!==hash||job.source_bytes!==bytes.byteLength||job.source_mime!==mime)
       return error("Submission ID already in use. Start a new submission for a different file.",409);
-    return json({accepted:true,submission_id:job.id,status:job.status},202);
+    mark("handler_total_ms",started);
+    // Numbers only: no filenames, identifiers or document contents in logs.
+    const metrics={source_bytes:bytes.byteLength,...timings};
+    if(typeof console!=="undefined")console.info("Billy intake timing",JSON.stringify(metrics));
+    return json({accepted:true,submission_id:job.id,status:job.status,intake_timing:metrics},202);
   };
 }
 
