@@ -101,9 +101,9 @@
       if(item.kind!=="intake"&&item.created_at){const stamp=new Date(item.created_at);if(!Number.isNaN(stamp.valueOf()))copy.append(el("span",(item.kind==="upload"?"Started ":"Queued ")+stamp.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})));}
       if(item.kind==="intake"){
         if(item.attention_reason)copy.append(el("span",item.attention_reason));
-        if(["ready","needs_type","failed"].includes(item.status)){
+        if(["ready","needs_type","failed"].includes(item.status)&&(!item.archive_pending||item.archive_failed)){
           const message=el("p",null,"simple-subline");message.setAttribute("role","status");
-          const control=button(item.archive_pending?"Finish archive":item.status==="ready"?"Review":"Inspect",()=>void window.BillyHQ?.openBubble?.(item,control,message));
+          const control=button(item.archive_pending?"Retry archive":item.status==="ready"?"Review":"Inspect",()=>void window.BillyHQ?.openBubble?.(item,control,message));
           control.classList.add("billy-processing-action");
           message.classList.add("billy-processing-message");
           copy.append(message);row.append(badge,copy,control);panel.append(row);continue;

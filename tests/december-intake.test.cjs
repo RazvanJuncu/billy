@@ -758,3 +758,25 @@ test("Approved intake archive pending is not counted as awaiting review",()=>{
   assert.match(script,/&staged=1/);
   assert.match(backend,/original_archive:originalArchive/);
 });
+
+test("approved supporting estimate uses unique persisted proof and revalidated anchor",()=>{
+ const a=backend.slice(backend.indexOf("function approvedEstimateAnchor("),backend.indexOf("async function listRecords("));
+ const {approvedEstimateAnchor:anchor,approvedEstimateDisplayParent:parent}=vm.runInNewContext(a+"\n;({approvedEstimateAnchor,approvedEstimateDisplayParent})",{UUID_FORMAT:/^[a-f0-9-]{36}$/,supportingEstimateCandidate:(i,e)=>({status:i.valid?"proposed":"needs_review"})});
+ const id="58c18ec4-953f-42cf-8369-67ae6a4fd888",estimate="5b5ae5f7-6008-423b-99e4-2d2748ea3e21";
+ const r={id:estimate,state:"approved",created_by:"u",reviewed_data:{service_date:"2026-12-02"},review_metadata:{classification:{profile:"generic_document"},family_date_resolution:[{rule:"supporting_estimate_service_date",field_path:"service_date",value:"2026-12-02",anchor_id:id}]}};
+ const i={id,state:"approved",created_by:"u",valid:true};
+ assert.equal(anchor(r),id);assert.equal(parent(r,i),id);assert.equal(parent(r,{...i,valid:false}),null);
+ assert.equal(parent(r,{...i,created_by:"other"}),null);
+ assert.equal(anchor({...r,reviewed_data:{service_date:"2026-12-03"}}),null);
+ assert.equal(anchor({...r,state:"extracted"}),null);
+ assert.match(backend,/supporting_parent_id:supportParent/);
+});
+test("idle archive recovery uses current HQ membership and does not reapprove",async()=>{
+ const src=backend.slice(backend.indexOf("async function recoverApprovedIntakeArchive("),backend.indexOf("async function archiveStagedIntake("));
+ const id="58c18ec4-953f-42cf-8369-67ae6a4fd888",org="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",user="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+ const row={id,organization_id:org,approved_by:user,created_by:"u",source_sha256:"hash"};
+ let role="operator",calls=0;
+ const fn=vm.runInNewContext(src+"\n;recoverApprovedIntakeArchive",{UUID_FORMAT:/^[a-f0-9-]{36}$/,database:async(p,m,t,q)=>t==="document_records"?[row]:[{role}],intakeEnabled:async()=>true,intakeReviewAccess:async()=>({job:{created_by:"u",source_sha256:"hash"}}),archiveStagedIntake:async(p,i)=>{calls++;assert.equal(p.organization_id,org);assert.equal(i,id);return {ok:true}},json:x=>x});
+ assert.equal((await fn({})).processed,false);assert.equal(calls,0);
+ role="reviewer";assert.equal((await fn({})).archive_recovered,true);assert.equal(calls,1);
+});
