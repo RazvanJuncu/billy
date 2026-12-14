@@ -82,7 +82,13 @@ const EVIDENCE = arraySchema(evidenceKeys,{
   box_2d:{type:"array",items:{type:"integer"}},transcription:textSchema,
   visual_clarity:{type:"string",enum:["clear","slight_uncertainty","ambiguous","unreadable"]},
   script_type:{type:"string",enum:["handwritten","printed","mixed","unknown"]},
-  alternate_readings:{type:"array",items:{type:"string"}},visual_reason:textSchema
+  alternate_readings:{type:"array",items:{type:"string"}},visual_reason:textSchema,
+  date_layout:{type:["object","null"],properties:{
+    components:arraySchema(["label","digits","label_box","digits_box"],{
+      label:{type:"string"},digits:{type:"string"},label_box:{type:"array",items:{type:"integer"}},digits_box:{type:"array",items:{type:"integer"}}
+    }),
+    format_marker:{type:["object","null"],properties:{text:{type:"string"},box_2d:{type:"array",items:{type:"integer"}}},required:["text","box_2d"],additionalProperties:false}
+  },required:["components","format_marker"],additionalProperties:false}
 });
 // Source-language text is retained in OCR fields; translations are separate
 // machine-generated suggestions, not proofs of correctness.
@@ -234,6 +240,7 @@ const INSTRUCTIONS =
   "Do not invent missing wording. For uncertain translations, omit the entry, " +
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
+  "For ALL date fields: if individually labelled day, month, year boxes exist, attach date_layout to that date region. Copy each actual printed label (including bilingual labels), exact digits and separate tight label_box and digits_box on the SAME page in physical reading order; the date region box must enclose all digits. If an explicit printed date-format marker is directly attached to that date, copy its exact text and box_2d into format_marker. Use components=[] if only a marker exists, format_marker=null if absent. Omit date_layout when neither is visibly present; never infer labels from locale, template, supplier or another date. Keep the date transcription in visible order, not ISO; handwriting is allowed but every digit and label must be clear. " +
   "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. DATE EVIDENCE IS MANDATORY: for each extracted printed date (issue_date, service_date, payment_date, due_date, stay dates, arrival/departure dates), return a separate tight evidence region, exact printed transcription including separators, script type and visual clarity. Also localize the actual printed merchant_country, merchant_city and merchant_postcode separately whenever extracted, even if they look obvious. For aliases of a single printed date, point both field paths to the same actual source region. Never invent regions for inferred fields. A numeric date with ambiguous day/month order can still have perfectly clear printed digits; report visual clarity separately from calendar interpretation. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
   "For line vat_rate, transcribe the literal cell (including any printed %), not a calculated value. If it says * or another explicit exemption marker, preserve the literal marker and copy its matching exemption footnote into notes; NEVER translate an exemption marker into 0%. For a printed zero rate, preserve 0% as zero, not exempt. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead. A tiny standalone asterisk is meaningful data: represent it as a one-character JSON string (Unicode U+002A), never as an empty string, omitted field, or formatting. Preserve the asterisk in the matching footnote as well. If a symbol is visible but unreadable, flag uncertainty instead of pretending the cell is blank. Capture vat_column_heading as the exact printed heading of the VAT rate/marker column, with its own source region, only when such a column exists. Localize every populated line vat_rate separately at the actual cell, including asterisk cells; never add % to region transcription if it is absent. If the invoice tax summary explicitly labels a category Excluded, Exempt, Zero-rated or equivalent, copy the exact printed category into vat_summary_treatment and the separately printed pre-tax excluded base into vat_excluded_base only when clearly labelled as excluded; localize both. A printed zero rate is not proof of legal exemption or exclusion. For multiple tax categories do not assign one category to the entire invoice; preserve the excluded row label and base separately. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_arrival_time, fueling_start_time, fueling_end_time (actual printed local clock readings, do not convert to UTC or infer missing values). Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
@@ -418,7 +425,8 @@ function cleanRegions(raw,type) {
       visual_clarity:["clear","slight_uncertainty","ambiguous","unreadable"].includes(item.visual_clarity)?item.visual_clarity:"unassessed",
       script_type:["handwritten","printed","mixed","unknown"].includes(item.script_type)?item.script_type:"unknown",
       alternate_readings:Array.isArray(item.alternate_readings)?item.alternate_readings.filter(x=>typeof x==="string"&&(!paymentDetail||safeRecoveredText(x))).slice(0,3).map(x=>x.slice(0,100)):[],
-      visual_reason:paymentDetail?null:typeof item.visual_reason==="string"?item.visual_reason.slice(0,240):null
+      visual_reason:paymentDetail?null:typeof item.visual_reason==="string"?item.visual_reason.slice(0,240):null,
+      ...(DATE_FIELDS.has(item.field_path)&&item.date_layout!=null?{date_layout:cleanDateLayout(item.date_layout)}:{})
     });
     if(regions.length>=180)break;
   }
@@ -1293,6 +1301,85 @@ function dateEvidenceClear(regions,key,value){
     fold(r.transcription)===fold(value)&&Array.isArray(r.alternate_readings)&&
     r.alternate_readings.every(v=>fold(v)===fold(value)));
 }
+// Field-local semantic evidence; never infer labels from country or supplier.
+function dateLayoutBox(b){
+  return Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=1000)&&b[2]>b[0]&&b[3]>b[1];
+}
+function cleanDateLayout(v){
+  if(!v||typeof v!=="object"||!Array.isArray(v.components)||v.components.length>3)return {invalid:true};
+  const components=[];
+  for(const c of v.components){
+    if(!c||typeof c.label!=="string"||c.label.length>90||typeof c.digits!=="string"||!/^\d{1,4}$/.test(c.digits)||!dateLayoutBox(c.label_box)||!dateLayoutBox(c.digits_box))return {invalid:true};
+    components.push({label:c.label,digits:c.digits,label_box:c.label_box,digits_box:c.digits_box});
+  }
+  let format_marker=null;
+  if(v.format_marker!=null){
+    const m=v.format_marker;
+    if(typeof m.text!=="string"||m.text.length>40||!dateLayoutBox(m.box_2d))return {invalid:true};
+    format_marker={text:m.text,box_2d:m.box_2d};
+  }
+  return {components,format_marker};
+}
+function dateLabelRole(label){
+  const fold=String(label).normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase();
+  const labels={D:["day","zi","ziua","jour","tag","giorno","dia","dag"],M:["month","luna","mois","monat","mese","mes","maand"],Y:["year","an","anul","annee","jahr","anno","ano","jaar"]};
+  const parts=fold.split(/\s*[/|]\s*/).filter(Boolean);
+  return Object.keys(labels).find(k=>parts.length>0&&parts.every(p=>labels[k].includes(p)))||null;
+}
+function explicitDateLayout(document,regions,path){
+  const rows=regions.filter(r=>r.field_path===path);
+  if(!rows.some(r=>r.date_layout!=null))return null;
+  const fail=()=>({value:null,status:"ambiguous",reason:"Date layout evidence is incomplete or conflicting; verify the labelled calendar date."});
+  const raw=String(document[path]??"").normalize("NFKC").trim();
+  const numeric=raw.match(/^(\d{1,4})([.\/-]|\s+)(\d{1,4})\2(\d{1,4})$/);
+  if(!numeric)return null;
+  const tokens=[numeric[1],numeric[3],numeric[4]];
+  const xOverlap=(a,b)=>Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+  const yOverlap=(a,b)=>Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]));
+  const enclosed=(a,b)=>a[0]>=b[0]-5&&a[1]>=b[1]-5&&a[2]<=b[2]+5&&a[3]<=b[3]+5;
+  const values=[];
+  for(const row of rows){
+    if(!row.date_layout||!dateLayoutBox(row.box_2d)||!Number.isInteger(row.page)||row.page<1||
+      row.visual_clarity!=="clear"||!["printed","handwritten","mixed"].includes(row.script_type)||
+      String(row.transcription??"").normalize("NFKC").trim()!==raw||!Array.isArray(row.alternate_readings)||
+      row.alternate_readings.some(a=>String(a).normalize("NFKC").trim()!==raw))return fail();
+    const layout=cleanDateLayout(row.date_layout);
+    if(layout.invalid)return fail();
+    let componentOrder=null,markerOrder=null;
+    if(layout.components.length){
+      if(layout.components.length!==3)return fail();
+      const cells=[...layout.components].sort((a,b)=>a.digits_box[1]-b.digits_box[1]);
+      const roles=cells.map(c=>dateLabelRole(c.label));
+      if(new Set(roles).size!==3||roles.includes(null))return fail();
+      for(let i=0;i<3;i++){
+        const c=cells[i],d=c.digits_box,b=c.label_box;
+        const gap=Math.max(d[0]-b[2],b[0]-d[2],0);
+        if(c.digits!==tokens[i]||!enclosed(d,row.box_2d)||xOverlap(d,b)<Math.min(d[3]-d[1],b[3]-b[1])*.35||yOverlap(d,b)>0||gap>60)return fail();
+        if(i&&(cells[i-1].digits_box[3]>d[1]||yOverlap(cells[i-1].digits_box,d)<=0||cells[i-1].label_box[3]>b[1]))return fail();
+      }
+      componentOrder=roles.join("");
+    }
+    if(layout.format_marker){
+      const m=layout.format_marker,b=m.box_2d,d=row.box_2d;
+      const gapY=Math.max(d[0]-b[2],b[0]-d[2],0),gapX=Math.max(d[1]-b[3],b[1]-d[3],0);
+      if(gapY>60||gapX>60)return fail();
+      const parts=m.text.normalize("NFKC").trim().toUpperCase().split(/[.\/-]|\s+/).filter(Boolean);
+      const roles=parts.map(p=>/^(?:D{1,2}|J{1,2}|T{1,2})$/.test(p)?"D":/^M{1,2}$/.test(p)?"M":/^(?:Y{2}|Y{4}|A{2}|A{4}|J{4})$/.test(p)?"Y":null);
+      if(roles.length!==3||roles.includes(null)||new Set(roles).size!==3)return fail();
+      markerOrder=roles.join("");
+    }
+    if(componentOrder&&markerOrder&&componentOrder!==markerOrder)return fail();
+    const order=componentOrder||markerOrder;
+    if(!order)return fail();
+    const day=tokens[order.indexOf("D")],month=tokens[order.indexOf("M")],year=tokens[order.indexOf("Y")];
+    if(day.length>2||month.length>2||![2,4].includes(year.length)||year.length===2&&+year>49)return fail();
+    const iso=(year.length===2?"20"+year:year)+"-"+month.padStart(2,"0")+"-"+day.padStart(2,"0");
+    if(canonicalDate(iso).status!=="ok")return fail();
+    values.push(iso);
+  }
+  if(new Set(values).size!==1)return fail();
+  return {value:values[0],status:"ok",resolution:"explicit_date_layout"};
+}
 function frenchPlaceKey(value){
   return String(value??"").normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu," ").trim().replace(/\bst\b/g,"saint").replace(/\bste\b/g,"sainte");
@@ -1344,7 +1431,11 @@ function dateIssuerCountry(value){
 function verifiedDateOrder(document,regions,path,language=null,postalContext=null,profile=null,type="invoice"){
   const raw=String(document[path]??"").trim();
   const clear=(key,value)=>dateEvidenceClear(regions,key,value);
-  if(!clear(path,raw))return null;
+  const targetRows=regions.filter(r=>r.field_path===path);
+  const targetClear=clear(path,raw)||(targetRows.length>0&&targetRows.every(r=>["handwritten","mixed"].includes(r.script_type)&&
+    r.visual_clarity==="clear"&&dateLayoutBox(r.box_2d)&&Number.isInteger(r.page)&&r.page>0&&
+    String(r.transcription??"").trim()===raw&&Array.isArray(r.alternate_readings)&&r.alternate_readings.every(a=>String(a).trim()===raw)));
+  if(!targetClear)return null;
   let country=String(document.merchant_country??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase();
   let resolution="clear_printed_merchant_country_date_order";
   const inputs=frenchPostalInputs(document,regions,language);
@@ -1791,6 +1882,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
     else if(DATE_FIELDS.has(name))add(name,raw,v=>{
+      const layout=explicitDateLayout(document,regions,name);
+      if(layout)return layout;
       const parsed=canonicalDate(v);
       if(parsed.status!=="ambiguous")return parsed;
       const contextual=name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile):null;
@@ -3632,6 +3725,7 @@ function applyDateVisualReadings(fields,regions,requests,readings){
     fields[path]=date;
     for(const region of regions){
       if(region.field_path!==path)continue;
+      if(String(region.transcription??"").trim()!==date&&region.date_layout!=null)region.date_layout={invalid:true};
       region.transcription=date;
       region.visual_clarity="clear";
       region.visual_reason="Independent date-only visual reread: "+String(row.visual_reason||"Visible printed digits.").slice(0,100);
@@ -4534,7 +4628,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       fields.fuel_temperature=noteTemp;
       semanticCorrections.push({field_path:"fuel_temperature",original:null,value:noteTemp,reason:"labelled_note_candidate"});
     }
-    const dateProof=reprocessCapture?null:fuelSameDayDate(fields.delivery_date,regions,scanDay);
+    const dateProof=reprocessCapture||regions.some(r=>r.field_path==="delivery_date"&&r.date_layout!=null)?null:fuelSameDayDate(fields.delivery_date,regions,scanDay);
     if(dateProof){
       fields.delivery_date=dateProof.value;
       semanticCorrections.push(dateProof);
