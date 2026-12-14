@@ -231,3 +231,22 @@
 .ramp-operational-details>summary:focus-visible{outline:2px solid #75c79b;outline-offset:3px;border-radius:2px}
 .ramp-operational-explanations{display:grid;gap:5px;margin-top:6px}
 .ramp-operational-explanations p{margin:0;overflow-wrap:anywhere}
+
+/* Document relationships: one quiet list, details closed by default. */
+.ramp-relationship-list{gap:0;background:#1a1d1f;border-radius:10px;overflow:hidden}
+.ramp-relationship-list>.ramp-relationship{padding:0;background:transparent;border-radius:0}
+.ramp-relationship-list>.ramp-relationship+.ramp-relationship{border-top:1px solid #ffffff0b}
+.ramp-relationship-header{display:grid;grid-template-columns:minmax(0,1fr) auto 12px;grid-template-rows:auto auto;gap:2px 9px;padding:8px 12px;cursor:pointer;list-style:none}
+.ramp-relationship-header::-webkit-details-marker{display:none}
+.ramp-relationship-header::marker{content:""}
+.ramp-relationship-header::after{content:"";grid-column:3;grid-row:1/span 2;align-self:center;justify-self:center;width:6px;height:6px;border-right:1px solid #aaaeb3;border-bottom:1px solid #aaaeb3;transform:rotate(-45deg)}
+.ramp-relationship[open]>.ramp-relationship-header::after{transform:rotate(45deg)}
+.ramp-relationship-header:focus-visible{outline:2px solid #75c79b;outline-offset:-2px;border-radius:8px}
+.ramp-relationship-title-block{grid-column:1;grid-row:1/span 2;min-width:0;display:grid;gap:2px;align-self:center}
+.ramp-relationship-subtitle{font-size:11px;font-weight:400;color:#aaaeb3;overflow-wrap:anywhere}
+.ramp-relationship-subtitle[hidden]{display:none}
+.ramp-relationship-header>.ramp-attachment-amount{grid-column:2;grid-row:1;text-align:right;font-size:12px;white-space:normal;overflow-wrap:anywhere;max-width:160px}
+.ramp-relationship-status-box{grid-column:2;grid-row:2;text-align:right;font-size:10px;font-weight:400;line-height:1.35;max-width:160px;overflow-wrap:anywhere}
+.ramp-relationship-content{padding:0 12px 10px;font-size:11px;line-height:1.5;color:#b6bcc2}
+.ramp-relationship-content>p{margin:5px 0}
+@media(max-width:360px){.ramp-relationship-header{gap:2px 6px;padding:8px}.ramp-relationship-status-box,.ramp-relationship-header>.ramp-attachment-amount{max-width:112px}}
