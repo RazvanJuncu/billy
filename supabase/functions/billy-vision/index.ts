@@ -9140,6 +9140,22 @@ function intakeGroupPreview(parent,child){
       payment.suggested_date_basis="Attached receipt has the same printed date digits, merchant, amount and currency as the weekday-verified invoice. Confirm the actual POS date; payment outcome remains unverified.";
     }
   }
+  // Reviewer-facing corroboration, not an outcome or a financial link.
+  if(invoice&&payment&&payment.profile==="payment_slip"&&parent?.id&&child?.parent_document_id===parent.id&&
+    ["proposed","needs_review"].includes(candidate)){
+    const parentDoc=parent.reviewed_data||parent.extracted_data||{},childDoc=child.reviewed_data||child.extracted_data||{};
+    const pr=parent.regions_data||[],cr=child.regions_data||[];
+    const sameMerchant=attachedMerchantCorroboration(parent,child).status==="supporting_token_overlap";
+    const sameAmount=invoice.amount>0&&invoice.amount===payment.amount&&invoice.currency===payment.currency&&
+      dateEvidenceClear(pr,"grand_total",parentDoc.grand_total)&&dateEvidenceClear(cr,"grand_total",childDoc.grand_total)&&
+      equivalentRegressionMoney(parentDoc.grand_total,childDoc.grand_total,parentDoc.currency,childDoc.currency);
+    const dateCompatible=Boolean(invoice.issue_date&&(invoice.issue_date===payment.issue_date||invoice.issue_date===payment.suggested_date));
+    const authorization=Boolean(/^[A-Z0-9]{4,12}$/i.test(String(childDoc.authorization_code||""))&&dateEvidenceClear(cr,"authorization_code",childDoc.authorization_code));
+    if(sameMerchant&&sameAmount&&dateCompatible){
+      payment.match_evidence={merchant:true,amount_and_currency:true,date:payment.issue_date?"matching":"suggested",authorization,
+        outcome_inferred:false};
+    }
+  }
   return {invoice,payment,candidate};
 }
 async function intakeGroupContext(principal,job,record){
@@ -9598,6 +9614,14 @@ async function intakeReviewDetail(principal,id){
     intakeSupportingEstimates(principal,job,record).catch(()=>[])
   ]);
   const intelligence_snapshot=pendingIntelligenceSnapshot(record,crossAudit.report);
+  // Rebuild only the new arithmetic checks for pending records. The original
+  // extraction report, confidence promotions and accounting data stay intact.
+  let effectiveArithmeticChecks=[];
+  try{
+    effectiveArithmeticChecks=documentCrossChecks(record.extracted_data,record.document_type,meta.classification?.profile,
+      crossAudit.evidence,record.regions_data||[]).checks.filter(check=>["invoice_net_gross_difference","invoice_discount_already_reconciled"].includes(check.id));
+  }catch{/* Advisory read-only checks must never block review. */}
+  if(intelligence_snapshot&&effectiveArithmeticChecks.length)intelligence_snapshot.arithmetic_checks=effectiveArithmeticChecks;
   // Re-evaluate the exact stored extraction, not any in-progress client edits.
   // Read only: a pending document's persisted warnings and fields remain intact.
   let effectiveWarnings=record.validation_warnings;
