@@ -124,8 +124,18 @@
   };
   // Archive titles are a deterministic presentation of reviewed data. Never
   // spend an AI call or manufacture an airport/vendor/flight to name a record.
+  function estimateTitle(record){
+    const d=record.reviewed_data||record.extracted_data||{};
+    const profile=record.review_metadata?.classification?.profile;
+    const disclaimer=text(d.fiscal_disclaimer);
+    if(profile!=="generic_document"||! /\bestimate\b/i.test(disclaimer)||! /\b(?:cannot|can not|must not|is not|does not constitute|should not)\b.{0,60}\b(?:final|fiscal|tax)?\s*invoice\b/i.test(disclaimer))return "";
+    const type=/\bairport charges?\b/i.test(disclaimer)?"Airport Charge Estimate":"Estimate";
+    return [type,text(d.service_reference)].filter(Boolean).join(" · ");
+  }
   function contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight}){
     const tidy=raw=>text(raw).replace(/\s+/g," ").slice(0,120);
+    const estimate=estimateTitle(record);
+    if(estimate)return estimate;
     const name=tidy(vendor);
     const airport=identity?.icao||identity?.iata||"";
     if(profile==="payment_slip"||profile==="pos_receipt"){
@@ -142,6 +152,7 @@
     if(aviation&&airport)return [deliveryProvider||name||typeLabel,airport].join(" · ");
     if(deliveryProvider)return deliveryProvider;
     if(name)return name;
+    if(profile==="generic_document")return [typeLabel,tidy(value(d,"service_reference","invoice_number")),tidy(value(d,"supplier_name","property_name","operator_name"))].filter(Boolean).join(" · ");
     if(aviation&&flight.number&&/^MYJ\s*\d{1,5}$/i.test(flight.number))return typeLabel+" · "+flight.number.replace(/\s+/g,"").toUpperCase();
     const reference=tidy(value(d,"release_number","invoice_number"));
     return reference?typeLabel+" · "+reference:typeLabel;
@@ -172,7 +183,7 @@
     const currency=value(norm,"currency")||value(d,"currency");
     const flight=flightContext(record,d,m,norm,aircraft||"Unassigned");
     const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight});
-    const search=[typeLabel,value(d,"ticket_reference"),value(d,"invoice_number","release_number","flight_number"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
+    const search=[typeLabel,value(d,"ticket_reference"),value(d,"invoice_number","release_number","flight_number"),value(d,"service_reference"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
       flight.number,flight.date,flight.from,flight.to,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
       identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
@@ -266,7 +277,7 @@
     node.__billyRecord=record;
     node.__billyRecordId=record.id||null;
     node.__billyParentId=record.parent_document_id||record.financial_parent_id||null;
-    if(!node.__billyParentId)node.__billyParentId=record.financial_group_parent_id||null;
+    if(!node.__billyParentId)node.__billyParentId=record.financial_group_parent_id||record.supporting_parent_id||null;
     const profile=record.review_metadata?.classification?.profile;
     const icon=profile==="payment_slip"||profile==="pos_receipt"?"Payment":profile==="public_transport_ticket"?"Public Transport":node.__billyDocument.service;
     if(button)button.prepend(serviceIcon(icon));
