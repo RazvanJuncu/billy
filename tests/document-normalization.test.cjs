@@ -577,3 +577,41 @@ test("Universal issuer date intelligence works without currency on fuel releases
   }
   assert.match(edge,/const postalContext=await resolvePostalDateContext\(fields,regions,translation\?\.source_language\)/);
 });
+
+
+test("Explicit labelled date boxes resolve clear handwritten digits independently of document type or issuer geography",()=>{
+  const n=normalizer();
+  // Synthetic layout geometry representing the 017 day/month/year boxes.
+  const region={field_path:"delivery_date",page:1,box_2d:[324,807,344,938],transcription:"02 12 26",script_type:"handwritten",visual_clarity:"clear",alternate_readings:[],date_layout:{components:[
+    {label:"Ziua / Day",digits:"02",label_box:[309,808,323,846],digits_box:[324,808,344,846]},
+    {label:"Luna / Month",digits:"12",label_box:[309,852,323,891],digits_box:[324,852,344,891]},
+    {label:"An / Year",digits:"26",label_box:[309,896,323,938],digits_box:[324,896,344,938]}
+  ],format_marker:null}};
+  const doc={delivery_date:"02 12 26"};
+  const convert=(row=region,d=doc)=>n.convert(d,"fuel_release","fuel_release",[row]);
+  assert.equal(convert().values.delivery_date,"2026-12-02");
+  assert.equal(convert().fields.delivery_date.raw,"02 12 26");
+  assert.equal(convert().fields.delivery_date.resolution,"explicit_date_layout");
+  assert.equal(convert(region,{delivery_date:"2026-12-02"}).values.delivery_date,"2026-12-02");
+  assert.equal(convert(region,{delivery_date:"2026-02-12"}).fields.delivery_date.status,"ambiguous");
+  const us={...region,date_layout:{...region.date_layout,components:region.date_layout.components.map((c,i)=>({...c,label:["Month","Day","Year"][i]}))}};
+  assert.equal(convert(us).values.delivery_date,"2026-02-12");
+  assert.equal(n.convert({issue_date:doc.delivery_date},"invoice","generic_invoice",[{...region,field_path:"issue_date"}]).values.issue_date,"2026-12-02");
+  assert.equal(n.convert(doc,"fuel_release","fuel_release",[region,{field_path:"merchant_country",transcription:"United States",script_type:"printed",visual_clarity:"clear",alternate_readings:[]}]).values.delivery_date,"2026-12-02");
+  for(const row of [
+    {...region,visual_clarity:"slight_uncertainty"},
+    {...region,alternate_readings:["02 12 25"]},
+    {...region,date_layout:{...region.date_layout,components:region.date_layout.components.slice(0,2)}},
+    {...region,date_layout:{...region.date_layout,components:region.date_layout.components.map((c,i)=>i===1?{...c,digits:"11"}:c)}},
+    {...region,date_layout:{...region.date_layout,components:region.date_layout.components.map((c,i)=>i===1?{...c,label_box:[10,852,20,891]}:c)}},
+    {...region,date_layout:{...region.date_layout,components:region.date_layout.components.map((c,i)=>i===1?{...c,label:"Day"}:c)}},
+    {...region,date_layout:{...region.date_layout,format_marker:{text:"MM/DD/YY",box_2d:[350,810,365,930]}}}
+  ])assert.equal(convert(row).fields.delivery_date.status,"ambiguous");
+  assert.equal(convert({...region,date_layout:undefined}).fields.delivery_date.status,"ambiguous");
+  assert.equal(convert({...region,date_layout:{components:[],format_marker:{text:"DD/MM/YY",box_2d:[350,810,365,930]}}}).values.delivery_date,"2026-12-02");
+  assert.equal(convert({...region,date_layout:{components:[],format_marker:{text:"DD/MM/YY",box_2d:[10,810,25,930]}}}).fields.delivery_date.status,"ambiguous");
+  const invalid={...region,transcription:"31 02 26",date_layout:{...region.date_layout,components:region.date_layout.components.map((c,i)=>({...c,digits:["31","02","26"][i]}))}};
+  assert.equal(convert(invalid,{delivery_date:"31 02 26"}).fields.delivery_date.status,"ambiguous");
+  const country={...doc,merchant_country:"Romania"};
+  assert.equal(n.convert(country,"fuel_release","fuel_release",[{...region,date_layout:undefined},{field_path:"merchant_country",transcription:"Romania",script_type:"printed",visual_clarity:"clear",alternate_readings:[]}]).values.delivery_date,"2026-12-02");
+});
