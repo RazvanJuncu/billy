@@ -699,3 +699,22 @@ test("Batched child lookup still rejects mismatched source identity",async()=>{
  row.source_sha256="wrong";assert.equal((await fn({},job,parent)).ready,false);
  row.source_sha256="b";row.parent_document_id="wrong";assert.equal((await fn({},job,parent)).ready,false);
 });
+
+
+test("Approval family evidence compares JSONB content, not object key insertion order",()=>{
+ const helper=backend.slice(backend.indexOf("function sameApprovalEvidence("),backend.indexOf("function approvedFieldProvenance("));
+ const same=vm.runInNewContext(helper+"\n;sameApprovalEvidence");
+ const persisted=[{quantity:null,vat_rate:"0.00",net_amount:"71.55",unit_price:null,vat_amount:null,description:"LANDING",gross_amount:null},
+ {quantity:null,vat_rate:"0.00",net_amount:"50.84",unit_price:null,vat_amount:null,description:"PASSENGERS",gross_amount:null}];
+ const submitted=persisted.map(r=>({description:r.description,quantity:r.quantity,unit_price:r.unit_price,net_amount:r.net_amount,gross_amount:r.gross_amount,vat_rate:r.vat_rate,vat_amount:r.vat_amount}));
+ assert.notEqual(JSON.stringify(persisted),JSON.stringify(submitted));
+ assert.equal(same(persisted,submitted),true);
+ assert.equal(same(persisted,[...submitted].reverse()),false);
+ assert.equal(same(persisted,submitted.slice(1)),false);
+ assert.equal(same(persisted,[{...submitted[0],net_amount:"71.56"},submitted[1]]),false);
+ assert.equal(same(persisted,[{...submitted[0],vat_rate:"20"},submitted[1]]),false);
+ assert.equal(same("EUR","USD"),false);
+ assert.equal(same(null,"0"),false);
+ assert.match(backend,/const changed=context\.some\(k=>!sameApprovalEvidence\(checked\[k\],source\.extracted_data\?\.\[k\]\)\)/);
+ assert.match(backend,/if\(changed\|\|otherDate\|\|\(checked\[path\]!==proof\.raw&&checked\[path\]!==proof\.value\)\)/);
+});
