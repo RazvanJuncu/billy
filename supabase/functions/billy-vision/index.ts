@@ -5195,14 +5195,14 @@ async function approve(req,principal){
   if(principal.role==="operator"&&await intakeEnabled(principal))return error("HQ reviewer approval required.",403);
   if(!source||source.review_metadata?.intake_submission_id){
     if(canReviewIntake(principal)&&await intakeEnabled(principal))
-      intakeAccess=await intakeReviewAccess(principal,data.extraction_id);
+      intakeAccess=await intakeReviewAccess(principal,data.extraction_id,{includeSource:false});
     if(intakeAccess)source=intakeAccess.record;
     else if(source?.review_metadata?.intake_submission_id)
       return error("Only an authorized HQ reviewer can approve a pending intake document.",403);
   }
   if(!source)return error("This extraction does not belong to your team and account.",404);
   if(source.document_type!==data.document_type)return error("Document type mismatch.",400);
-  if(source.state!=="extracted")return error("This document was already approved.",409);
+  if(source.state!=="extracted")return json({detail:"This document was already approved. Reopen it to finish archival; no new edits were saved.",code:"already_approved",approval_id:source.id},409);
   let categoryMetadata;
   try{categoryMetadata=reviewedCategoryMetadata(source,data.reviewed_category);}catch{return error("Invalid reviewed expense category.",400);}
   if(intakeAccess&&!source.parent_document_id){
@@ -5229,8 +5229,12 @@ async function approve(req,principal){
     .map(row=>row.field_path));
   // Rebuild every automatic date proof against current authorized records at
   // approval. Never trust a client-supplied normalized date or a cached proof.
-  let familyResolution=null;
-  if(intakeAccess)familyResolution=await intakeFamilyResolution(principal,intakeAccess.job,source);
+  const pendingPlan=source.review_metadata?.review_verification_plan;
+  const [familyResolution,reviewAudit,sourceCrossAudit]=await Promise.all([
+    intakeAccess?intakeFamilyResolution(principal,intakeAccess.job,source):Promise.resolve(null),
+    pendingPlan?loadReviewVerification(principal,source.id):Promise.resolve(null),
+    loadCrossCheckAudit(principal,source.id)
+  ]);
   const familyProofs=familyResolution?.proofs||[];
   const familyApplied=[];
   for(const proof of familyProofs){
@@ -5257,15 +5261,12 @@ async function approve(req,principal){
   // Keep original source evidence in regions_data, but do not carry forward
   // stale AI legibility warnings after an operator has explicitly resolved them.
   // Arithmetic and other deterministic checks still evaluate the approved values.
-  const pendingPlan=source.review_metadata?.review_verification_plan;
-  const reviewAudit=pendingPlan?await loadReviewVerification(principal,source.id):null;
   const confirmedDates=new Set((reviewAudit?.status==="complete"?reviewAudit.confirmed_paths||[]:[])
     .filter(p=>pendingPlan?.date_paths?.includes(p)&&checked[p]===source.extracted_data?.[p]));
   const unresolved=[...(pendingPlan?.date_paths||[]),...(pendingPlan?.entity_paths||[])].find(p=>!operatorVerified.has(p)&&!confirmedDates.has(p)&&!familyApplied.some(proof=>proof.field_path===p));
   if(unresolved)return error("Review the pending field before approval: "+unresolved+".",409);
   const approvalRegions=(source.regions_data||[]).filter(row=>!operatorVerified.has(row.field_path)).map(row=>
     confirmedDates.has(row.field_path)?(reviewAudit.verified_regions||[]).find(r=>r.field_path===row.field_path&&r.page===row.page)||row:row);
-  const sourceCrossAudit=await loadCrossCheckAudit(principal,source.id);
   let approvalEvidence=sourceCrossAudit.evidence;
   // Index-based foreign-line links remain valid only when row identity/order
   // has not changed. Do not compare a removed or re-ordered invoice line.
@@ -5413,7 +5414,7 @@ async function approve(req,principal){
     review_metadata:reviewMetadata,
     approved_at:new Date().toISOString(),approved_by:principal.user_id
   });
-  if(!Array.isArray(updated)||updated.length!==1)return error("This document was already approved.",409);
+  if(!Array.isArray(updated)||updated.length!==1)return error("Approval state changed. Reopen the document to check its saved status.",409);
   await saveCrossCheckAudit(principal,source.id,"approved",approvalEvidence,crossContext.report);
   // Registration is based on the FINAL approved reading, never raw extraction.
   // An unavailable directory must not silently invalidate the saved approval.
@@ -7263,7 +7264,7 @@ async function uploadOriginal(req,principal){
   const id=archiveId(req);
   let record=await archiveRecord(principal,id,true),intakeAccess=null;
   if(["owner","reviewer"].includes(principal.role)&&await intakeEnabled(principal)){
-    intakeAccess=await intakeReviewAccess(principal,id);
+    intakeAccess=await intakeReviewAccess(principal,id,{includeSource:false,allowDone:true});
     if(intakeAccess)record=intakeAccess.record;
   }
   if(!record)return error("Document not found or not owned by your account.",404);
@@ -7272,7 +7273,7 @@ async function uploadOriginal(req,principal){
   if(record.state!=="approved")return error("Approve the document before archiving its original.",409);
   if(record.original_storage_key){
     if(intakeAccess){
-      await finishIntakeArchive(principal,intakeAccess.job);
+      if(intakeAccess.job.status!=="done")await finishIntakeArchive(principal,intakeAccess.job);
       return json({stored:true,record_id:id,original_mime:record.original_mime,original_bytes:record.original_bytes});
     }
     return error("An original is already archived for this document.",409);
@@ -8685,21 +8686,22 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
 }
 // Only an HQ role may use a ready root submission, even when it uploaded it.
 function createIntakeReviewAccess({database}){
-  return async function lookup(principal,id){
+  return async function lookup(principal,id,{includeSource=true,allowDone=false}={}){
     if(!canReviewIntake(principal)||!INTAKE_UUID.test(id||""))return null;
-    const job=(await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,status,nested_parent_id,batch_id",
-      id:"eq."+id,organization_id:"eq."+principal.organization_id,status:"eq.ready",limit:"1"}))[0];
-    if(!job||job.status!=="ready"||job.organization_id!==principal.organization_id||job.id!==id)return null;
+    const job=(await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,filename,source_mime,source_sha256,source_bytes,status,nested_parent_id,batch_id"+(includeSource?",source_b64":""),
+      id:"eq."+id,organization_id:"eq."+principal.organization_id,status:allowDone?"in.(ready,done)":"eq.ready",limit:"1"}))[0];
+    if(!job||!(allowDone?["ready","done"]:["ready"]).includes(job.status)||job.organization_id!==principal.organization_id||job.id!==id)return null;
     const record=(await database(principal,"GET","document_records",{select:"id,organization_id,created_by,state,parent_document_id,document_type,source_sha256,extracted_data,reviewed_data,regions_data,validation_warnings,translation_metadata,review_metadata,model_name,original_storage_key,original_mime,original_bytes",
       id:"eq."+id,organization_id:"eq."+principal.organization_id,created_by:"eq."+job.created_by,limit:"1"}))[0];
     if(!record||record.organization_id!==principal.organization_id||record.created_by!==job.created_by||
        record.id!==id||record.source_sha256!==job.source_sha256||(record.parent_document_id||null)!==(job.nested_parent_id||null)||
-       record.review_metadata?.intake_submission_id!==id||!["extracted","approved"].includes(record.state))return null;
+       record.review_metadata?.intake_submission_id!==id||!["extracted","approved"].includes(record.state)||
+       (job.status==="done"&&(record.state!=="approved"||!record.original_storage_key)))return null;
     return {job,record};
   };
 }
-async function intakeReviewAccess(principal,id){
-  return await createIntakeReviewAccess({database})(principal,id);
+async function intakeReviewAccess(principal,id,options){
+  return await createIntakeReviewAccess({database})(principal,id,options);
 }
 async function finishIntakeArchive(principal,job){
   await database(principal,"PATCH",INTAKE_TABLE,{id:"eq."+job.id,organization_id:"eq."+principal.organization_id,
@@ -8796,23 +8798,29 @@ function intakeGroupPreview(parent,child){
 async function intakeGroupContext(principal,job,record){
   const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
   const parentId=job.nested_parent_id||job.id;
-  const jobs=await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,status,nested_parent_id,source_sha256,nested_slot",
-    ...scope,nested_parent_id:"eq."+parentId,order:"nested_slot.asc",limit:"3"});
+  const [jobs,parentRows]=await Promise.all([
+    database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,status,nested_parent_id,source_sha256,nested_slot",
+      ...scope,nested_parent_id:"eq."+parentId,order:"nested_slot.asc",limit:"3"}),
+    job.nested_parent_id?database(principal,"GET","document_records",{select:"id,state,source_sha256,parent_document_id,original_storage_key,review_metadata,reviewed_data,extracted_data,regions_data",
+      ...scope,id:"eq."+parentId,limit:"1"}):Promise.resolve([record])
+  ]);
   if(!jobs.length&&!job.nested_parent_id)return null;
-  const parent=job.nested_parent_id?(await database(principal,"GET","document_records",{select:"id,state,source_sha256,parent_document_id,original_storage_key,review_metadata,reviewed_data,extracted_data,regions_data",
-    ...scope,id:"eq."+parentId,limit:"1"}))[0]:record;
-  if(!parent||parent.parent_document_id)return null;
+  const parent=parentRows[0];
+  if(!parent||parent.id!==parentId||parent.parent_document_id)return null;
+  const eligible=jobs.filter(j=>["ready","done"].includes(j.status)&&INTAKE_UUID.test(j.id));
+  const childRows=eligible.length?await database(principal,"GET","document_records",{
+    select:"id,state,source_sha256,parent_document_id,review_metadata,reviewed_data,extracted_data,regions_data",
+    ...scope,id:"in.("+eligible.map(j=>j.id).join(",")+")",parent_document_id:"eq."+parentId
+  }):[];
   const children=[];
   for(const entry of jobs){
-    const extracted=["ready","done"].includes(entry.status)?(await database(principal,"GET","document_records",{
-      select:"id,state,parent_document_id,review_metadata,reviewed_data,extracted_data,regions_data",
-      ...scope,id:"eq."+entry.id,parent_document_id:"eq."+parentId,source_sha256:"eq."+entry.source_sha256,limit:"1"}))[0]:null;
+    const extracted=childRows.find(r=>r.id===entry.id&&r.parent_document_id===parentId&&r.source_sha256===entry.source_sha256&&["ready","done"].includes(entry.status));
     const valid=extracted?.review_metadata?.intake_submission_id===entry.id?extracted:null;
     const preview=intakeGroupPreview(parent,valid);
     // Automatic normalization is stricter than the legacy suggestion: one
     // attachment, original source identity, independently supported paid date.
     if(jobs.length===1&&valid&&preview.payment?.suggested_date){
-      const parentJob=(await database(principal,"GET",INTAKE_TABLE,{select:"id,status,source_sha256,nested_parent_id",
+      const parentJob=!job.nested_parent_id&&job.id===parentId?job:(await database(principal,"GET",INTAKE_TABLE,{select:"id,status,source_sha256,nested_parent_id",
         ...scope,id:"eq."+parentId,limit:"1"}))[0];
       if(parentJob&&["ready","done"].includes(parentJob.status)&&!parentJob.nested_parent_id&&
          parentJob.source_sha256===parent.source_sha256&&parent.review_metadata?.intake_submission_id===parent.id){
@@ -9225,7 +9233,17 @@ async function intakeReviewDetail(principal,id){
   if(bytes.length!==job.source_bytes||await sha256(bytes)!==job.source_sha256||
      mimeOf(job.filename,bytes)!==job.source_mime)return error("Original integrity check failed.",409);
   const meta=record.review_metadata||{};
-  const crossAudit=await loadCrossCheckAudit(principal,id);
+  // Approval was committed, but archival may have been interrupted. Return
+  // only the source and identity needed to recover; no review work remains.
+  if(record.state==="approved")return json({job_id:id,status:"ready",filename:job.filename,source_mime:job.source_mime,
+    source_b64:job.source_b64,approved:true,result:{extraction_id:id,hq_intake:true,classification:meta.classification}});
+  // Independent authorized reads may overlap; proof generation and source
+  // validation still finish before returning a review response.
+  const [crossAudit,related_group,supporting_estimates]=await Promise.all([
+    loadCrossCheckAudit(principal,id),
+    intakeGroupContext(principal,job,record),
+    intakeSupportingEstimates(principal,job,record).catch(()=>[])
+  ]);
   const intelligence_snapshot=pendingIntelligenceSnapshot(record,crossAudit.report);
   // Re-evaluate the exact stored extraction, not any in-progress client edits.
   // Read only: a pending document's persisted warnings and fields remain intact.
@@ -9239,13 +9257,10 @@ async function intakeReviewDetail(principal,id){
       if(decision)intelligence_snapshot.arbitration=decision;
     }catch{/* Keep the original warnings if any proof cannot be rebuilt. */}
   }
-  const related_group=await intakeGroupContext(principal,job,record);
-  for(const child of related_group?.children||[])if(child.payment){
+  await Promise.all((related_group?.children||[]).filter(child=>child.payment).map(async child=>{
     const match=await intakeCardDirectoryMatch(principal,child.payment);
     if(match)child.payment.card_directory_match=match;
-  }
-  let supporting_estimates=[];
-  try{supporting_estimates=await intakeSupportingEstimates(principal,job,record);}catch{/* Advisory only; do not interrupt review. */}
+  }));
   // Rebuild effective normalized dates from original family evidence. This
   // does not change the stored OCR or authorize any accounting entry.
   const familyResolution=await intakeFamilyResolution(principal,job,record,related_group,supporting_estimates);
