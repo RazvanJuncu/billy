@@ -61,6 +61,7 @@ function fakeDocument(){
         this.append(...children);
       },
       get firstChild(){return this.children[0]||null;},
+      get childElementCount(){return this.children.length;},
       contains(candidate){return this===candidate||this.children.some(child=>child.contains(candidate));},
       setAttribute(name,value){this.attrs[name]=String(value);},
       addEventListener(type,cb){
@@ -102,6 +103,7 @@ function simulate(options={}){
     invoice_number:"INV-42",issue_date:null,due_date:null,currency:"USD",
     subtotal:null,vat_total:null,grand_total:"119.00",lines:[],notes:[]
   };
+  if(options.attachedPayment)Object.assign(copied,{card_last4:"1234",issue_date:"02/12/2026",payment_date:"02/12/2026",transaction_time:"09:47:40",authorization_code:"123456",currency:"EUR"});
   if(options.missing)copied[options.missing]=null;
   if(options.reviewPlan)copied.issue_date="09.11.2026";
   const rawRegion=(path,clarity)=>({
@@ -150,6 +152,11 @@ function simulate(options={}){
     validation_warnings:[],translation:null,
     ...(options.reviewPlan?{review_verification:{date_paths:["issue_date"],entity_paths:[]},extraction_id:"test"}:{})
   };
+  if(options.attachedPayment){
+    Object.assign(result,{hq_intake:true,extraction_id:"receipt",parent_document_id:"invoice",classification:{profile:"payment_slip",expense_category:"handling"},
+      normalized_data:{issues:[{field_path:"issue_date"},{field_path:"payment_date"}]},
+      related_group:{parent_approved:true,ready:true,children:[{id:"receipt",candidate:options.conflict?"conflict":"needs_review",payment:{profile:"payment_slip",card_last4:"1234",amount:119,currency:"EUR",issue_date:null},invoice:{issue_date:"2026-12-02",registration:"YR-ABC",flight:"TEST123"}}]}});
+  }
   if(options.reviewPlan){result.regions.push(rawRegion("issue_date","slight_uncertainty"));result.validation_warnings.push("Needs verification: issue_date is awaiting independent review-time verification; confirm the source if needed.");}
   window.BillyReview.render(result,"https://example.supabase.co/functions/v1/billy-vision",
     async()=>({}),{name:"scan.jpg",type:"image/jpeg"});
@@ -437,4 +444,37 @@ test("Deferred failure restores the original risk and hides the indeterminate pr
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(h.segment("issue_date").className,/ramp-yellow/);
   assert.equal(h.find("ramp-verification-progress").hidden,true);
+});
+
+
+test("Attachment header follows the current receipt draft rather than the stale extraction snapshot",()=>{
+  const {find,segment,sourceDraft,result,window}=simulate({attachedPayment:true});
+  assert.match(find("ramp-attachment-context").textContent,/Card •••• 1234/);
+  assert.equal(find("ramp-attachment-status").textContent,"Payment date needs confirmation");
+  segment("card_last4").click();
+  find("ramp-edit").click();
+  find("ramp-field-input").value="5678";
+  find("ramp-confirm").click();
+  assert.equal(sourceDraft.card_last4,"5678");
+  assert.match(find("ramp-attachment-context").textContent,/Card •••• 5678/);
+  assert.equal(result.invoice.card_last4,"1234");
+  assert.equal(result.related_group.children[0].payment.card_last4,"1234");
+  for(const path of ["issue_date","payment_date"]){
+    segment(path).click();
+    find("ramp-edit").click();
+    find("ramp-field-input").value="2026-12-02";
+    find("ramp-confirm").click();
+  }
+  assert.equal(sourceDraft.issue_date,"2026-12-02");
+  assert.equal(sourceDraft.payment_date,"2026-12-02");
+  assert.equal(find("ramp-attachment-status").textContent,"Date confirmed · pending approval");
+  assert.ok(window.BillyReview.rampAudit().manual_confirmations.includes("card_last4"));
+});
+test("Editing a receipt does not turn a server payment conflict into a confirmed match",()=>{
+  const {find,segment}=simulate({attachedPayment:true,conflict:true});
+  segment("card_last4").click();
+  find("ramp-edit").click();
+  find("ramp-field-input").value="5678";
+  find("ramp-confirm").click();
+  assert.equal(find("ramp-attachment-status").textContent,"Payment conflict · edits pending approval");
 });
