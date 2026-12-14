@@ -667,9 +667,10 @@
         (value.level==="red"||value.level==="yellow")&&!humanReviewed.has(path));
       // Each flagged field is explicitly resolved by the operator; no second model call.
       finish.hidden=!readyToApprove();
-      finish.disabled=busy;
+      finish.disabled=busy||approvalStarted;
+      finish.textContent=approvalStarted?"Saving approval…":"Approve & continue";
       if(categorySelect){categorySelect.disabled=busy||approvalStarted;categorySelect.classList.toggle("ramp-category-pending",!reviewedCategory);}
-      if(busy)feedback.textContent="Saving approved document…";
+      if(busy||approvalStarted)feedback.textContent="Saving approval · please keep this review open.";
       else if(groupBlocked)feedback.textContent=result.parent_document_id?"Approve and archive the parent first.":"Resolve attachment processing before approval; reopen this review.";
       else if(categoryAllowed&&!reviewedCategory)feedback.textContent="Select an expense category (or Unassigned) before approval.";
       else if(needsReview.length)
@@ -758,7 +759,7 @@
       }
     }
     function openEditor(path){
-      if(busy||!state.has(path))return;
+      if(busy||approvalStarted||!state.has(path))return;
       selected=path;
       const entry=state.get(path);
       const missing=!substantive(valueAt(doc,path));
@@ -981,21 +982,32 @@
         "Corrected and verified by operator.":"Confirmed by operator; visual AI agreement is not claimed."});
       nextAttention(path);
     });
-    finish.addEventListener("click",()=>{
-      if(!readyToApprove())return;
-      const oldButton=advanced.querySelector(".review-approve");
-      if(!oldButton){feedback.textContent="Approval control is unavailable.";return;}
-      approvalStarted=true;
-      finish.disabled=true;
-      oldButton.click();
-      // Existing approval routine emits billy:document-approved after the server confirms.
-      // A failed request leaves the operator here with the complete advanced error.
+    finish.addEventListener("click",async()=>{
+      if(approvalStarted||!readyToApprove())return;
+      const submit=window.BillyReview.submitReview;
+      if(typeof submit!=="function"){feedback.textContent="Approval control is unavailable. Reopen this review.";return;}
+      approvalStarted=true;paint();
+      try{
+        const saved=await submit();
+        if(saved===true||!reviewActive||!root.contains(compact))return;
+        // A server error normally already emits approval-failed. Recover
+        // even if submission was blocked before it could emit that event.
+        if(approvalStarted){
+          approvalStarted=false;paint();
+          feedback.textContent="Approval did not start or complete. Your corrections remain in this review.";
+        }
+      }catch(error){
+        if(!reviewActive||!root.contains(compact))return;
+        approvalStarted=false;paint();
+        feedback.textContent="Approval failed: "+(error.message||"Unknown error");
+      }
     });
     toggleEvidence.addEventListener("click",()=>{
       evidence.hidden=!evidence.hidden;
       toggleEvidence.textContent=evidence.hidden?"Show original document and colored regions":"Hide original document";
     });
     window.addEventListener("billy:approval-failed",event=>{
+      if(!reviewActive||!root.contains(compact)||(event.detail?.extractionId&&event.detail.extractionId!==result.extraction_id))return;
       const message=String(event.detail?.message||"Approval failed.");
       approvalStarted=false;
       paint();feedback.textContent=message;
