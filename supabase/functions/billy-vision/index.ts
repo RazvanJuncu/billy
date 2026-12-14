@@ -230,6 +230,7 @@ const INSTRUCTIONS =
   "Extract card_last4 ONLY when exactly four trailing card digits are visibly attributable to a MASKED CARD NUMBER "+
   "and NOT to a terminal ID, invoice number, bank account, date, reference or full unmasked PAN. "+
   "Return digits only (for example 2212); return null if partially legible, multiple cards conflict or uncertain. "+
+  "For faded or rotated POS receipts read the printed labels and digits independently; French No AUTO / N° AUTO / AUTORISATION belongs to authorization_code, not transaction_reference. Read explicit TPE / terminal identifiers, explicitly labelled merchant establishment identifiers and reference / RRN fields independently; do not relabel an unlabelled number or a masked card number as a transaction reference. A city or language alone is not printed merchant_country. DEBIT is a transaction type, not proof of approval. " +
   "Card brand, authorization_code and transaction_reference are distinct, and only if actually printed. Across every receipt/invoice profile, inspect integrated POS sections on the same continuous paper, capturing transaction_time, authorization_code, terminal_id, explicitly labelled merchant_identifier, transaction_reference (RRN if printed), bank_reference and pos_transaction_number separately with tight evidence regions. Do not copy data from separate overlaid papers. Capture fiscal_disclaimer as the exact printed wording (e.g. NO FINANCIAL VALUE, NON-FISCAL RECEIPT) only if explicit; this is not a VAT exemption. Never store account numbers or full PANs in fields or evidence. "+
   "Return transaction_status only when the SAME PRIMARY document explicitly shows PAID, APPROVED, SUCCESS, or a completed named-account debit (debited, not settled), "+
   "COMPLETED, DECLINED, REFUNDED, VOIDED or REVERSED; use transaction_type for a standalone DEBIT or CREDIT marker, never transaction_status. Do not infer PAID from "+
@@ -1398,13 +1399,13 @@ function dateLayoutBox(b){
 function weekdayIndex(text){
   const key=String(text??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase().replace(/\.$/,"");
   const groups=[
-    ["sunday","dimanche","duminica","sonntag","domenica","domingo","zondag","pazar","niedziela"],
-    ["monday","lundi","luni","montag","lunedi","lunes","segunda-feira","maandag","pazartesi","poniedzialek"],
-    ["tuesday","mardi","marti","dienstag","martedi","martes","terca-feira","dinsdag","sali","wtorek"],
-    ["wednesday","mercredi","miercuri","mittwoch","mercoledi","miercoles","quarta-feira","woensdag","carsamba","sroda"],
-    ["thursday","jeudi","joi","donnerstag","giovedi","jueves","quinta-feira","donderdag","persembe","czwartek"],
-    ["friday","vendredi","vineri","freitag","venerdi","viernes","sexta-feira","vrijdag","cuma","piatek"],
-    ["saturday","samedi","sambata","samstag","sonnabend","sabato","sabado","zaterdag","cumartesi","sobota"]
+    ["sunday","sun","dimanche","dim","duminica","sonntag","domenica","domingo","zondag","pazar","niedziela"],
+    ["monday","mon","lundi","lun","luni","montag","lunedi","lunes","segunda-feira","maandag","pazartesi","poniedzialek","poniedziałek"],
+    ["tuesday","tue","tues","mardi","marti","dienstag","martedi","martes","terca-feira","dinsdag","sali","salı","wtorek"],
+    ["wednesday","wed","mercredi","merc","miercuri","mittwoch","mercoledi","miercoles","quarta-feira","woensdag","carsamba","sroda"],
+    ["thursday","thu","thurs","jeudi","jeu","joi","donnerstag","giovedi","jueves","quinta-feira","donderdag","persembe","czwartek"],
+    ["friday","fri","vendredi","ven","vineri","freitag","venerdi","viernes","sexta-feira","vrijdag","cuma","piatek"],
+    ["saturday","sat","samedi","sam","sambata","samstag","sonnabend","sabato","sabado","zaterdag","cumartesi","sobota"]
   ];
   const index=groups.findIndex(g=>g.includes(key));
   return index<0?null:index;
@@ -2181,7 +2182,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     }
   }
   if(["payment_slip","taxi_receipt","generic_receipt","parking_receipt","crew_expense_receipt","other_expense","catering_bill","hotel_bill","pax_gifts_receipt","city_tax_receipt"].includes(profile))for(const path of ["issue_date","service_date"]){
-    if(fields[path]?.status!=="ambiguous")continue;
+    if(fields[path]?.status!=="ambiguous"||regions.some(r=>r.field_path===path&&(r.weekday_marker!=null||r.date_layout!=null)))continue;
     const suggestion=paymentDateSuggestion(document,regions,language,path);
     if(suggestion){
       const reason="Suggested "+suggestion.value+" ("+suggestion.reason+"). Confirm date order before approval.";
@@ -2297,7 +2298,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   let tax_arithmetic=null;
   if(type==="invoice"&&["generic_invoice","fuel_invoice","handling_invoice","catering_bill","aircraft_supplies_invoice"].includes(profile)&&
     !String(document.vat_total??"").trim()&&currency&&typeof values.subtotal==="number"&&values.subtotal>0&&
-    typeof values.grand_total==="number"&&Math.round(values.subtotal*100)===Math.round(values.grand_total*100)&&
+    typeof values.grand_total==="number"&&values.subtotal===values.grand_total&&
     dateEvidenceClear(regions,"subtotal",document.subtotal)&&dateEvidenceClear(regions,"grand_total",document.grand_total)){
     const a=regions.find(r=>r.field_path==="subtotal"),b=regions.find(r=>r.field_path==="grand_total");
     if(a&&b&&dateLayoutBox(a.box_2d)&&dateLayoutBox(b.box_2d)&&a.page===b.page&&
@@ -9038,6 +9039,24 @@ function intakeGroupPreview(parent,child){
       payment.suggested_date_basis="Same-source charge and payment evidence, matching currency and amount, compatible printed date."+(merchant.status==="supporting_token_overlap"?" Distinctive printed merchant/location tokens also agree.":" Merchant identity not independently established.")+" Confirm actual transaction date.";
     }
   }
+  // A weekday-backed invoice date can assist an attached POS review even when
+  // payment success is not printed. This is explicitly advisory, never a proof
+  // that payment happened on the invoice date or that it was successful.
+  if(candidate==="needs_review"&&invoice&&payment&&!payment.suggested_date&&parent?.id===child?.parent_document_id&&
+    invoice.issue_date&&!payment.issue_date&&invoice.amount>0&&invoice.amount===payment.amount&&
+    invoice.currency&&invoice.currency===payment.currency&&/^(?:d[ée]bit)$/i.test(String(payment.transaction_type||"").trim())){
+    const pd=parent.extracted_data||{},cd=child.extracted_data||{};
+    const pn=parent.review_metadata?.normalization?.extracted?.fields?.issue_date;
+    if(pn?.resolution==="explicit_printed_weekday"&&pn.value===invoice.issue_date&&
+      (!pd.payment_date||pd.payment_date===pd.issue_date)&&String(pd.issue_date??"").trim()===String(cd.issue_date??"").trim()&&
+      attachedMerchantCorroboration(parent,child).status==="supporting_token_overlap"&&
+      explicitWeekdayDate(pd,parent.regions_data||[],"issue_date")?.value===invoice.issue_date&&
+      familyDateSuggestion(child,"issue_date",invoice.issue_date)){
+      payment.suggested_date=invoice.issue_date;
+      payment.date_suggestion_only=true;
+      payment.suggested_date_basis="Attached receipt has the same printed date digits, merchant, amount and currency as the weekday-verified invoice. Confirm the actual POS date; payment outcome remains unverified.";
+    }
+  }
   return {invoice,payment,candidate};
 }
 async function intakeGroupContext(principal,job,record){
@@ -9098,7 +9117,7 @@ function familyDateSuggestion(record,path,anchor){
   const raw=String(record.extracted_data?.[path]??"").trim(),regions=record.regions_data||[];
   const field=record.review_metadata?.normalization?.extracted?.fields?.[path];
   if(field?.status!=="ambiguous"||String(field.raw??"").trim()!==raw||
-     !dateEvidenceClear(regions,path,raw)||regions.some(r=>r.field_path===path&&r.date_layout!=null))return null;
+     !dateEvidenceClear(regions,path,raw)||regions.some(r=>r.field_path===path&&(r.date_layout!=null||r.weekday_marker!=null)))return null;
   const m=raw.match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
   if(!m||(m[4].length===2&&+m[4]>49))return null;
   const y=m[4].length===2?"20"+m[4]:m[4];
@@ -9116,7 +9135,7 @@ function familyDateProof(record,path,anchorId,value,rule){
 }
 function paymentFamilyDateProofs(parent,child,preview){
   const date=preview?.payment?.suggested_date;
-  if(!date||!parent?.id||child?.parent_document_id!==parent.id||
+  if(preview?.payment?.date_suggestion_only||!date||!parent?.id||child?.parent_document_id!==parent.id||
      preview?.payment?.merchant_corroboration?.status!=="supporting_token_overlap")return [];
   const pd=parent.extracted_data||{},cd=child.extracted_data||{};
   const pn=parent.review_metadata?.normalization?.[parent.state==="approved"?"approved":"extracted"]?.values||{};
