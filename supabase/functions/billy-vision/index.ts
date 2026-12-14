@@ -8942,7 +8942,12 @@ async function intakeSupportingEstimates(principal,job,record){
     for(const c of candidates){
       if(!c.date_suggestions||pairs.filter(p=>p.invoice_id===c.invoice_id||p.estimate_id===c.estimate_id).length!==1)continue;
       const proofs=estimateFamilyDateProofs(family.find(r=>r.id===c.invoice_id),family.find(r=>r.id===c.estimate_id),c);
-      if(proofs.length){c.date_proofs=proofs;if(proofs.some(p=>p.field_path==="service_date"||p.field_path==="issue_date"))c.status="proposed";}
+      if(proofs.length){
+        c.date_proofs=proofs;
+        const estimate=family.find(r=>r.id===c.estimate_id);
+        const required=estimate?.extracted_data?.service_date?"service_date":"issue_date";
+        if(proofs.some(p=>p.field_path===required))c.status="proposed";
+      }
     }
   }
   return candidates;
@@ -9039,7 +9044,8 @@ async function intakeReviewDetail(principal,id){
   const related_group=await intakeGroupContext(principal,job,record);
   let supporting_estimates=[];
   try{supporting_estimates=await intakeSupportingEstimates(principal,job,record);}catch{/* Advisory only; do not interrupt review. */}
-  // Only a review suggestion: no persistence or automatic financial approval.
+  // Rebuild effective normalized dates from original family evidence. This
+  // does not change the stored OCR or authorize any accounting entry.
   const familyResolution=await intakeFamilyResolution(principal,job,record,related_group,supporting_estimates);
   const normalized=familyResolution?.normalized||structuredClone(meta.normalization?.extracted||null);
   const relatedPayment=related_group?.children?.find(c=>c.id===id)?.payment;
