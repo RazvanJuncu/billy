@@ -6575,9 +6575,53 @@ async function financialEvidenceRows(principal){
   }
   return {rows,partial:true};
 }
-// Stage 3B.1: suggestions ONLY for two independent approved uploads.
-// No fuzzy matching, guessed vendors, model confidence or automatic links.
-// Both sides must be unique in the current complete financial snapshot.
+// Suggestions ONLY for independent approved uploads. A service day is
+// independent of invoice issuance; an explicit payment day takes precedence.
+// No edit-distance matching, guessed dates or automatic links.
+function crossPhotoDateEvidence(expense,payment){
+  const payDoc=payment.reviewed_data||{},payNorm=payment.review_metadata?.normalization?.approved||{};
+  const hasPaymentDay=Boolean(payDoc.payment_date||payNorm.values?.payment_date);
+  const payKey=hasPaymentDay?"payment_date":"issue_date";
+  if(["ambiguous","invalid"].includes(payNorm.fields?.[payKey]?.status))return null;
+  const day=financialDay(payment);
+  if(!day||!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;
+  if(hasPaymentDay){
+    const explicit=canonicalDate(payNorm.values?.payment_date||payDoc.payment_date);
+    if(explicit.status!=="ok"||explicit.value!==day)return null;
+  }
+  const doc=expense.reviewed_data||{},norm=expense.review_metadata?.normalization?.approved||{};
+  const dateFor=key=>{
+    const v=norm.values?.[key];
+    if(norm.fields?.[key]?.status==="ambiguous"||norm.fields?.[key]?.status==="invalid")return null;
+    const raw=v||doc[key];
+    if(!raw)return null;
+    const result=canonicalDate(raw);
+    return result.status==="ok"&&/^\d{4}-\d{2}-\d{2}$/.test(result.value)?result.value:null;
+  };
+  if(doc.payment_date||norm.values?.payment_date){
+    return dateFor("payment_date")===day?{day,basis:"explicit_payment_date"}:null;
+  }
+  if(dateFor("service_date")===day)return {day,basis:"service_date"};
+  if(financialDay(expense)===day)return {day,basis:"invoice_date"};
+  return null;
+}
+function crossPhotoVendorEvidence(expense,payment){
+  const a=vendorKey(assistantValue(expense,"vendor")),b=vendorKey(assistantValue(payment,"vendor"));
+  if(!a||!b)return null;
+  if(a===b)return "exact";
+  // A short merchant brand can omit a legal suffix and a generic SERVICES
+  // descriptor. Only compare the complete remaining multiword brand.
+  // Never strip arbitrary words, locations, branches or merchant numbers.
+  const brand=s=>s.replace(/[.,]/g," ").replace(/\s+/g," ").trim()
+    .replace(/\s+(?:GMBH|AG|SRL|S R L|SA|S A|LTD|LIMITED|LLC|INC|PLC|BV|NV)$/i,"").trim()
+    .replace(/\s+SERVICES$/i,"").trim();
+  const x=brand(a),y=brand(b);
+  // One side must actually be the short brand. Two different registered
+  // legal names do not become equivalent merely by dropping their suffixes.
+  if(x===y&&(a===x||b===x)&&x.length>=8&&/^[\p{L}\p{N}]+(?:[\s-]+[\p{L}\p{N}]+)+$/u.test(x)&&
+     x.split(/\s+/).length>=2)return "legal_name_variant";
+  return null;
+}
 function crossPhotoCandidate(expense,payment){
   if(!expense||!payment||expense.state!=="approved"||payment.state!=="approved"||
      expense.parent_document_id||payment.parent_document_id||
@@ -6592,22 +6636,27 @@ function crossPhotoCandidate(expense,payment){
   if(!expenseAmount||!paymentAmount||expenseAmount.minor<=0||
      expenseAmount.minor!==paymentAmount.minor||
      expenseAmount.currency!==paymentAmount.currency)return null;
-  const expenseDate=financialDay(expense),paymentDate=financialDay(payment);
-  if(!expenseDate||!paymentDate||expenseDate!==paymentDate)return null;
-  const vendor=vendorKey(assistantValue(expense,"vendor"));
-  if(!vendor||vendor!==vendorKey(assistantValue(payment,"vendor")))return null;
+  const dates=crossPhotoDateEvidence(expense,payment);
+  const vendor=crossPhotoVendorEvidence(expense,payment);
+  if(!dates||!vendor)return null;
+  const expenseDate=dates.day,paymentDate=dates.day;
+  // Conflicting verified operational identity is contrary evidence.
+  for(const key of ["registration","flight","airport"]){
+    const a=assistantValue(expense,key),b=assistantValue(payment,key);
+    if(a&&b&&a!==b)return null;
+  }
   const outcome=financialTransactionStatus(payment);
   if(outcome==="failed")return null;
   return {
     expense_document_id:expense.id,payment_document_id:payment.id,
     owner_id:expense.created_by,vendor:assistantValue(expense,"vendor"),
-    expense_date:expenseDate,payment_date:paymentDate,
+    expense_date:expenseDate,payment_date:paymentDate,date_basis:dates.basis,vendor_basis:vendor,
     currency:expenseAmount.currency,amount_minor:expenseAmount.minor,
     payment_result:outcome==="confirmed"?"confirmed":"unverified",
-    evidence:{version:"1.1",relation:"separate_uploads",same_photo:false,
-      source_hashes_different:true,vendor_exact:true,amount_equal:true,
-      currency_equal:true,date_equal:true,date:expenseDate,
-      unique_candidate:true,operator_confirmed_relation:true}
+    evidence:{version:"1.2",relation:"separate_uploads",same_photo:false,
+      source_hashes_different:true,vendor_exact:vendor==="exact",vendor_basis:vendor,amount_equal:true,
+      currency_equal:true,date_equal:true,date:expenseDate,date_basis:dates.basis,
+      unique_candidate:true,operator_confirmed_relation:false}
   };
 }
 function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[]){
@@ -6637,7 +6686,7 @@ function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[]){
     paymentCounts.get(row.payment_document_id)===1);
 }
 async function crossPhotoSnapshot(principal){
-  const [{rows,partial},proofs,active,revoked]=await Promise.all([
+  const [{rows,partial},proofs,active,revoked,allocations]=await Promise.all([
     assistantRows(principal),financialEvidenceRows(principal),
     database(principal,"GET","billy_financial_links",{
       select:"expense_document_id,payment_document_id",
@@ -6646,15 +6695,19 @@ async function crossPhotoSnapshot(principal){
     database(principal,"GET","billy_financial_links",{
       select:"expense_document_id,payment_document_id",
       organization_id:"eq."+principal.organization_id,state:"eq.revoked",limit:"500"
+    }),
+    database(principal,"GET","billy_financial_allocations",{
+      select:"expense_document_id,method,amount_minor",organization_id:"eq."+principal.organization_id,state:"eq.active",limit:"500"
     })
   ]);
-  if(partial||proofs.partial||active.length>=500||revoked.length>=500)
+  if(partial||proofs.partial||active.length>=500||revoked.length>=500||allocations.length>=500)
     return {complete:false,suggestions:[]};
   const today=assistantDay();
   const canonical=financialOperations(rows,proofs.rows,active,today,principal.user_id);
   if(canonical.records_truncated)return {complete:false,suggestions:[]};
   return {complete:true,
-    suggestions:crossPhotoSuggestions(canonical.canonical,proofs.rows,active,revoked)};
+    suggestions:crossPhotoSuggestions(canonical.canonical,proofs.rows,active,revoked)
+      .filter(s=>!allocations.some(a=>a.expense_document_id===s.expense_document_id&&a.method!=="on_account"&&Number(a.amount_minor)>0))};
 }
 
 async function financialReview(req,principal){
@@ -6723,7 +6776,14 @@ async function financialLinksFor(principal,recordId){
       vendor:String(other?.reviewed_data?.supplier_name||"").slice(0,120),
       card_last4:financialCardLast4(other),
       transaction_status:financialTransactionStatus(other),
-      date:financialDay(other)
+      date:financialDay(other),
+      service_date:other?.review_metadata?.normalization?.approved?.values?.service_date||null,
+      operational_context:other?.state==="approved"&&link.payment_document_id===recordId?{
+        aircraft_registration:assistantValue(other,"registration")||null,
+        flight_number:assistantValue(other,"flight")||null,
+        airport:assistantValue(other,"airport")||null,
+        source_document_id:other.id,source:"linked_approved_expense"
+      }:null
     }};
   });
 }
@@ -7104,20 +7164,101 @@ async function sharedTicketPaymentFor(principal,id){
   ]);
   return links.length||allocations.length?null:proposal;
 }
+// Invoice collection status is an operator workflow, not an extracted field,
+// a payment outcome or authorization to email a vendor.
+function invoiceRequestEligible(record){
+  return record?.state==="approved"&&!record.parent_document_id&&
+    record.document_type==="invoice"&&financialProfile(record)!=="fuel_release";
+}
+async function invoiceRequestStatus(principal,id){
+  const record=(await database(principal,"GET","document_records",{
+    select:"id,state,parent_document_id,document_type,created_by,review_metadata",
+    organization_id:"eq."+principal.organization_id,id:"eq."+id,limit:"1"
+  }))[0];
+  if(!invoiceRequestEligible(record))return null;
+  try{
+    const rows=await database(principal,"GET","billy_invoice_request_current",{
+      select:"state,actor_id,created_at",organization_id:"eq."+principal.organization_id,
+      document_id:"eq."+id,limit:"1"
+    });
+    return {state:rows[0]?.state||"unassessed",updated_at:rows[0]?.created_at||null,
+      can_update:canReviewIntake(principal)};
+  }catch{return {state:"unavailable",can_update:false};}
+}
+async function invoiceRequestUpdate(req,principal){
+  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
+  let input;
+  try{
+    const raw=await req.text();if(raw.length>250)throw Error("Too large");
+    input=JSON.parse(raw);
+  }catch{return error("Invalid invoice request update.",400);}
+  if(!input||typeof input!=="object"||Array.isArray(input)||
+    Object.keys(input).sort().join(",")!=="document_id,state"||
+    !UUID_FORMAT.test(input.document_id||"")||
+    !["to_request","requested","received","not_required"].includes(input.state))
+    return error("Invalid invoice request state.",400);
+  const scope={organization_id:"eq."+principal.organization_id,id:"eq."+input.document_id,limit:"1"};
+  const row=(await database(principal,"GET","document_records",{
+    select:"id,state,parent_document_id,document_type,review_metadata",...scope
+  }))[0];
+  if(!invoiceRequestEligible(row))return error("An approved standalone expense or payment document is required.",409);
+  const current=await invoiceRequestStatus(principal,row.id);
+  if(!current||current.state==="unavailable")return error("Invoice request tracking unavailable.",503);
+  if(current.state===input.state)return json({saved:true,state:input.state});
+  // Record exactly what the reviewer selected. Neither linking a POS nor
+  // uploading another document closes an invoice collection request.
+  try{
+    const saved=await database(principal,"POST","billy_invoice_request_events",{select:"id"},{
+      organization_id:principal.organization_id,document_id:row.id,
+      actor_id:principal.user_id,state:input.state
+    });
+    if(saved.length!==1)return error("Could not save invoice request status.",409);
+    return json({saved:true,state:input.state});
+  }catch{return error("Could not save invoice request status.",409);}
+}
+async function invoiceRequestAttention(principal,roots,proofs){
+  try{
+    const rows=await database(principal,"GET","billy_invoice_request_current",{
+      select:"document_id,state,created_at",organization_id:"eq."+principal.organization_id,
+      state:"in.(to_request,requested)",order:"created_at.asc",limit:"500"
+    });
+    const byId=new Map([...roots,...proofs].map(r=>[r.id,r]));
+    return {partial:rows.length>=500,items:rows.flatMap(r=>{
+      const record=byId.get(r.document_id);
+      if(!record||record.state!=="approved"||record.parent_document_id)return [];
+      return [{id:r.document_id,kind:"invoice_request",vendor:assistantValue(record,"vendor")||"Unassigned",
+        issues:[r.state==="requested"?"invoice_requested":"invoice_to_request"],state:r.state,
+        can_review:canReviewIntake(principal),updated_at:r.created_at}];
+    })};
+  }catch{return {partial:true,items:[]};}
+}
 async function financialGet(principal,req){
   const id=new URL(req.url).searchParams.get("record_id");
   if(id!==null){
     if(!UUID_FORMAT.test(id))return error("Invalid financial document ID.",400);
     const links=await financialLinksFor(principal,id);
     if(links===null)return error("Financial document not found.",404);
-    const suggested_link=links.length?null:await financialSuggestion(principal,id);
+    let suggested_link=links.length?null:await financialSuggestion(principal,id);
+    if(!links.length&&!suggested_link){
+      try{
+        const snapshot=await crossPhotoSnapshot(principal);
+        const match=snapshot.complete?snapshot.suggestions.find(s=>
+          s.owner_id===principal.user_id&&(s.expense_document_id===id||s.payment_document_id===id)):null;
+        if(match)suggested_link={expense_document_id:match.expense_document_id,payment_document_id:match.payment_document_id,
+          owner_id:match.owner_id,proof:match};
+      }catch{/* Optional cross-upload proposal must never break document viewing. */}
+    }
+    const invoice_request=await invoiceRequestStatus(principal,id);
     let shared_payment_proposal=null;
     if(!links.length){try{shared_payment_proposal=await sharedTicketPaymentFor(principal,id);}catch{/* Optional proposal must never break existing payment review. */}}
-    return json({links,shared_payment_proposal,suggested_link:suggested_link?{
+    return json({links,invoice_request,shared_payment_proposal,suggested_link:suggested_link?{
       expense_document_id:suggested_link.expense_document_id,
       payment_document_id:suggested_link.payment_document_id,
       currency:suggested_link.proof.currency,
-      amount_minor:suggested_link.proof.amount_minor
+      amount_minor:suggested_link.proof.amount_minor,
+      relation:suggested_link.proof.evidence?.relation||"attached_document",
+      date_basis:suggested_link.proof.date_basis||null,
+      vendor_basis:suggested_link.proof.vendor_basis||null
     }:null});
   }
   const [{rows,partial},proofs]=await Promise.all([
@@ -7158,7 +7299,9 @@ async function financialGet(principal,req){
   const audit=await financialAuditEvents(principal,ops.canonical);
   const integrity=financialIntegrityReport(ops,proofs.rows,links,audit,
     incomplete||allocationsPartial);
-  return json({trend:ops.trend,ledger:ops.ledger,attention:ops.attention,
+  const requestQueue=await invoiceRequestAttention(principal,rows,proofs.rows);
+  return json({trend:ops.trend,ledger:ops.ledger,attention:[...requestQueue.items,...ops.attention],
+    invoice_requests:{count:requestQueue.items.length,partial:requestQueue.partial},
     operational_counts:ops.counts,integrity,match_suggestions:safeSuggestions,
     reconciliation,linked_payments:links,counts:{
       linked:links.length,confirmed:links.filter(x=>x.payment_result==="confirmed").length,
@@ -9764,14 +9907,14 @@ async function handleVisionRequest(req){
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
   // Match only known routes regardless of which valid prefix the edge runtime preserves.
-  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
+  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/invoice-request","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
   const suffix=routes.find(route=>path===route||path.endsWith("/billy-vision"+route));
   if(!suffix)return error("Not found.",404);
   if(suffix==="/api/vision/background-run"||suffix==="/api/vision/intake-run"){
     if(req.method!=="POST")return error("Method not allowed.",405);
     try{return await backgroundWorker(req,suffix==="/api/vision/intake-run");}catch{return error("Background worker unavailable.",503);}
   }
-  if(req.method!==(suffix==="/api/vision/intake"&&req.method==="POST"||suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
+  if(req.method!==(suffix==="/api/vision/intake"&&req.method==="POST"||suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/invoice-request"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
   try{
     const authStarted=(typeof performance==="undefined"?Date.now():performance.now());
     const principal=await trusted(req);
@@ -9793,6 +9936,7 @@ async function handleVisionRequest(req){
     if(suffix==="/api/vision/financial-review")return financialReview(req,principal);
     if(suffix==="/api/vision/financial-link")return financialLink(req,principal);
     if(suffix==="/api/vision/financial-unlink")return financialUnlink(req,principal);
+    if(suffix==="/api/vision/invoice-request")return invoiceRequestUpdate(req,principal);
     if(suffix==="/api/vision/health")return json({
       status:"online",provider:"gemini",model:MODEL,configured:!!providerKey(),
       deployment_version:visionDeploymentVersion(),

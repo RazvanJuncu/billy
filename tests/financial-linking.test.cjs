@@ -192,7 +192,7 @@ test("Stage 3B.1 matches independent uploads only with exact monetary, date and 
   assert.equal(match.currency,"EUR");
   assert.equal(match.amount_minor,36720);
   assert.equal(match.owner_id,"operator-1");
-  assert.equal(match.evidence.operator_confirmed_relation,true);
+  assert.equal(match.evidence.operator_confirmed_relation,false);
   assert.equal(x.crossCandidate(invoice,{...slip,source_sha256:invoice.source_sha256}),null,
     "Copies of a photo cannot masquerade as separate sources");
   assert.equal(x.crossCandidate(invoice,{...slip,parent_document_id:INVOICE}),null);
@@ -331,4 +331,88 @@ test("Romanian approved transaction wording confirms a reviewed POS payment, wit
  child.reviewed_data.transaction_type="Vanzare";
  child.reviewed_data.transaction_status="DEBIT";
  assert.equal(x.match(parent,child).payment_result,"unverified");
+});
+
+
+test("Independent POS matches a unique bill on the service date and a narrow legal-name variant",()=>{
+  const x=mount(),invoice=record(INVOICE,"handling_invoice","1247.16","EUR","2026-11-26"),
+    slip=record(PAYMENT,"payment_slip","1247.16","EUR","2026-12-02");
+  slip.source_sha256="b".repeat(64);
+  invoice.reviewed_data.supplier_name="Jet Aviation Services GmbH";
+  invoice.reviewed_data.service_date="2026-12-02";
+  invoice.review_metadata.normalization.approved.values.service_date="2026-12-02";
+  slip.reviewed_data.supplier_name="Jet Aviation";
+  slip.reviewed_data.transaction_status="Approved";
+  const match=x.crossCandidate(invoice,slip);
+  assert.equal(match.date_basis,"service_date");
+  assert.equal(match.vendor_basis,"legal_name_variant");
+  assert.equal(match.amount_minor,124716);
+  assert.equal(match.evidence.operator_confirmed_relation,false);
+  assert.equal(match.payment_result,"confirmed");
+  assert.equal(x.crossSuggestions([invoice],[slip],[]).length,1);
+  const duplicate={...invoice,id:id("d"),source_sha256:"d".repeat(64)};
+  assert.equal(x.crossSuggestions([invoice,duplicate],[slip],[]).length,0);
+  slip.reviewed_data.supplier_name="Jet Aviation Services AG";
+  assert.equal(x.crossCandidate(invoice,slip),null);
+  slip.reviewed_data.supplier_name="Jet Aviation Munich";
+  assert.equal(x.crossCandidate(invoice,slip),null);
+  slip.reviewed_data.supplier_name="Jet Aviation";
+  invoice.reviewed_data.payment_date="2026-12-03";
+  assert.equal(x.crossCandidate(invoice,slip),null);
+  delete invoice.reviewed_data.payment_date;
+  slip.review_metadata.normalization.approved.fields.issue_date={status:"ambiguous"};
+  assert.equal(x.crossCandidate(invoice,slip),null);
+});
+test("Invoice requests are audited independently from payment links and remain explicit",async()=>{
+  const block=source.slice(source.indexOf("function invoiceRequestEligible("),source.indexOf("async function financialGet("));
+  const rows=[],invoice=record(INVOICE,"handling_invoice"),other=record(PAYMENT,"payment_slip");
+  const ctx={UUID_FORMAT:/^[a-f0-9-]{36}$/,canReviewIntake:p=>p.role==="owner"||p.role==="reviewer",
+    financialProfile:r=>r.review_metadata.classification.profile,assistantValue:r=>r.reviewed_data.supplier_name,
+    json:data=>data,error:(detail,status)=>({detail,status}),
+    database:async(p,method,table,q,body)=>{
+      assert.equal(p.organization_id,"team-1");
+      if(table==="document_records"){
+        assert.equal(q.organization_id,"eq.team-1");
+        return [invoice,other].filter(r=>r.id===q.id.slice(3));
+      }
+      if(table==="billy_invoice_request_current"){
+        assert.equal(q.organization_id,"eq.team-1");
+        const latest=[...new Map(rows.map(r=>[r.document_id,r])).values()];
+        return q.document_id?latest.filter(r=>r.document_id===q.document_id.slice(3)):latest.filter(r=>["to_request","requested"].includes(r.state));
+      }
+      if(table==="billy_invoice_request_events"&&method==="POST"){
+        assert.equal(body.organization_id,"team-1");
+        assert.equal(body.actor_id,"operator-1");
+        rows.push({...body,id:rows.length+1,created_at:"2026-12-14T12:00:00Z"});
+        return [rows.at(-1)];
+      }
+      throw Error("Unexpected table "+table);
+    }};
+  const fn=vm.runInNewContext(block+"\n;({invoiceRequestUpdate,invoiceRequestStatus,invoiceRequestAttention})",ctx);
+  const reviewer={...principal,role:"reviewer"};
+  const request=(document_id,state)=>({text:async()=>JSON.stringify({document_id,state})});
+  assert.equal((await fn.invoiceRequestStatus(reviewer,INVOICE)).state,"unassessed");
+  assert.equal((await fn.invoiceRequestUpdate({...request(INVOICE,"to_request")}, {...principal,role:"operator"})).status,403);
+  assert.equal((await fn.invoiceRequestUpdate(request(INVOICE,"to_request"),reviewer)).saved,true);
+  assert.equal((await fn.invoiceRequestUpdate(request(INVOICE,"to_request"),reviewer)).saved,true);
+  assert.equal(rows.length,1);
+  assert.equal((await fn.invoiceRequestAttention(reviewer,[invoice],[other])).items[0].issues[0],"invoice_to_request");
+  assert.equal((await fn.invoiceRequestUpdate(request(INVOICE,"requested"),reviewer)).saved,true);
+  assert.equal((await fn.invoiceRequestAttention(reviewer,[invoice],[other])).items[0].issues[0],"invoice_requested");
+  assert.equal((await fn.invoiceRequestUpdate(request(INVOICE,"received"),reviewer)).saved,true);
+  assert.equal((await fn.invoiceRequestAttention(reviewer,[invoice],[other])).items.length,0);
+  assert.equal(rows.length,3);
+  assert.equal((await fn.invoiceRequestUpdate(request(INVOICE,"invented"),reviewer)).status,400);
+  other.parent_document_id=INVOICE;
+  assert.equal((await fn.invoiceRequestUpdate(request(PAYMENT,"to_request"),reviewer)).status,409);
+});
+test("Invoice request state does not change original accounting or write from the browser",()=>{
+  const migration=read("supabase/migrations/20261214163000_invoice_request_tracking.sql");
+  assert.match(migration,/enable row level security/);
+  assert.match(migration,/revoke all on public\.billy_invoice_request_events from public,anon,authenticated/);
+  assert.match(migration,/foreign key \(organization_id,document_id\)/);
+  assert.match(preview,/Invoice collection/);
+  assert.match(preview,/Billy does not send an email/);
+  assert.match(finance,/invoice_to_request:"Invoice to request"/);
+  assert.match(source,/suffix==="\/api\/vision\/invoice-request"/);
 });

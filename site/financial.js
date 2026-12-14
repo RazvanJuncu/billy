@@ -80,7 +80,9 @@
     missing_amount:"Amount",
     missing_currency:"Currency",
     missing_date:"Document date",
-    unmatched_payment:"Payment needs matching"
+    unmatched_payment:"Payment needs matching",
+    invoice_to_request:"Invoice to request",
+    invoice_requested:"Invoice requested · awaiting receipt"
   };
   const createButton=(name,className,fn)=>{
     const button=make("button",className,name);
@@ -312,7 +314,8 @@
           const detail=make("p","",
             "Separate uploads · "+proposal.vendor+" · "+
             money(proposal.amount_minor,proposal.currency)+" · "+
-            proposal.expense_date+". Matching vendor, amount, currency and date.");
+            proposal.expense_date+" · "+(proposal.date_basis==="service_date"?"Service date":proposal.date_basis==="explicit_payment_date"?"Explicit payment date":"Invoice date")+
+            " matches · "+(proposal.vendor_basis==="legal_name_variant"?"Possible legal-name variant":"Matching vendor")+".");
           const warning=make("p","",
             "Check both originals before linking. A POS slip is evidence, not a second expense.");
           const buttons=make("div","billy-financial-proposal-actions");

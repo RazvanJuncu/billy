@@ -213,6 +213,47 @@
           const payload=await response.json();
           if(overlay!==shade||!Array.isArray(payload.links))return;
           financial.replaceChildren();
+          const request=payload.invoice_request;
+          if(request&&request.state!=="unavailable"){
+            const strip=node("div","billy-preview-financial-row");
+            const copy=node("div","billy-preview-financial-copy");
+            const labels={unassessed:"Not assessed",to_request:"Invoice to request",requested:"Requested · awaiting invoice",received:"Invoice received",not_required:"No invoice required"};
+            copy.append(node("strong","","Invoice collection"),node("small","",labels[request.state]||"Not assessed"));
+            copy.append(node("small","","Independent of payment status. Marking requested records your follow-up; Billy does not send an email."));
+            strip.append(copy);
+            if(request.can_update){
+              const controls=node("div","billy-preview-financial-actions");
+              const select=node("select","billy-preview-financial-action");
+              select.setAttribute("aria-label","Invoice collection status");
+              for(const [value,title] of Object.entries(labels)){
+                const option=node("option","",title);option.value=value;
+                if(value==="unassessed")option.disabled=true;
+                select.append(option);
+              }
+              select.value=request.state;
+              const save=node("button","billy-preview-financial-action","Save");
+              save.type="button";save.disabled=true;
+              select.addEventListener("change",()=>{save.disabled=select.value===request.state||select.value==="unassessed";});
+              const feedback=node("small","","");feedback.setAttribute("role","status");
+              save.addEventListener("click",async()=>{
+                if(select.value==="received"&&!window.confirm("Confirm that the required invoice has actually been received and verified?"))return;
+                save.disabled=true;select.disabled=true;
+                try{
+                  const h=await window.BillyAccounts.sessionHeaders();
+                  const r=await fetch(api+"/api/vision/invoice-request",{
+                    method:"POST",headers:{"Content-Type":"application/json",...h},
+                    body:JSON.stringify({document_id:record.id,state:select.value})
+                  });
+                  const result=await r.json();
+                  if(!r.ok||result.saved!==true)throw Error(result.detail||"Invoice request update failed");
+                  if(overlay===shade)open(record);
+                  void window.BillyFinancial?.refresh?.();
+                }catch(e){feedback.textContent=e.message||"Unable to save";save.disabled=false;select.disabled=false;}
+              });
+              controls.append(select,save,feedback);strip.append(controls);
+            }
+            financial.append(strip);
+          }
           for(const link of payload.links){
             const isExpense=link.expense_document_id===record.id;
             const verified=link.payment_result==="confirmed";
@@ -230,6 +271,14 @@
               verified?"Transaction approved":"Transaction status not independently confirmed"]
               .filter(Boolean).join(" · ");
             label.append(node("small","",detail));
+            if(related.vendor)label.append(node("small","",related.vendor));
+            if(!isExpense&&related.operational_context){
+              const op=related.operational_context;
+              const own=record.reviewed_data||{};
+              const context=[!own.aircraft_registration&&op.aircraft_registration,!own.flight_number&&op.flight_number,
+                !own.airport_icao&&!own.airport&&op.airport].filter(Boolean).join(" · ");
+              if(context)label.append(node("small","","From linked bill: "+context));
+            }
             const actions=node("div","billy-preview-financial-actions");
             if(related.id){
               const jump=node("button","billy-preview-financial-action",
@@ -272,18 +321,22 @@
             strip.append(label,actions);financial.append(strip);
           }
           if(!payload.links.length&&payload.suggested_link&&
-              payload.suggested_link.expense_document_id===record.id){
+              [payload.suggested_link.expense_document_id,payload.suggested_link.payment_document_id].includes(record.id)){
             const proposal=payload.suggested_link;
             const suggestion=node("div","billy-preview-financial-row");
             const text=node("div","billy-preview-financial-copy");
             text.append(node("strong","","Payment evidence available"));
             text.append(node("small","",
               (Number(proposal.amount_minor)/100).toFixed(2)+" "+proposal.currency+
-              " · Same photo, amount, currency and date"));
+              " · "+(proposal.relation==="separate_uploads"?
+                "Separate uploads · "+(proposal.date_basis==="service_date"?"service date":proposal.date_basis==="explicit_payment_date"?"payment date":"invoice date")+" matches · "+
+                (proposal.vendor_basis==="legal_name_variant"?"possible legal-name variant":"matching vendor"):
+                "Same photo, amount, currency and date")));
             const actions=node("div","billy-preview-financial-actions");
             const linkButton=node("button","billy-preview-financial-action","Link payment");
             linkButton.type="button";
             linkButton.addEventListener("click",async()=>{
+              if(proposal.relation==="separate_uploads"&&!window.confirm("Link these separate documents? Verify the original bill and payment slip first."))return;
               linkButton.disabled=true;
               try{
                 const h=await window.BillyAccounts.sessionHeaders();
@@ -298,6 +351,24 @@
                 void window.BillyFinancial?.refresh?.();
               }catch(e){linkButton.disabled=false;linkButton.title=e.message||"Link failed";}
             });
+            if(proposal.relation==="separate_uploads"){
+              const isExpense=proposal.expense_document_id===record.id;
+              const counterpart=isExpense?proposal.payment_document_id:proposal.expense_document_id;
+              const view=node("button","billy-preview-financial-action",isExpense?"Open slip":"Open invoice");
+              view.type="button";
+              view.addEventListener("click",async()=>{
+                view.disabled=true;
+                try{
+                  const h=await window.BillyAccounts.sessionHeaders();
+                  const r=await fetch(api+"/api/vision/assistant-source?record_id="+encodeURIComponent(counterpart),{headers:h,cache:"no-store"});
+                  if(!r.ok)throw Error("Source unavailable");
+                  const result=await r.json();
+                  if(result.record&&overlay===shade)open(result.record);
+                }catch{view.title="Could not open source";}
+                finally{view.disabled=false;}
+              });
+              actions.append(view);
+            }
             actions.append(linkButton);suggestion.append(text,actions);financial.append(suggestion);
           }
           const shared=payload.shared_payment_proposal;
