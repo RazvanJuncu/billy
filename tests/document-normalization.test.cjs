@@ -615,3 +615,43 @@ test("Explicit labelled date boxes resolve clear handwritten digits independentl
   const country={...doc,merchant_country:"Romania"};
   assert.equal(n.convert(country,"fuel_release","fuel_release",[{...region,date_layout:undefined},{field_path:"merchant_country",transcription:"Romania",script_type:"printed",visual_clarity:"clear",alternate_readings:[]}]).values.delivery_date,"2026-12-02");
 });
+
+
+test("Concatenated Romanian quantity words retain literal source and resolve unique grammar",()=>{
+ const n=normalizer();
+ for(const [raw,value] of [["NOUASUTE OPTZECI SI DOI LITRI",982],["OMIESASESUTESAPTEZECISIUNU LITRI.",1671],["douamiitreisuteșidouăzecișicinci litri",2325],["nouăsuteoptzecişidoi litri",982]]){
+   assert.equal(n.words(raw)?.value,value,raw);
+   assert.equal(n.words(raw)?.unit,"L",raw);
+ }
+ for(const raw of ["nouasute nonsense litri","nouasutesute litri","nouasute optzeci si doi kg litri","nouasuteoptzecisi litri"])assert.equal(n.words(raw),null,raw);
+});
+test("Auxiliary written quantity does not block clear independent meter reconciliation; conflicts remain blocking",()=>{
+ const n=normalizer();
+ const doc={meter_start:"87865692",meter_finish:"87866674",meter_difference:"982",delivered_quantity:"982",quantity_unit:"L",fuel_quantity_words:"unclear words"};
+ const region=(field_path,transcription,i)=>({field_path,transcription,page:1,box_2d:[100+i*30,100,120+i*30,200],script_type:"handwritten",visual_clarity:"clear",alternate_readings:[]});
+ const rows=["meter_start","meter_finish","meter_difference","delivered_quantity"].map((p,i)=>region(p,doc[p],i));
+ const convert=(d=doc,r=rows)=>n.convert(d,"fuel_release","fuel_release",r);
+ let out=convert();
+ assert.equal(out.status,"ready");
+ assert.equal(out.fuel.written_quantity_review_optional,true);
+ assert.equal(out.fields.fuel_quantity_words.raw,doc.fuel_quantity_words);
+ assert.equal(out.issues.find(i=>i.field_path==="fuel_quantity_words").requires_review,false);
+ assert.equal(convert({...doc,fuel_quantity_words:"nouasute optzeci si doi litri"}).fuel.written_quantity_status,"consistent");
+ assert.equal(convert({...doc,fuel_quantity_words:"nouasute litri"}).status,"needs_review");
+ assert.equal(convert({...doc,fuel_quantity_words:"nouasute optzeci si doi kg"}).status,"needs_review");
+ assert.equal(convert(doc,rows.slice(0,3)).status,"needs_review");
+ assert.equal(convert({...doc,meter_difference:"981"}).status,"needs_review");
+ assert.equal(convert(doc,rows.map((r,i)=>i===1?{...r,visual_clarity:"slight_uncertainty"}:r)).status,"needs_review");
+ assert.equal(convert(doc,[...rows,{...region("fuel_quantity_words","unclear words",5),alternate_readings:["noua sute litri"]}]).status,"needs_review");
+});
+test("Printed serial preserves leading zeroes only with matching certificate identity",()=>{
+ const n=normalizer(),doc={release_number:"118700",handwritten_entries:[{label:"Document Nr./ Delivery Certificate nr.",transcription:"118700",legibility:"clear"}]};
+ const row={field_path:"release_number",transcription:"Seria ESP nr. 0118700",page:1,box_2d:[10,600,30,850],script_type:"printed",visual_clarity:"clear",alternate_readings:[]};
+ const convert=(d=doc,r=[row])=>n.convert(d,"fuel_release","fuel_release",r);
+ assert.equal(convert().values.release_number,"0118700");
+ assert.equal(convert().fields.release_number.raw,"118700");
+ assert.equal(convert().fields.release_number.resolution,"printed_serial_reference");
+ assert.equal(convert({...doc,handwritten_entries:[{...doc.handwritten_entries[0],transcription:"118701"}]}).status,"needs_review");
+ assert.equal(convert({...doc,release_number:"118701"}).status,"needs_review");
+ assert.equal(convert(doc,[]).values.release_number,"118700");
+});
