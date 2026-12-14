@@ -277,8 +277,8 @@ test("Adaptive is the interactive default, Standard-only, and never handles atta
   assert.match(app,/state\.classificationMode==="adaptive"&&state\.inferenceTier==="standard"/);
   assert.match(html,/id="simpleClassificationMode"/);
   assert.match(server,/timing\.classificationMode=!backgroundJobId&&!form\.has\("parent_document_id"\)&&timing\.serviceTier==="standard"/);
-  assert.match(server,/if\(timing\.liteSawMultiple&&c\.multiple_documents_visible\)/);
-  assert.match(server,/if\(e\?\.priorityRejected\|\|timing\.liteSawMultiple\)throw e/);
+  assert.match(server,/if\(\(timing\.liteSawMultiple\|\|forceNestedCheck\)&&c\.multiple_documents_visible\)/);
+  assert.match(server,/if\(e\?\.priorityRejected\|\|timing\.liteSawMultiple\|\|forceNestedCheck\)throw e/);
 });
 
 

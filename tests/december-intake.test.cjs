@@ -25,7 +25,7 @@ const req=(id=ID,bytes=[255,216,1],name="receipt.jpg")=>{
   form.set("file",new File([Uint8Array.from(bytes)],name,{type:"image/jpeg"}));
   return new Request("https://billy.internal/intake",{method:"POST",body:form});
 };
-function fixture(){
+function fixture(returnInserted=false){
   const rows=new Map(),calls=[];
   const json=(data,status=200)=>Response.json(data,{status});
   const handler=createIntakeHandler({maxBytes:10*1024*1024,json,error:(detail,status)=>json({detail},status),
@@ -33,7 +33,7 @@ function fixture(){
     sha256:b=>crypto.createHash("sha256").update(b).digest("hex"),b64:b=>Buffer.from(b).toString("base64"),
     database:async(p,method,table,q,body,prefer)=>{
       calls.push({p,method,table,q,prefer});
-      if(method==="POST"){if(!rows.has(body.id))rows.set(body.id,{...body,status:"queued",created_at:"2026-12-08"});return [];}
+      if(method==="POST"){if(rows.has(body.id))return [];const saved={...body,status:"queued",created_at:"2026-12-08"};rows.set(body.id,saved);return returnInserted?[Object.fromEntries(q.select.split(",").map(k=>[k,saved[k]]))]:[];}
       return [...rows.values()].filter(r=>Object.entries(q).every(([k,v])=>v.startsWith("eq.")?String(r[k])===v.slice(3):v.startsWith("neq.")?String(r[k])!==v.slice(4):v==="is.null"?r[k]==null:true))
         .map(r=>Object.fromEntries(q.select.split(",").map(k=>[k,r[k]])));
     }});
@@ -41,7 +41,7 @@ function fixture(){
 }
 test("accepts only after exact source is persisted, without extraction",async()=>{
   const {handler,rows,calls}=fixture();const res=await handler(req(),A);
-  assert.equal(res.status,202);assert.deepEqual(await res.json(),{accepted:true,submission_id:ID,status:"queued"});
+  assert.equal(res.status,202);const {intake_timing,...ack}=await res.json();assert.deepEqual(ack,{accepted:true,submission_id:ID,status:"queued"});assert.equal(intake_timing.source_bytes,3);assert.ok(intake_timing.handler_total_ms>=0);
   assert.equal(rows.get(ID).source_b64,"/9gB");assert.equal(rows.get(ID).created_by,A.user_id);
   assert.equal(calls[1].prefer,"resolution=ignore-duplicates,return=representation");
   assert.equal(calls[2].method,"GET");assert.ok(!calls[2].q.select.includes("source_b64"));
@@ -215,15 +215,20 @@ test("PDF preflight keeps single documents intact and atomically stages complete
   const create=vm.runInNewContext(block+"\n;createIntakePdfPreflight",{File,FormData,Request,Response,Uint8Array,atob,Date});
   const bytes=Uint8Array.from([37,80,68,70,45]),job={id:ID,filename:"batch.pdf",lease_token:"lease"};
   let count=1,map={automatic:true,groups:[{first_page:1,last_page:2},{first_page:3,last_page:4}],overlay_pages:[]},calls=[];
-  const preflight=create({loadPdf:async()=>({getPageCount:()=>count,slice:async()=>bytes}),
+  const preflight=create({loadPdf:async()=>({getPageCount:()=>count,slice:async()=>bytes,scanJpeg:async()=>bytes}),
     mapPdf:async()=>Response.json(map),sha256:async()=>"a".repeat(64),b64:()=>"pdf",maxBytes:100,
-    database:async(...args)=>{calls.push(args);return true;}});
+    database:async(...args)=>{calls.push(args);return args[1]==="PATCH"?[{id:ID}]:true;}});
   assert.equal((await preflight(A,job,bytes)).kind,"single");
   count=4;assert.equal((await preflight(A,job,bytes)).kind,"split");assert.equal(calls.length,1);
   assert.equal(calls[0][2],"rpc/billy_split_intake_pdf");assert.equal(calls[0][4].p_children.length,2);
   assert.equal(calls[0][4].p_lease,"lease");
   map.overlay_pages=[2];assert.equal((await preflight(A,job,bytes)).kind,"attention");assert.equal(calls.length,1);
-  map={automatic:true,groups:[{first_page:1,last_page:2}],overlay_pages:[]};
+  count=2;map={automatic:true,groups:[{first_page:1,last_page:1},{first_page:2,last_page:2}],overlay_pages:[1]};
+  assert.equal((await preflight(A,job,bytes)).kind,"split");
+  assert.equal(calls.length,3);assert.equal(calls[1][1],"PATCH");
+  assert.equal(calls[1][4].classification.pdf_layout.overlay_pages[0],1);
+  assert.equal(calls[2][2],"rpc/billy_split_intake_pdf");
+  count=4;map={automatic:true,groups:[{first_page:1,last_page:2}],overlay_pages:[]};
   assert.equal((await preflight(A,job,bytes)).kind,"attention");
   map.groups=[{first_page:1,last_page:4}];assert.equal((await preflight(A,job,bytes)).kind,"single");
 });
@@ -232,17 +237,21 @@ test("confident nested photos stage exact derived children before parent extract
   const create=vm.runInNewContext(block+"\n;createIntakeNestedPlanner",{File,FormData,Request,Response,Uint8Array,atob,Date});
   const box={x1:100,y1:100,x2:400,y2:500},classification={status:"confident",profile:"handling_invoice",expense_category:"handling",multiple_documents_visible:true,nested_documents:[box]};
   const bytes=Uint8Array.from([255,216,1]),calls=[];
+  let pages=1,raster=bytes;
   const stage=create({boxesFor:x=>x,validateProfile:(profile,expense_category)=>({profile,expense_category}),
-    cropImage:async()=>[bytes],sha256:async()=>"a".repeat(64),b64:()=>"jpg",maxBytes:100,
+    cropImage:async(src,mime)=>{assert.equal(mime,"image/jpeg");assert.equal(src,bytes);return [bytes];},sha256:async()=>"a".repeat(64),b64:()=>"jpg",maxBytes:100,
+    loadPdf:async()=>({getPageCount:()=>pages,scanJpeg:async()=>raster}),
     database:async(...args)=>{calls.push(args);return true;}});
   const job={id:ID,filename:"receipt.jpg",source_mime:"image/jpeg",lease_token:"lease"};
   assert.equal((await stage(A,job,bytes,classification)).updated,true);
   assert.equal(calls[0][2],"rpc/billy_stage_intake_nested");
   assert.equal(calls[0][4].p_children.length,1);assert.equal(calls[0][4].p_profile,"handling_invoice");
   assert.equal(await stage(A,{...job,nested_parent_id:ID},bytes,classification),null);
-  assert.equal(await stage(A,{...job,source_mime:"application/pdf"},bytes,classification),null);
+  assert.equal((await stage(A,{...job,source_mime:"application/pdf",batch_id:ID},bytes,classification)).updated,true);
+  pages=2;assert.equal(await stage(A,{...job,source_mime:"application/pdf"},bytes,classification),null);
+  pages=1;raster=null;assert.equal(await stage(A,{...job,source_mime:"application/pdf"},bytes,classification),null);
   assert.equal(await stage(A,job,bytes,{...classification,status:"uncertain"}),null);
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,2);
 });
 
 test("rollout is fail-closed and owner-only testing does not change crew accounts",async()=>{
@@ -517,4 +526,51 @@ test("Pending intelligence refresh fails safely and does not change legacy revie
   const approve=backend.slice(backend.indexOf("async function approve(req"),backend.indexOf("const reviewMetadata=",backend.indexOf("async function approve(req")));
   assert.match(approve,/const warnings=validate\(checked,data.document_type,approvalRegions,/);
   assert.match(approve,/const approvedNormalized=normalizeDocument\(checked,data.document_type,/);
+});
+
+
+test("Only a full-page unrotated JPEG scan may supply PDF overlay coordinates",()=>{
+  const parse=vm.runInNewContext(block+"\n;fullPageJpegName",{});
+  const scanned="q Q q 0 0 1905 2786 re W n /Perceptual ri q 1905 0 0 2786 0 0 cm /Im1 Do Q\nQ";
+  assert.equal(parse(scanned,1905,2786),"Im1");
+  for(const raw of [scanned+" BT (more text) Tj ET",scanned.replace("1905 0 0 2786","1905 0 0 2000"),scanned.replace("/Im1 Do","/Im1 Do /Im2 Do"),scanned.replace("0 0 cm","10 0 cm"),scanned.replace("1905 0 0 2786","0 1905 -2786 0")])
+    assert.equal(parse(raw,1905,2786),null);
+  assert.equal(parse(scanned,1000,2000),null);
+});
+
+test("Fresh durable upload acknowledgement uses insert result; retry still verifies scoped stored identity",async()=>{
+ const {handler,calls}=fixture(true);
+ const first=await handler(req(),A);assert.equal(first.status,202);assert.equal(calls.length,2);
+ assert.ok(!(await first.json()).intake_timing.retry_lookup_ms);
+ assert.equal((await handler(req(),A)).status,202);assert.equal(calls.length,5);
+ assert.equal((await handler(req(),B)).status,409);
+});
+test("A printed non-final airport estimate disclaimer is not a payable invoice",()=>{
+ const a=backend.indexOf("function explicitNonFinalEstimate("),b=backend.indexOf("function validatedPageGroups(",a);
+ const check=vm.runInNewContext(backend.slice(a,b)+"\n;explicitNonFinalEstimate");
+ const raw="This estimate cannot be considered as a final invoice.";
+ const rows=[{field_path:"fiscal_disclaimer",script_type:"printed",visual_clarity:"clear",alternate_readings:[],transcription:raw}];
+ assert.equal(check(raw,rows),true);assert.equal(check(raw,[]),false);
+ assert.equal(check("Invoice is payable",rows),false);
+ assert.equal(check(raw,[{...rows[0],visual_clarity:"ambiguous"}]),false);
+});
+
+
+test("Related airport estimates require explicit disclaimer, consistent scope and exact unique charge reconciliation",()=>{
+ const a=backend.indexOf("function explicitNonFinalEstimate("),b=backend.indexOf("function validatedPageGroups(",a);
+ const c=block.indexOf("function supportingEstimateCandidate("),d=block.indexOf("async function intakeSupportingEstimates(",c);
+ const match=vm.runInNewContext(backend.slice(a,b)+block.slice(c,d)+"\n;supportingEstimateCandidate");
+ const raw="This estimate cannot be considered as a final invoice.";
+ const values={currency:"EUR",airport_icao:"LFMN",aircraft_registration:"YR-DDN",issue_date:"2026-12-02"};
+ const row=(index,value)=>({index,values:{net_amount:{value,currency:"EUR"}}});
+ const record=(id,profile,doc,extra,items)=>({id,state:"extracted",extracted_data:doc,regions_data:[],review_metadata:{classification:{profile},normalization:{extracted:{values:{...values,...extra},line_items:items}}}});
+ const inv=record("invoice","handling_invoice",{lines:[{description:"Airport fees AG"},{description:"Basic handling"}]},{grand_total:588.49},[row(0,178.69),row(1,279)]);
+ const est=record("estimate","generic_document",{fiscal_disclaimer:raw,service_reference:"D437267F"},{grand_total:178.69},[71.55,50.84,5.64,43.04,5.72,1.90].map((x,i)=>row(i,x)));
+ est.regions_data=[{field_path:"fiscal_disclaimer",script_type:"printed",visual_clarity:"clear",alternate_readings:[],transcription:raw}];
+ assert.equal(match(inv,est).status,"proposed");assert.equal(match(inv,est).line_index,0);
+ assert.equal(match(inv,{...est,regions_data:[]}),null);
+ const n=est.review_metadata.normalization.extracted;
+ n.values.aircraft_registration="YR-WNT";assert.equal(match(inv,est).status,"needs_review");
+ n.values.aircraft_registration="YR-DDN";n.values.grand_total=179;assert.equal(match(inv,est).status,"needs_review");
+ n.values.grand_total=178.69;n.line_items[0].values.net_amount.value=70;assert.equal(match(inv,est).status,"needs_review");
 });

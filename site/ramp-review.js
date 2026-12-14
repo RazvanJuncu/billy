@@ -457,6 +457,18 @@
       }
       if(section.childElementCount)compact.append(section);
     }
+    for(const estimate of result.supporting_estimates||[]){
+      const section=create("section","ramp-attachment-group");
+      section.setAttribute("aria-label","Supporting airport estimate");
+      const row=create("div","ramp-attachment-row"),header=create("div","ramp-attachment-header");
+      header.append(create("span","ramp-attachment-title","Supporting airport estimate"+(estimate.reference?" · "+estimate.reference:"")));
+      if(Number.isFinite(estimate.amount)&&/^[A-Z]{3}$/.test(estimate.currency||""))
+        header.append(create("span","ramp-attachment-amount",new Intl.NumberFormat(undefined,{style:"currency",currency:estimate.currency}).format(estimate.amount)));
+      row.append(header,create("p","ramp-attachment-context",estimate.status==="proposed"?
+        "Matches "+estimate.line_description+" on the handling invoice. Supporting evidence only; not a separate expense.":
+        "Same uploaded PDF. Reconciliation needs review; estimate is not a separate expense."));
+      section.append(row);compact.append(section);
+    }
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
       "Billy checked "+externalChecks.length+" unclear public reference(s) online. Review original and sources where needed."));
     // Category is accounting context, independent of the extraction schema.
