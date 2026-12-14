@@ -780,3 +780,31 @@ test("idle archive recovery uses current HQ membership and does not reapprove",a
  assert.equal((await fn({})).processed,false);assert.equal(calls,0);
  role="reviewer";assert.equal((await fn({})).archive_recovered,true);assert.equal(calls,1);
 });
+
+
+test("PDF overlay reprocessing verifies the retained raster and exact child crop identities",async()=>{
+  const verify=vm.runInNewContext(block+"\n;verifyPdfReprocessFamily",{});
+  const bytes=Uint8Array.from([255,216,1,2]),hash=crypto.createHash("sha256").update(bytes).digest("hex");
+  const job={id:"parent",organization_id:"org",created_by:"creator",nested_boxes:[{x1:0,x2:200,y1:0,y2:300,label:"payment_slip"}]};
+  const child={nested_parent_id:job.id,organization_id:job.organization_id,created_by:job.created_by,nested_slot:1,source_mime:"image/jpeg",source_bytes:bytes.byteLength,source_sha256:hash,status:"queued"};
+  const pdf={getPageCount:()=>1,scanJpeg:async()=>bytes};
+  const crop=async(raster,mime,boxes)=>{assert.equal(mime,"image/jpeg");assert.equal(boxes.length,1);return [raster];};
+  const digest=async b=>crypto.createHash("sha256").update(b).digest("hex");
+  const boxesFor=boxes=>boxes;
+  assert.equal(await verify(pdf,job,[child],crop,digest,boxesFor),true);
+  assert.equal(await verify({...pdf,getPageCount:()=>2},job,[child],crop,digest,boxesFor),false);
+  assert.equal(await verify({...pdf,scanJpeg:async()=>null},job,[child],crop,digest,boxesFor),false);
+  assert.equal(await verify(pdf,job,[],crop,digest,boxesFor),false);
+  assert.equal(await verify(pdf,job,[{...child,source_sha256:"changed"}],crop,digest,boxesFor),false);
+  assert.equal(await verify(pdf,job,[{...child,organization_id:"other"}],crop,digest,boxesFor),false);
+  assert.equal(await verify(pdf,job,[{...child,status:"done"}],crop,digest,boxesFor),false);
+  assert.equal(await verify(pdf,{...job,batch_id:"batch"},[child],crop,digest,boxesFor),false);
+});
+test("Verified PDF family requeue remains scoped and service-only",()=>{
+  const sql=fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261214160000_verified_pdf_family_reprocessing.sql"),"utf8");
+  assert.match(sql,/member.id=p_root and member.source_mime='application\/pdf'/);
+  assert.match(sql,/doc.state<>'extracted'/);
+  assert.match(sql,/Family has financial links/);
+  assert.match(sql,/revoke all on function public\.billy_requeue_intake_family\(uuid,uuid,uuid\) from public,anon,authenticated/);
+  assert.match(backend,/eligibleSource=await verifyPdfReprocessFamily/);
+});
