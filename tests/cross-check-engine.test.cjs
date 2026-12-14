@@ -168,7 +168,9 @@ test("Fuel word grammar is strict in Romanian and English",()=>{
     assert.equal(parse(raw).value,1508,raw);
   }
   assert.equal(parse("două mii una sută litri").value,2100);
-  for(const raw of ["one two three","two thousand thousand","some litres","cinci sute opt kg litri","one hundred six seven"]){
+  // Meter printouts can express a complete quantity as individual digit words.
+  assert.equal(parse("one two three").value,123);
+  for(const raw of ["one two thirteen","two thousand thousand","some litres","cinci sute opt kg litri","one hundred six seven"]){
     assert.equal(parse(raw),null,raw);
   }
 });
