@@ -482,6 +482,8 @@
     normalizedHint.hidden=true;
     const fieldInput=create("input","ramp-field-input");
     fieldInput.type="text";fieldInput.autocomplete="off";fieldInput.hidden=true;
+    const calendarMode=create("button","ramp-link","Use calendar");
+    calendarMode.type="button";calendarMode.hidden=true;
     const fieldButtons=create("div","ramp-detail-actions");
     const fieldConfirm=create("button","ramp-confirm","Correct");
     const fieldEdit=create("button","ramp-edit","Edit");
@@ -498,7 +500,7 @@
     minorActions.append(fieldNotPresent,inspectOriginal,fieldCancel);
     fieldButtons.append(fieldConfirm,fieldEdit);
     detail.append(fieldTitle,sourceTitle,sourceCrop,currentCaption,
-      currentValue,fieldInput,reason,normalizedHint,onlinePanel,fieldButtons,minorActions);
+      currentValue,fieldInput,calendarMode,reason,normalizedHint,onlinePanel,fieldButtons,minorActions);
     compact.append(detail);
     const feedback=create("p","ramp-feedback");
     feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
@@ -661,16 +663,36 @@
       const d=new Date(Date.UTC(+m[1],+m[2]-1,+m[3]));
       return d.getUTCFullYear()===+m[1]&&d.getUTCMonth()+1===+m[2]&&d.getUTCDate()===+m[3]?m[0]:"";
     };
+    // This parser is for an explicit human entry, never ambiguous OCR.
+    const calendarEntry=raw=>{
+      const text=String(raw??"").trim();
+      const dotted=text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+      return isoDate(dotted?dotted[3]+"-"+dotted[2].padStart(2,"0")+"-"+dotted[1].padStart(2,"0"):text);
+    };
+    const dateEditorMode=(native,value)=>{
+      fieldInput.type=native?"date":"text";
+      fieldInput.min=native?"1900-01-01":"";fieldInput.max=native?"2100-12-31":"";
+      fieldInput.placeholder=native?"":"DD.MM.YYYY or YYYY-MM-DD";
+      fieldInput.value=value||"";
+      fieldInput.setAttribute("aria-label",native?"Confirm calendar date":"Confirm date (DD.MM.YYYY or YYYY-MM-DD)");
+      calendarMode.textContent=native?"Type date instead":"Use calendar";
+    };
+    calendarMode.addEventListener("click",()=>{
+      if(!editMode||!selected||!isCalendarDate(selected))return;
+      const native=fieldInput.type!=="date",value=calendarEntry(fieldInput.value);
+      dateEditorMode(native,value);
+      reason.hidden=false;reason.textContent=native?"Select the actual calendar date shown on the document.":"Enter the actual date as DD.MM.YYYY or YYYY-MM-DD.";
+      fieldInput.focus();
+    });
     function setEditMode(enabled){
       editMode=enabled;
+      calendarMode.hidden=!(enabled&&isCalendarDate(selected));
       if(enabled&&isCalendarDate(selected)){
         const raw=valueAt(doc,selected);
         const canonical=normalizedData?.fields?.[selected];
-        fieldInput.type="date";fieldInput.min="1900-01-01";fieldInput.max="2100-12-31";
-        fieldInput.value=isoDate(raw)||suggestedCalendarDate(selected)||(String(raw??"").trim()===canonical?.raw?isoDate(canonical.value):"");
-        fieldInput.setAttribute("aria-label","Confirm calendar date");
-        reason.hidden=false;reason.textContent="Original reading: "+(raw||"not available")+". Select the actual calendar date shown on the document.";
-      }else if(!enabled){fieldInput.type="text";fieldInput.value=valueAt(doc,selected)??"";fieldInput.setAttribute("aria-label","Field value");}
+        dateEditorMode(false,isoDate(raw)||suggestedCalendarDate(selected)||(String(raw??"").trim()===canonical?.raw?isoDate(canonical.value):""));
+        reason.hidden=false;reason.textContent="Original reading: "+(raw||"not available")+". Enter the actual date as DD.MM.YYYY or YYYY-MM-DD.";
+      }else if(!enabled){fieldInput.type="text";fieldInput.min="";fieldInput.max="";fieldInput.placeholder="";fieldInput.value=valueAt(doc,selected)??"";fieldInput.setAttribute("aria-label","Field value");}
       else if(selected===airportPath){fieldInput.type="text";fieldInput.value=valueAt(doc,selected)||suggestedAirport(selected)?.icao||"";fieldInput.setAttribute("aria-label","Airport ICAO or IATA code");}
       
       const missing=!substantive(valueAt(doc,selected));
@@ -890,13 +912,17 @@
         return;
       }
       const path=selected;
-      const value=editMode?fieldInput.value.trim():suggestedCalendarDate(path)||String(valueAt(doc,path)??"").trim();
+      const entered=editMode?fieldInput.value.trim():suggestedCalendarDate(path)||String(valueAt(doc,path)??"").trim();
+      const value=editMode&&isCalendarDate(path)?calendarEntry(entered):entered;
       if(path==="aircraft_registration"&&fleetAssessment?.status==="needs_review"&&!editMode){
         reason.hidden=false;reason.textContent="Select a fleet aircraft above, or use Edit to explicitly verify an external registration.";
         return;
       }
       if(!value){
-        if(isCalendarDate(path)){reason.hidden=false;reason.textContent="Select a valid calendar date before confirming.";fieldInput.focus();}
+        if(isCalendarDate(path)){
+          if(fieldInput.type==="date")dateEditorMode(false,"");
+          reason.hidden=false;reason.textContent="Select a valid calendar date before confirming. Type DD.MM.YYYY or YYYY-MM-DD.";fieldInput.focus();
+        }
         else feedback.textContent="Enter a value using Edit, or mark it Not on document.";
         return;
       }
@@ -909,10 +935,7 @@
       // confirmed transcription, when normalization could not resolve it.
       if(isCalendarDate(path)&&(
         normalizationIssues.some(issue=>issue.field_path===path)||editMode)){
-        const match=value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-        const date=match?new Date(Date.UTC(+match[1],+match[2]-1,+match[3])):null;
-        if(!date||+match[1]<1900||+match[1]>2100||
-          date.getUTCFullYear()!==+match[1]||date.getUTCMonth()+1!==+match[2]||date.getUTCDate()!==+match[3]){
+        if(!isoDate(value)){
           if(!editMode)setEditMode(true);
           reason.hidden=false;
           reason.textContent="Original reading: "+String(valueAt(doc,path)??"")+". Select a valid calendar date before confirming.";
