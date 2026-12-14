@@ -215,15 +215,20 @@ test("PDF preflight keeps single documents intact and atomically stages complete
   const create=vm.runInNewContext(block+"\n;createIntakePdfPreflight",{File,FormData,Request,Response,Uint8Array,atob,Date});
   const bytes=Uint8Array.from([37,80,68,70,45]),job={id:ID,filename:"batch.pdf",lease_token:"lease"};
   let count=1,map={automatic:true,groups:[{first_page:1,last_page:2},{first_page:3,last_page:4}],overlay_pages:[]},calls=[];
-  const preflight=create({loadPdf:async()=>({getPageCount:()=>count,slice:async()=>bytes}),
+  const preflight=create({loadPdf:async()=>({getPageCount:()=>count,slice:async()=>bytes,scanJpeg:async()=>bytes}),
     mapPdf:async()=>Response.json(map),sha256:async()=>"a".repeat(64),b64:()=>"pdf",maxBytes:100,
-    database:async(...args)=>{calls.push(args);return true;}});
+    database:async(...args)=>{calls.push(args);return args[1]==="PATCH"?[{id:ID}]:true;}});
   assert.equal((await preflight(A,job,bytes)).kind,"single");
   count=4;assert.equal((await preflight(A,job,bytes)).kind,"split");assert.equal(calls.length,1);
   assert.equal(calls[0][2],"rpc/billy_split_intake_pdf");assert.equal(calls[0][4].p_children.length,2);
   assert.equal(calls[0][4].p_lease,"lease");
   map.overlay_pages=[2];assert.equal((await preflight(A,job,bytes)).kind,"attention");assert.equal(calls.length,1);
-  map={automatic:true,groups:[{first_page:1,last_page:2}],overlay_pages:[]};
+  count=2;map={automatic:true,groups:[{first_page:1,last_page:1},{first_page:2,last_page:2}],overlay_pages:[1]};
+  assert.equal((await preflight(A,job,bytes)).kind,"split");
+  assert.equal(calls.length,3);assert.equal(calls[1][1],"PATCH");
+  assert.equal(calls[1][4].classification.pdf_layout.overlay_pages[0],1);
+  assert.equal(calls[2][2],"rpc/billy_split_intake_pdf");
+  count=4;map={automatic:true,groups:[{first_page:1,last_page:2}],overlay_pages:[]};
   assert.equal((await preflight(A,job,bytes)).kind,"attention");
   map.groups=[{first_page:1,last_page:4}];assert.equal((await preflight(A,job,bytes)).kind,"single");
 });
@@ -232,17 +237,21 @@ test("confident nested photos stage exact derived children before parent extract
   const create=vm.runInNewContext(block+"\n;createIntakeNestedPlanner",{File,FormData,Request,Response,Uint8Array,atob,Date});
   const box={x1:100,y1:100,x2:400,y2:500},classification={status:"confident",profile:"handling_invoice",expense_category:"handling",multiple_documents_visible:true,nested_documents:[box]};
   const bytes=Uint8Array.from([255,216,1]),calls=[];
+  let pages=1,raster=bytes;
   const stage=create({boxesFor:x=>x,validateProfile:(profile,expense_category)=>({profile,expense_category}),
-    cropImage:async()=>[bytes],sha256:async()=>"a".repeat(64),b64:()=>"jpg",maxBytes:100,
+    cropImage:async(src,mime)=>{assert.equal(mime,"image/jpeg");assert.equal(src,bytes);return [bytes];},sha256:async()=>"a".repeat(64),b64:()=>"jpg",maxBytes:100,
+    loadPdf:async()=>({getPageCount:()=>pages,scanJpeg:async()=>raster}),
     database:async(...args)=>{calls.push(args);return true;}});
   const job={id:ID,filename:"receipt.jpg",source_mime:"image/jpeg",lease_token:"lease"};
   assert.equal((await stage(A,job,bytes,classification)).updated,true);
   assert.equal(calls[0][2],"rpc/billy_stage_intake_nested");
   assert.equal(calls[0][4].p_children.length,1);assert.equal(calls[0][4].p_profile,"handling_invoice");
   assert.equal(await stage(A,{...job,nested_parent_id:ID},bytes,classification),null);
-  assert.equal(await stage(A,{...job,source_mime:"application/pdf"},bytes,classification),null);
+  assert.equal((await stage(A,{...job,source_mime:"application/pdf",batch_id:ID},bytes,classification)).updated,true);
+  pages=2;assert.equal(await stage(A,{...job,source_mime:"application/pdf"},bytes,classification),null);
+  pages=1;raster=null;assert.equal(await stage(A,{...job,source_mime:"application/pdf"},bytes,classification),null);
   assert.equal(await stage(A,job,bytes,{...classification,status:"uncertain"}),null);
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,2);
 });
 
 test("rollout is fail-closed and owner-only testing does not change crew accounts",async()=>{
@@ -517,4 +526,14 @@ test("Pending intelligence refresh fails safely and does not change legacy revie
   const approve=backend.slice(backend.indexOf("async function approve(req"),backend.indexOf("const reviewMetadata=",backend.indexOf("async function approve(req")));
   assert.match(approve,/const warnings=validate\(checked,data.document_type,approvalRegions,/);
   assert.match(approve,/const approvedNormalized=normalizeDocument\(checked,data.document_type,/);
+});
+
+
+test("Only a full-page unrotated JPEG scan may supply PDF overlay coordinates",()=>{
+  const parse=vm.runInNewContext(block+"\n;fullPageJpegName",{});
+  const scanned="q Q q 0 0 1905 2786 re W n /Perceptual ri q 1905 0 0 2786 0 0 cm /Im1 Do Q\nQ";
+  assert.equal(parse(scanned,1905,2786),"Im1");
+  for(const raw of [scanned+" BT (more text) Tj ET",scanned.replace("1905 0 0 2786","1905 0 0 2000"),scanned.replace("/Im1 Do","/Im1 Do /Im2 Do"),scanned.replace("0 0 cm","10 0 cm"),scanned.replace("1905 0 0 2786","0 1905 -2786 0")])
+    assert.equal(parse(raw,1905,2786),null);
+  assert.equal(parse(scanned,1000,2000),null);
 });
