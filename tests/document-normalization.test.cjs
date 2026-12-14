@@ -548,3 +548,32 @@ test("A single localized POS transaction date also normalizes the identical paym
  const different=n.convert({...doc,payment_date:"03/12/2026"},"invoice","payment_slip",rows);
  assert.equal(different.fields.payment_date.status,"ambiguous");
 });
+
+
+test("Universal issuer date intelligence works without currency on fuel releases and receipts",()=>{
+  const n=normalizer();
+  const region=(field_path,transcription)=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const evidence=d=>Object.entries(d).map(([k,v])=>region(k,v));
+  const doc={delivery_date:"02/12/2026",supplier_name:"TotalEnergies Marketing France",supplier_tax_id:"FR 22 531 680 445",merchant_city:"Nanterre",merchant_postcode:"92000"};
+  const context={source:"geo.api.gouv.fr",country:"FR",postcode:"92000",observed_city:"Nanterre",official_city:"Nanterre",commune_code:"92050"};
+  const convert=(d=doc,r=evidence(d),c=context)=>n.convert(d,"fuel_release","fuel_release",r,"fr",c);
+  assert.equal(convert().values.delivery_date,"2026-12-02");
+  assert.equal(convert().fields.delivery_date.raw,doc.delivery_date);
+  assert.equal(convert().fields.delivery_date.resolution,"verified_french_postcode_date_order");
+  assert.equal(convert(doc,evidence(doc),null).fields.delivery_date.status,"ambiguous");
+  assert.equal(convert(doc,evidence(doc).filter(r=>r.field_path!=="merchant_postcode")).fields.delivery_date.status,"ambiguous");
+  assert.equal(convert(doc,evidence(doc).map(r=>r.field_path==="delivery_date"?{...r,visual_clarity:"slight_uncertainty"}:r)).fields.delivery_date.status,"ambiguous");
+  assert.equal(convert({...doc,merchant_country:"United States"}).fields.delivery_date.status,"ambiguous");
+  assert.equal(convert({...doc,supplier_tax_id:"DE123456789"}).fields.delivery_date.status,"ambiguous");
+  assert.equal(convert({...doc,service_date:"12/23/2026"}).fields.delivery_date.status,"ambiguous");
+  const us={delivery_date:"02/12/2026",merchant_country:"United States"};
+  assert.equal(n.convert(us,"fuel_release","fuel_release",evidence(us)).values.delivery_date,"2026-02-12");
+  assert.equal(n.convert(us,"fuel_release","fuel_release",[region("delivery_date",us.delivery_date)]).fields.delivery_date.status,"ambiguous");
+  const aircraft={delivery_date:"02/12/2026",aircraft_registration:"YR-WNT",destination:"LFPG"};
+  assert.equal(n.convert(aircraft,"fuel_release","fuel_release",evidence(aircraft)).fields.delivery_date.status,"ambiguous");
+  const receipt={issue_date:"02/12/2026",merchant_country:"France"};
+  for(const [type,profile] of [["invoice","generic_invoice"],["invoice","payment_slip"],["receipt","generic_receipt"],["other","generic_receipt"]]){
+    assert.equal(n.convert(receipt,type,profile,evidence(receipt)).values.issue_date,"2026-12-02",type+"/"+profile);
+  }
+  assert.match(edge,/const postalContext=await resolvePostalDateContext\(fields,regions,translation\?\.source_language\)/);
+});
