@@ -132,7 +132,19 @@
     const type=/\bairport charges?\b/i.test(disclaimer)?"Airport Charge Estimate":"Estimate";
     return [type,text(d.service_reference)].filter(Boolean).join(" · ");
   }
-  function contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight}){
+  function attachedPayment(record){
+    return Boolean(record.parent_document_id||record.financial_parent_id||record.financial_group_parent_id);
+  }
+  function paymentService(record,service){
+    return record.state==="approved"&&!attachedPayment(record)&&!["Unassigned","Other"].includes(service)&&
+      Object.values(categories).includes(service)?service:"";
+  }
+  function archiveIcon(record,service){
+    const profile=record.review_metadata?.classification?.profile;
+    return ["payment_slip","pos_receipt"].includes(profile)?paymentService(record,service)||"Payment":
+      profile==="public_transport_ticket"?"Public Transport":service;
+  }
+  function contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight,service}){
     const tidy=raw=>text(raw).replace(/\s+/g," ").slice(0,120);
     const estimate=estimateTitle(record);
     if(estimate)return estimate;
@@ -141,8 +153,12 @@
     if(profile==="payment_slip"||profile==="pos_receipt"){
       const last4=/^\d{4}$/.test(d.card_last4||"")&&
         ["ai_source_evidence","operator_confirmed"].includes(m.card_intelligence?.last4_status)?d.card_last4:"";
-      const attached=Boolean(record.parent_document_id||record.financial_parent_id||record.financial_group_parent_id);
-      return [attached?"Payment":name?name+" · Payment":"Payment Slip",last4?"•••• "+last4:""].filter(Boolean).join(" · ");
+      const attached=attachedPayment(record);
+      const category=paymentService(record,service);
+      // A printed merchant may identify a slip without claiming a registered vendor alias.
+      const merchant=name||tidy(value(d,"supplier_name","property_name","operator_name"));
+      const label=attached?"Payment":category?[merchant,category+" Payment"].filter(Boolean).join(" · "):name?name+" · Payment":"Payment Slip";
+      return [label,last4?"•••• "+last4:""].filter(Boolean).join(" · ");
     }
     const brand=tidy(d.commercial_brand);
     if(profile==="public_transport_ticket")return [name||"Public Transport",tidy(d.route_from),tidy(d.route_to)].filter(Boolean).join(" · ");
@@ -182,13 +198,13 @@
     const amount=typeof norm.grand_total==="number"&&Number.isFinite(norm.grand_total)?String(norm.grand_total):value(norm,"grand_total")||value(d,"grand_total");
     const currency=value(norm,"currency")||value(d,"currency");
     const flight=flightContext(record,d,m,norm,aircraft||"Unassigned");
-    const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight});
-    const search=[typeLabel,value(d,"ticket_reference"),value(d,"invoice_number","release_number","flight_number"),value(d,"service_reference"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
+    const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight,service});
+    const search=[typeLabel,service,value(d,"ticket_reference"),value(d,"invoice_number","release_number","flight_number"),value(d,"service_reference"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
       flight.number,flight.date,flight.from,flight.to,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
       identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
     return {aircraft:aircraft||"Unassigned",service,airport:airportKey,airportIdentity:identity||null,
-      vendor:vendor||"Unassigned",title,typeLabel,date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
+      vendor:vendor||"Unassigned",title,typeLabel,icon:archiveIcon(record,service),date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
       amount:amount?(amount+" "+currency).trim():"",status:record.state==="approved"?"Approved":"Incomplete",search,flight};
   };
   function selectionKey(node){return node.__billyRecordId||node;}
@@ -279,7 +295,7 @@
     node.__billyParentId=record.parent_document_id||record.financial_parent_id||null;
     if(!node.__billyParentId)node.__billyParentId=record.financial_group_parent_id||record.supporting_parent_id||null;
     const profile=record.review_metadata?.classification?.profile;
-    const icon=profile==="payment_slip"||profile==="pos_receipt"?"Payment":profile==="public_transport_ticket"?"Public Transport":node.__billyDocument.service;
+    const icon=node.__billyDocument.icon;
     if(button)button.prepend(serviceIcon(icon));
     bindSelection(node,button);
     if(profile==="public_transport_ticket"&&record.state==="approved"){

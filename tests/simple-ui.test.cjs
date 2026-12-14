@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.7/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.8/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -603,4 +603,29 @@ test("Public transport archive groups use verified validity date without inventi
   assert.equal(record.reviewed_data.service_date,undefined);
   record.review_metadata.normalization.approved.fields.ticket_valid_from.status="ambiguous";
   assert.equal(api.archiveDate(record),"2026-12-13");
+});
+
+test("Standalone approved payments show their service icon and category title without changing physical profile",()=>{
+  const vm=require("node:vm"),context={window:{},Date,Map,Set,Intl};
+  vm.runInNewContext(read("site/documents-index.js"),context);
+  const api=context.window.BillyDocumentsIndex;
+  const row={state:"approved",document_type:"invoice",reviewed_data:{supplier_name:"TAKSİDE POS",card_last4:"6437"},
+    review_metadata:{classification:{profile:"payment_slip",expense_category:"taxi"},card_intelligence:{last4_status:"ai_source_evidence"}},
+    organization_missing_fields:["vendor"]};
+  assert.equal(api.label(row),"TAKSİDE POS · Taxi Payment · •••• 6437");
+  assert.equal(api.info(row).icon,"Taxi");
+  assert.equal(api.info(row).typeLabel,"Payment Slip");
+  assert.equal(api.info(row).vendor,"Unassigned");
+  for(const key of ["parent_document_id","financial_parent_id","financial_group_parent_id"]){
+    const attached={...row,[key]:"parent"};
+    assert.equal(api.label(attached),"Payment · •••• 6437");
+    assert.equal(api.info(attached).icon,"Payment");
+  }
+  const hotel={...row,review_metadata:{...row.review_metadata,organization_overrides:{service:"hotel"}}};
+  assert.equal(api.info(hotel).icon,"Hotel");
+  assert.match(api.label(hotel),/Hotel Payment/);
+  const unknown={...row,review_metadata:{classification:{profile:"payment_slip",expense_category:"unknown"}}};
+  assert.equal(api.info(unknown).icon,"Payment");
+  assert.equal(api.info({...row,state:"extracted"}).icon,"Payment");
+  assert.match(read("site/documents-index.js"),/const icon=node\.__billyDocument\.icon/);
 });
