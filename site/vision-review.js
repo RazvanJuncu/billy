@@ -4,7 +4,7 @@
 const $ = id => document.getElementById(id);
 const invoiceFieldKeys = [["supplier_name","Supplier"],["supplier_tax_id","Supplier tax ID"],["customer_name","Customer"],["customer_tax_id","Customer tax ID"],["supplier_email","Supplier email"],["invoice_number","Invoice #"],["issue_date","Issue date"],["due_date","Due date"],["payment_date","Payment date"],["currency","Currency"],["subtotal","Subtotal"],["vat_total","VAT total"],["vat_summary_treatment","Printed VAT classification"],["vat_excluded_base","Excluded VAT base"],["grand_total","Grand total"]];
 const paymentEvidenceFields=[
-  ["payment_method","Payment method"],["payment_amount","Amount paid / debited"],["payment_evidence","Printed payment evidence"],["invoice_issuer","Invoice issuer"],["issuer_tax_id","Issuer tax ID"],["commercial_brand","Brand"],["card_last4","Card ending"],
+  ["payment_date","Payment date"],["payment_method","Payment method"],["payment_amount","Amount paid / debited"],["payment_evidence","Printed payment evidence"],["invoice_issuer","Invoice issuer"],["issuer_tax_id","Issuer tax ID"],["commercial_brand","Brand"],["card_last4","Card ending"],
   ["card_brand","Card brand"],["transaction_reference","Payment reference"],
   ["transaction_status","Payment outcome"],["transaction_type","Transaction type"],["authorization_code","Authorization code"],["transaction_time","Transaction time (local)"],["terminal_id","Terminal ID"],["merchant_identifier","Merchant identifier"],["bank_reference","Bank reference"],["pos_transaction_number","POS transaction number"],["fiscal_disclaimer","Printed fiscal disclaimer"]
 ];
@@ -76,6 +76,25 @@ let original=null,draft=null,sha="",api="",approved=false,approveButton=null,not
 const node=(tag,cls="",content)=>{const e=document.createElement(tag);e.className=cls;if(content!==undefined)e.textContent=content;return e;};
 const textbox=(value,onUpdate,cls="review-input",path=null)=>{const e=node("input",cls);e.type="text";e.value=value??"";e.autocomplete="off";if(path)e.dataset.evidencePath=path;e.addEventListener("input",()=>{onUpdate(e.value||null);dirty();});return e;};
 function dirty(){approved=false;if(approveButton){approveButton.disabled=false;approveButton.textContent="Approve document";}if(notice)notice.textContent="Changes not submitted. Verify the values against the original.";if(exportPanel)exportPanel.hidden=true;const meter=document.querySelector(".review-meter-check");if(meter&&documentType==="fuel_release"){meter.textContent=localMeterCheck(draft);meter.hidden=!meter.textContent;}}
+// Compact and detailed review must edit the same approval draft even when
+// the detailed profile does not render a particular field as an input.
+function setReviewDraftField(path,value){
+  if(!draft||approved||typeof path!=="string"||(value!==null&&typeof value!=="string"))return false;
+  const nested=path.match(/^(lines|handwritten_entries)\[(\d+)\]\.([a-z_]+)$/);
+  if(nested){
+    const group=documentType==="fuel_release"?"handwritten_entries":"lines";
+    const allowed=documentType==="fuel_release"?translatedHandwritingKeys:invoiceLineKeys;
+    const i=Number(nested[2]);
+    if(nested[1]!==group||!Number.isSafeInteger(i)||i>= (draft[group]||[]).length||!allowed.some(([key])=>key===nested[3]))return false;
+    draft[group][i][nested[3]]=value;
+  }else{
+    const allowed=documentType==="fuel_release"?fuelFieldKeys:[...invoiceFieldKeys,...paymentEvidenceFields,...Object.values(invoiceProfiles).flatMap(p=>p.fields)];
+    if(!allowed.some(([key])=>key===path))return false;
+    draft[path]=value;
+  }
+  dirty();
+  return true;
+}
 function download(text,name,mime){const u=URL.createObjectURL(new Blob([text],{type:mime}));const a=node("a");a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);}
 function escapeCell(value){const s=String(value??"");const dangerous=/^\s*[=+@]/.test(s) || (/^\s*-/.test(s) && !/^\s*-\d+(?:[.,]\d+)?\s*$/.test(s));const safe=dangerous?"'"+s:s;return '"'+safe.replaceAll('"','""')+'"';}
 // Presentation-only conservative fallback for pre-normalization records.
@@ -361,5 +380,5 @@ function render(result,endpoint,authHeaders,sourceFile=null){
  }
 }
 window.BillyReview={render,exportCSV,exportJSON,exportRawJSON,
-  getApprovedSpreadsheetData,displayRegistration};
+  getApprovedSpreadsheetData,displayRegistration,setReviewDraftField};
 })();
