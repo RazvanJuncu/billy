@@ -7511,6 +7511,8 @@ async function listRecords(principal,req) {
   // Both ends must be approved and visible in this organization; keep the
   // original parent_document_id and all deletion semantics unchanged.
   const financialParents=new Map(),sharedGroups=new Map(),sharedParents=new Map();
+  // An absent display parent is not proof of an unmatched payment if lookup fails.
+  const checkedPaymentIds=new Set<string>(),activePaymentIds=new Set<string>();
   if(page.length){
     try{
       const ids=page.map(r=>r.id).filter(id=>UUID_FORMAT.test(id)).join(",");
@@ -7518,6 +7520,10 @@ async function listRecords(principal,req) {
         select:"expense_document_id,payment_document_id,match_method,amount_minor,currency,evidence",organization_id:"eq."+principal.organization_id,
         state:"eq.active",or:"(expense_document_id.in.("+ids+"),payment_document_id.in.("+ids+"))",limit:"501"
       }):[];
+      if(ids&&links.length<501){
+        for(const record of page)checkedPaymentIds.add(record.id);
+        for(const link of links)activePaymentIds.add(link.payment_document_id);
+      }
       const sharedIds=[...new Set(links.filter(l=>l.match_method==="same_photo_shared").map(l=>l.payment_document_id))].filter(id=>UUID_FORMAT.test(id));
       if(sharedIds.length&&links.length<501){
         const full=await database(principal,"GET","billy_financial_links",{
@@ -7576,6 +7582,9 @@ async function listRecords(principal,req) {
     return {...rest,has_original:Boolean(original_storage_key),
       ...(supportParent?{supporting_parent_id:supportParent}:{}),
       ...(financialParents.has(record.id)?{financial_parent_id:financialParents.get(record.id)}:{}),
+      ...(record.state==="approved"&&financialProfile(record)==="payment_slip"&&!record.parent_document_id&&
+        checkedPaymentIds.has(record.id)&&!activePaymentIds.has(record.id)&&!duplicateById.get(record.id)?.is_duplicate?
+        {payment_matching_state:"unmatched"}:{}),
       ...(sharedParents.has(record.id)?{financial_group_parent_id:sharedParents.get(record.id)}:{}),
       ...([...sharedGroups.values()].find(g=>g.anchor===record.id&&g.summary)?{shared_payment_group:[...sharedGroups.values()].find(g=>g.anchor===record.id&&g.summary).summary}:{}),
       ...(duplicateById.get(record.id)||{}),
