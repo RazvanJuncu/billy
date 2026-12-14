@@ -25,7 +25,7 @@ const req=(id=ID,bytes=[255,216,1],name="receipt.jpg")=>{
   form.set("file",new File([Uint8Array.from(bytes)],name,{type:"image/jpeg"}));
   return new Request("https://billy.internal/intake",{method:"POST",body:form});
 };
-function fixture(){
+function fixture(returnInserted=false){
   const rows=new Map(),calls=[];
   const json=(data,status=200)=>Response.json(data,{status});
   const handler=createIntakeHandler({maxBytes:10*1024*1024,json,error:(detail,status)=>json({detail},status),
@@ -33,7 +33,7 @@ function fixture(){
     sha256:b=>crypto.createHash("sha256").update(b).digest("hex"),b64:b=>Buffer.from(b).toString("base64"),
     database:async(p,method,table,q,body,prefer)=>{
       calls.push({p,method,table,q,prefer});
-      if(method==="POST"){if(!rows.has(body.id))rows.set(body.id,{...body,status:"queued",created_at:"2026-12-08"});return [];}
+      if(method==="POST"){if(rows.has(body.id))return [];const saved={...body,status:"queued",created_at:"2026-12-08"};rows.set(body.id,saved);return returnInserted?[Object.fromEntries(q.select.split(",").map(k=>[k,saved[k]]))]:[];}
       return [...rows.values()].filter(r=>Object.entries(q).every(([k,v])=>v.startsWith("eq.")?String(r[k])===v.slice(3):v.startsWith("neq.")?String(r[k])!==v.slice(4):v==="is.null"?r[k]==null:true))
         .map(r=>Object.fromEntries(q.select.split(",").map(k=>[k,r[k]])));
     }});
@@ -41,7 +41,7 @@ function fixture(){
 }
 test("accepts only after exact source is persisted, without extraction",async()=>{
   const {handler,rows,calls}=fixture();const res=await handler(req(),A);
-  assert.equal(res.status,202);assert.deepEqual(await res.json(),{accepted:true,submission_id:ID,status:"queued"});
+  assert.equal(res.status,202);const {intake_timing,...ack}=await res.json();assert.deepEqual(ack,{accepted:true,submission_id:ID,status:"queued"});assert.equal(intake_timing.source_bytes,3);assert.ok(intake_timing.handler_total_ms>=0);
   assert.equal(rows.get(ID).source_b64,"/9gB");assert.equal(rows.get(ID).created_by,A.user_id);
   assert.equal(calls[1].prefer,"resolution=ignore-duplicates,return=representation");
   assert.equal(calls[2].method,"GET");assert.ok(!calls[2].q.select.includes("source_b64"));
@@ -536,4 +536,21 @@ test("Only a full-page unrotated JPEG scan may supply PDF overlay coordinates",(
   for(const raw of [scanned+" BT (more text) Tj ET",scanned.replace("1905 0 0 2786","1905 0 0 2000"),scanned.replace("/Im1 Do","/Im1 Do /Im2 Do"),scanned.replace("0 0 cm","10 0 cm"),scanned.replace("1905 0 0 2786","0 1905 -2786 0")])
     assert.equal(parse(raw,1905,2786),null);
   assert.equal(parse(scanned,1000,2000),null);
+});
+
+test("Fresh durable upload acknowledgement uses insert result; retry still verifies scoped stored identity",async()=>{
+ const {handler,calls}=fixture(true);
+ const first=await handler(req(),A);assert.equal(first.status,202);assert.equal(calls.length,2);
+ assert.ok(!(await first.json()).intake_timing.retry_lookup_ms);
+ assert.equal((await handler(req(),A)).status,202);assert.equal(calls.length,5);
+ assert.equal((await handler(req(),B)).status,409);
+});
+test("A printed non-final airport estimate disclaimer is not a payable invoice",()=>{
+ const a=backend.indexOf("function explicitNonFinalEstimate("),b=backend.indexOf("function validatedPageGroups(",a);
+ const check=vm.runInNewContext(backend.slice(a,b)+"\n;explicitNonFinalEstimate");
+ const raw="This estimate cannot be considered as a final invoice.";
+ const rows=[{field_path:"fiscal_disclaimer",script_type:"printed",visual_clarity:"clear",alternate_readings:[],transcription:raw}];
+ assert.equal(check(raw,rows),true);assert.equal(check(raw,[]),false);
+ assert.equal(check("Invoice is payable",rows),false);
+ assert.equal(check(raw,[{...rows[0],visual_clarity:"ambiguous"}]),false);
 });
