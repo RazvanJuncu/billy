@@ -5156,11 +5156,37 @@ async function approve(req,principal){
       new Set(confirmationClaims).size!==confirmationClaims.length)
       throw Error("Invalid human confirmation list.");
   }catch{return error("Invalid human confirmation list.",400);}
-  const corrections=Object.keys(checked).filter(k=>JSON.stringify(checked[k])!==JSON.stringify(source.extracted_data?.[k])).length;
   const confidenceAudit=cleanConfidenceAudit(data.confidence_engine,data.document_type);
   const provenance=approvedFieldProvenance(confidenceAudit,confirmationClaims,absentPaths);
   const operatorVerified=new Set(provenance.filter(row=>row.source==="operator_verified")
     .map(row=>row.field_path));
+  // Rebuild every automatic date proof against current authorized records at
+  // approval. Never trust a client-supplied normalized date or a cached proof.
+  let familyResolution=null;
+  if(intakeAccess)familyResolution=await intakeFamilyResolution(principal,intakeAccess.job,source);
+  const familyProofs=familyResolution?.proofs||[];
+  const familyApplied=[];
+  for(const proof of familyProofs){
+    const path=proof.field_path;
+    if(operatorVerified.has(path))continue;
+    const context=proof.rule==="attached_paid_invoice_date"?
+      ["supplier_name","merchant_city","currency","grand_total","payment_amount","payment_method","transaction_type","transaction_status"]:
+      ["supplier_name","airport_icao","aircraft_registration","currency","grand_total","lines","fiscal_disclaimer"];
+    const changed=context.some(k=>JSON.stringify(checked[k]??null)!==JSON.stringify(source.extracted_data?.[k]??null));
+    const otherDate=familyProofs.some(p=>p.field_path!==path&&
+      checked[p.field_path]!==p.raw&&checked[p.field_path]!==p.value);
+    if(changed||otherDate||(checked[path]!==proof.raw&&checked[path]!==proof.value))
+      return error("Related document evidence changed. Verify "+path+" before approval.",409);
+    checked[path]=proof.value;
+    familyApplied.push(proof);
+  }
+  if(intakeAccess)for(const path of ["issue_date","payment_date","service_date"]){
+    const base=source.review_metadata?.normalization?.extracted?.fields?.[path];
+    if(base?.status==="ambiguous"&&!operatorVerified.has(path)&&!familyApplied.some(p=>p.field_path===path)&&
+       checked[path]!==source.extracted_data?.[path])
+      return error("Calendar evidence is no longer sufficient. Confirm "+path+" from the original.",409);
+  }
+  const corrections=Object.keys(checked).filter(k=>JSON.stringify(checked[k])!==JSON.stringify(source.extracted_data?.[k])).length;
   // Keep original source evidence in regions_data, but do not carry forward
   // stale AI legibility warnings after an operator has explicitly resolved them.
   // Arithmetic and other deterministic checks still evaluate the approved values.
@@ -5300,6 +5326,7 @@ async function approve(req,principal){
     approved_fleet_assessment:finalFleet?{...finalFleet,operator_verified:operatorVerified.has("aircraft_registration")}:null,
     normalization:{...(source.review_metadata?.normalization||{}),version:NORMALIZATION_VERSION,
       approved:approvedNormalized},
+    family_date_resolution:familyApplied,
     ...(confidenceAudit?{confidence_engine:confidenceAudit}:{})
   };
   // Compare-and-swap makes repeated approvals return 409 instead of overwriting.
@@ -8699,7 +8726,7 @@ async function intakeGroupContext(principal,job,record){
   const jobs=await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,status,nested_parent_id,source_sha256,nested_slot",
     ...scope,nested_parent_id:"eq."+parentId,order:"nested_slot.asc",limit:"3"});
   if(!jobs.length&&!job.nested_parent_id)return null;
-  const parent=job.nested_parent_id?(await database(principal,"GET","document_records",{select:"id,state,parent_document_id,original_storage_key,review_metadata,reviewed_data,extracted_data,regions_data",
+  const parent=job.nested_parent_id?(await database(principal,"GET","document_records",{select:"id,state,source_sha256,parent_document_id,original_storage_key,review_metadata,reviewed_data,extracted_data,regions_data",
     ...scope,id:"eq."+parentId,limit:"1"}))[0]:record;
   if(!parent||parent.parent_document_id)return null;
   const children=[];
@@ -8708,7 +8735,24 @@ async function intakeGroupContext(principal,job,record){
       select:"id,state,parent_document_id,review_metadata,reviewed_data,extracted_data,regions_data",
       ...scope,id:"eq."+entry.id,parent_document_id:"eq."+parentId,source_sha256:"eq."+entry.source_sha256,limit:"1"}))[0]:null;
     const valid=extracted?.review_metadata?.intake_submission_id===entry.id?extracted:null;
-    children.push({id:entry.id,slot:entry.nested_slot,status:entry.status,...intakeGroupPreview(parent,valid)});
+    const preview=intakeGroupPreview(parent,valid);
+    // Automatic normalization is stricter than the legacy suggestion: one
+    // attachment, original source identity, independently supported paid date.
+    if(jobs.length===1&&valid&&preview.payment?.suggested_date){
+      const parentJob=(await database(principal,"GET",INTAKE_TABLE,{select:"id,status,source_sha256,nested_parent_id",
+        ...scope,id:"eq."+parentId,limit:"1"}))[0];
+      if(parentJob&&["ready","done"].includes(parentJob.status)&&!parentJob.nested_parent_id&&
+         parentJob.source_sha256===parent.source_sha256&&parent.review_metadata?.intake_submission_id===parent.id){
+        const proofs=paymentFamilyDateProofs(parent,valid,preview);
+        if(proofs.length){
+          preview.date_proofs=proofs;
+          const values=Object.fromEntries(proofs.map(p=>[p.field_path,p.value]));
+          preview.payment.issue_date=values.payment_date||values.issue_date||preview.payment.issue_date;
+          if(preview.payment.issue_date===preview.invoice.issue_date)preview.candidate="proposed";
+        }
+      }
+    }
+    children.push({id:entry.id,slot:entry.nested_slot,status:entry.status,...preview});
   }
   const proposed=children.filter(c=>c.candidate==="proposed");
   if(proposed.length>1)for(const item of proposed)item.candidate="multiple_candidates";
@@ -8730,6 +8774,88 @@ function familyDateSuggestion(record,path,anchor){
   const iso=(month,day)=>y+"-"+month.padStart(2,"0")+"-"+day.padStart(2,"0");
   const possible=[...new Set([iso(m[1],m[3]),iso(m[3],m[1])])].filter(v=>canonicalDate(v).status==="ok");
   return possible.length===2&&possible.includes(anchor)?anchor:null;
+}
+// Resolve only a previously ambiguous date whose actual digits support the
+// independently established anchor. Never change the original OCR or crop.
+function familyDateProof(record,path,anchorId,value,rule){
+  return familyDateSuggestion(record,path,value)?{field_path:path,raw:record.extracted_data[path],
+    value,anchor_id:anchorId,rule}:null;
+}
+function paymentFamilyDateProofs(parent,child,preview){
+  const date=preview?.payment?.suggested_date;
+  if(!date||!parent?.id||child?.parent_document_id!==parent.id||
+     preview?.payment?.merchant_corroboration?.status!=="supporting_token_overlap")return [];
+  const pd=parent.extracted_data||{},cd=child.extracted_data||{};
+  const pn=parent.review_metadata?.normalization?.[parent.state==="approved"?"approved":"extracted"]?.values||{};
+  const cn=child.review_metadata?.normalization?.extracted?.values||{};
+  const pr=parent.regions_data||[],cr=child.regions_data||[];
+  const clear=(regions,doc,path)=>dateEvidenceClear(regions,path,doc[path]);
+  // Explicit localized paid statement, amount and date, plus an independent
+  // unambiguous date on that invoice. A matching amount alone is not evidence.
+  if(pn.payment_date!==date||!pd.payment_date||!clear(pr,pd,"payment_date")||
+     !clear(pr,pd,"payment_evidence")||!/^\s*(?:paid|settled)\b/i.test(pd.payment_evidence)||
+     !String(pd.payment_evidence).includes(String(pd.payment_date))||
+     !cardPaymentMethod(pd.payment_method)||!clear(pr,pd,"payment_method")||
+     !clear(pr,pd,"payment_amount")||!clear(pr,pd,"grand_total")||
+     !clear(cr,cd,"grand_total")||!clear(cr,cd,"payment_amount")||!clear(cr,cd,"currency")||
+     !cardPaymentMethod(cd.payment_method)||!clear(cr,cd,"payment_method")||
+     pn.payment_amount!==pn.grand_total||cn.payment_amount!==cn.grand_total||
+     pn.grand_total!==cn.grand_total||pn.currency!==cn.currency||!(pn.grand_total>0))return [];
+  const anchor=["payment_date","service_date","issue_date"].some(path=>
+    clear(pr,pd,path)&&canonicalDate(pd[path]).value===date);
+  if(!anchor)return [];
+  const proofs=[];
+  for(const path of ["issue_date","payment_date"]){
+    if(!cd[path])continue;
+    if(cn[path]){if(cn[path]!==date)return [];continue;}
+    const proof=familyDateProof(child,path,parent.id,date,"attached_paid_invoice_date");
+    if(!proof)return [];
+    proofs.push(proof);
+  }
+  return proofs;
+}
+function estimateFamilyDateProofs(invoice,estimate,candidate){
+  if(!candidate?.date_suggestions||!invoice?.id||!estimate?.id)return [];
+  const id=invoice.extracted_data||{},ed=estimate.extracted_data||{};
+  const ir=invoice.regions_data||[],er=estimate.regions_data||[];
+  const iv=invoice.review_metadata?.normalization?.[invoice.state==="approved"?"approved":"extracted"]?.values||{};
+  const ev=estimate.review_metadata?.normalization?.extracted?.values||{};
+  // Both independent station and registration readings must be localized.
+  // Normalized values, not the supplier/customer's location, establish identity.
+  if(!["aircraft_registration","airport_icao"].every(k=>
+     dateEvidenceClear(ir,k,id[k])&&dateEvidenceClear(er,k,ed[k])&&iv[k]&&iv[k]===ev[k])||
+     !dateEvidenceClear(er,"grand_total",ed.grand_total)||!dateEvidenceClear(ir,"grand_total",id.grand_total)||
+     !dateEvidenceClear(er,"currency",ed.currency))return [];
+  const proofs=[];
+  for(const [path,value] of Object.entries(candidate.date_suggestions)){
+    const p=familyDateProof(estimate,path,invoice.id,value,"supporting_estimate_service_date");
+    if(p)proofs.push(p);
+  }
+  return proofs;
+}
+function applyFamilyDateProofs(record,proofs){
+  const base=record.review_metadata?.normalization?.extracted;
+  if(!base||!Array.isArray(proofs))return null;
+  const normalized=structuredClone(base),applied=[];
+  for(const proof of proofs){
+    const path=proof.field_path,field=normalized.fields?.[path];
+    if(!field||field.status!=="ambiguous"||field.raw!==proof.raw||
+       !familyDateSuggestion(record,path,proof.value))continue;
+    // Remove only the resolved ambiguity; other independent findings survive.
+    if((normalized.issues||[]).some(i=>i.field_path===path&&i.code!=="ambiguous"))continue;
+    field.value=proof.value;field.status="normalized";field.resolution=proof.rule;
+    field.family_anchor_id=proof.anchor_id;delete field.reason;delete field.suggested_value;
+    normalized.values[path]=proof.value;
+    normalized.issues=(normalized.issues||[]).filter(i=>!(i.field_path===path&&i.code==="ambiguous"));
+    applied.push(proof);
+  }
+  normalized.status=(normalized.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
+  return {normalized,proofs:applied};
+}
+function familyEffectiveDocument(record,resolution){
+  const doc={...record.extracted_data};
+  for(const proof of resolution?.proofs||[])doc[proof.field_path]=proof.value;
+  return doc;
 }
 function supportingEstimateCandidate(invoice,estimate){
   if(invoice?.review_metadata?.classification?.profile!=="handling_invoice"||
@@ -8764,8 +8890,9 @@ function supportingEstimateCandidate(invoice,estimate){
   // must already match the station, aircraft, currency, charge breakdown and
   // exactly one airport-fee line. Do not copy the date into the extraction.
   const anchorPath=av.service_date?"service_date":"issue_date";
-  if(!dateEvidenceClear(invoice.regions_data||[],anchorPath,id[anchorPath])||
-     canonicalDate(id[anchorPath]).value!==dateA)return result;
+  const sourceAnchor=invoice.extracted_data?.[anchorPath];
+  if(!dateEvidenceClear(invoice.regions_data||[],anchorPath,sourceAnchor)||
+     canonicalDate(sourceAnchor).value!==dateA)return result;
   const path=ed.service_date?"service_date":"issue_date";
   if(!familyDateSuggestion(estimate,path,dateA))return result;
   const date_suggestions={[path]:dateA};
@@ -8776,22 +8903,41 @@ function supportingEstimateCandidate(invoice,estimate){
 async function intakeSupportingEstimates(principal,job,record){
   if(!job.batch_id||!["handling_invoice","generic_document"].includes(record.review_metadata?.classification?.profile))return [];
   const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
-  const siblings=await database(principal,"GET",INTAKE_TABLE,{select:"id,source_sha256,status",...scope,
-    batch_id:"eq."+job.batch_id,id:"neq."+job.id,status:"in.(ready,done)",limit:"29"});
+  const allSiblings=await database(principal,"GET",INTAKE_TABLE,{select:"id,source_sha256,status",...scope,
+    batch_id:"eq."+job.batch_id,id:"neq."+job.id,limit:"30"});
+  const siblings=allSiblings.filter(s=>["ready","done"].includes(s.status));
   if(!siblings.length)return [];
   const ids=siblings.filter(s=>INTAKE_UUID.test(s.id)).map(s=>s.id);
   if(!ids.length)return [];
   const records=await database(principal,"GET","document_records",{select:"id,state,source_sha256,review_metadata,reviewed_data,extracted_data,regions_data",...scope,id:"in.("+ids.join(",")+")"});
-  const candidates=[];
-  for(const other of records){
-    if(!siblings.some(s=>s.id===other.id&&s.source_sha256===other.source_sha256)||
-      other.review_metadata?.intake_submission_id!==other.id||!["approved","extracted"].includes(other.state))continue;
-    const candidate=supportingEstimateCandidate(record,other)||supportingEstimateCandidate(other,record);
-    if(candidate)candidates.push(candidate);
-  }
+  const valid=records.filter(other=>siblings.some(s=>s.id===other.id&&s.source_sha256===other.source_sha256)&&
+    other.review_metadata?.intake_submission_id===other.id&&["approved","extracted"].includes(other.state));
+  const candidates=valid.map(other=>supportingEstimateCandidate(record,other)||supportingEstimateCandidate(other,record)).filter(Boolean);
   if(candidates.filter(c=>c.status==="proposed"||c.date_suggestions).length>1)
     for(const c of candidates){if(c.status==="proposed")c.status="needs_review";delete c.date_suggestions;}
+  // Require a complete family and uniqueness in BOTH directions, not just
+  // the current document's view. Competing or unfinished documents stay yellow.
+  if(allSiblings.length<30&&valid.length===allSiblings.length){
+    const family=[record,...valid],pairs=[];
+    for(const invoice of family)for(const estimate of family){
+      const candidate=supportingEstimateCandidate(invoice,estimate);
+      if(candidate&&(candidate.status==="proposed"||candidate.date_suggestions))pairs.push(candidate);
+    }
+    for(const c of candidates){
+      if(!c.date_suggestions||pairs.filter(p=>p.invoice_id===c.invoice_id||p.estimate_id===c.estimate_id).length!==1)continue;
+      const proofs=estimateFamilyDateProofs(family.find(r=>r.id===c.invoice_id),family.find(r=>r.id===c.estimate_id),c);
+      if(proofs.length){c.date_proofs=proofs;if(proofs.some(p=>p.field_path==="service_date"||p.field_path==="issue_date"))c.status="proposed";}
+    }
+  }
   return candidates;
+}
+async function intakeFamilyResolution(principal,job,record,group=null,estimates=null){
+  if(record.state!=="extracted")return null;
+  group=group??await intakeGroupContext(principal,job,record);
+  estimates=estimates??await intakeSupportingEstimates(principal,job,record);
+  const proofs=[...(group?.children?.find(c=>c.id===record.id)?.date_proofs||[]),
+    ...estimates.filter(c=>c.estimate_id===record.id).flatMap(c=>c.date_proofs||[])];
+  return applyFamilyDateProofs(record,proofs);
 }
 // Automatic read-time validation of the pending extraction. Never write a
 // document, mutate saved evidence, run a provider, or touch an approved record.
@@ -8840,7 +8986,8 @@ async function intakeReviewDetail(principal,id){
   let supporting_estimates=[];
   try{supporting_estimates=await intakeSupportingEstimates(principal,job,record);}catch{/* Advisory only; do not interrupt review. */}
   // Only a review suggestion: no persistence or automatic financial approval.
-  const normalized=structuredClone(meta.normalization?.extracted||null);
+  const familyResolution=await intakeFamilyResolution(principal,job,record,related_group,supporting_estimates);
+  const normalized=familyResolution?.normalized||structuredClone(meta.normalization?.extracted||null);
   const relatedPayment=related_group?.children?.find(c=>c.id===id)?.payment;
   if(record.parent_document_id&&relatedPayment?.suggested_date&&normalized?.fields?.issue_date?.status==="ambiguous"){
     const doc=record.extracted_data||{};
@@ -8866,13 +9013,13 @@ async function intakeReviewDetail(principal,id){
   const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,supporting_estimates,
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
-    invoice:record.document_type==="invoice"?record.extracted_data:null,
+    invoice:record.document_type==="invoice"?familyEffectiveDocument(record,familyResolution):null,
     fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
     validation_warnings:effectiveWarnings,regions:[...(record.regions_data||[]),...sharedQuantityUnitRegions(record.extracted_data,record.regions_data||[],record.document_type)],
     confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
     // Recomputed audit sidecar; only evidence-gated warning replacement affects the Jar.
     intelligence_snapshot,
-    external_checks:meta.external_checks,normalized_data:normalized,
+    external_checks:meta.external_checks,normalized_data:normalized,family_date_resolution:familyResolution?.proofs||[],
     semantic_corrections:meta.semantic_corrections,fleet_assessment:meta.fleet_assessment,
     confidence_arbitration:meta.confidence_arbitration,translation:record.translation_metadata,
     handwriting_training_capture_enabled:false};
