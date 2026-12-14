@@ -426,7 +426,7 @@ function cleanRegions(raw,type) {
       script_type:["handwritten","printed","mixed","unknown"].includes(item.script_type)?item.script_type:"unknown",
       alternate_readings:Array.isArray(item.alternate_readings)?item.alternate_readings.filter(x=>typeof x==="string"&&(!paymentDetail||safeRecoveredText(x))).slice(0,3).map(x=>x.slice(0,100)):[],
       visual_reason:paymentDetail?null:typeof item.visual_reason==="string"?item.visual_reason.slice(0,240):null,
-      ...(DATE_FIELDS.has(item.field_path)&&item.date_layout!=null?{date_layout:cleanDateLayout(item.date_layout)}:{})
+      ...(item.date_layout!=null&&DATE_FIELDS.has(item.field_path)?{date_layout:cleanDateLayout(item.date_layout)}:{})
     });
     if(regions.length>=180)break;
   }
@@ -1333,6 +1333,14 @@ function explicitDateLayout(document,regions,path){
   const raw=String(document[path]??"").normalize("NFKC").trim();
   const numeric=raw.match(/^(\d{1,4})([.\/-]|\s+)(\d{1,4})\2(\d{1,4})$/);
   if(!numeric)return null;
+  // HQ may submit the canonical ISO value rather than the original digits.
+  // Rebuild the proof from original transcription; never trust a different ISO.
+  if(/^\d{4}-\d{2}-\d{2}$/.test(raw)&&rows.some(r=>String(r.transcription??"").trim()!==raw)){
+    const original=String(rows[0]?.transcription??"").trim();
+    if(original===raw||!original||!rows.every(r=>String(r.transcription??"").trim()===original))return fail();
+    const proof=explicitDateLayout({...document,[path]:original},regions,path);
+    return proof?.status==="ok"&&proof.value===raw?proof:fail();
+  }
   const tokens=[numeric[1],numeric[3],numeric[4]];
   const xOverlap=(a,b)=>Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
   const yOverlap=(a,b)=>Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]));
@@ -4002,7 +4010,7 @@ async function visuallyRecheckDates(bytes,mime,fields,regions,timing=null){
   const requests=suspiciousDateFields(fields,regions,timing);
   if(!requests.length)return [];
   timing?.count("date_recheck_calls");
-  const prompt="INDEPENDENT VISUAL DATE READ. Read only the printed DATE in each supplied field's image region. "+
+  const prompt="INDEPENDENT VISUAL DATE READ. Read only the visible DATE digits, printed or handwritten, in each supplied field's image region. "+
     "Ignore the proposed value when reading digits; it may contain an OCR error. "+
     "Return the exact visible date, preserving separators and all digits. "+
     "Pay special attention to visually distinguishing the last digit of years such as 2020 versus 2026. "+
@@ -5056,7 +5064,7 @@ async function approve(req,principal){
     }
   }
   const approvedNormalized=normalizeDocument(checked,data.document_type,
-    source.review_metadata?.classification?.profile,source.regions_data||[],source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context);
+    source.review_metadata?.classification?.profile,(source.regions_data||[]).filter(r=>!DATE_FIELDS.has(r.field_path)||!operatorVerified.has(r.field_path)),source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context);
   const missingLineReview=(source.review_metadata?.normalization?.extracted?.issues||[]).find(i=>i.code==="line_amount_missing"&&!operatorVerified.has(i.field_path));
   if(missingLineReview)return error("Verify missing line amount or confirm its absence: "+missingLineReview.field_path+".",409);
   const unresolvedRegression=(source.review_metadata?.regression_audit?.changes||[]).find(c=>c.status==="needs_review"&&!operatorVerified.has(c.field_path));
