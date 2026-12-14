@@ -95,6 +95,15 @@ function countryCode(raw){
   const matches=countryIndex.get(key);
   return matches?.size===1?matches.values().next().value:null;
 }
+// Advisory only: never add locality names to the exact identity index.
+// Require a country and complete name prefix, and only consider coded airports.
+function localityCandidates(raw,country){
+  const city=fold(raw),code=countryCode(country);
+  if(!city||city.length<3||!code)return [];
+  init();
+  return [...byKey.values()].filter(a=>a.country===code&&a.icao&&a.iata&&
+    (fold(a.name)===city||fold(a.name).startsWith(city+" "))).slice(0,20);
+}
 function supplierAirportCandidate(doc){
   const name=String(doc?.supplier_name??"").normalize("NFKC").trim();
   const city=fold(doc?.merchant_city);
@@ -114,5 +123,5 @@ function record(record){
   const raw=[d.airport_icao,d.airport].filter(v=>typeof v==="string"&&v.trim());
   return combine(raw.length?raw:[norm.airport_icao,norm.airport]);
 }
-globalThis.BillyAirportIntelligence=Object.freeze({version:"1.2",source:"OurAirports",count:rows.length,sanitizeName,fold,resolve,combine,countryCode,supplierAirportCandidate,record});
+globalThis.BillyAirportIntelligence=Object.freeze({version:"1.2",source:"OurAirports",count:rows.length,sanitizeName,fold,resolve,combine,countryCode,localityCandidates,supplierAirportCandidate,record});
 })();
