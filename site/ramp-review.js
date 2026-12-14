@@ -389,6 +389,7 @@
       create("p","ramp-intro","Grey = checking. Yellow/red = needs attention. Blue ✓ = operator-checked. Green = no flagged issue, not proof of accuracy.")
     );
     compact.append(intro);
+    const attachmentRefresh=[];
     if(group){
       const section=create("section","ramp-attachment-group");
       section.setAttribute("aria-label","Document relationships");
@@ -402,7 +403,8 @@
         const name=result.parent_document_id?"Attached to invoice":p?.profile==="payment_slip"?"Attached payment slip":
           p?"Attached "+(p.profile||"document").replaceAll("_"," "):"Attachment "+child.slot;
         header.append(create("span","ramp-attachment-title",name));
-        if(p)header.append(create("span","ramp-attachment-amount",fmtMoney(p)));
+        const amountText=create("span","ramp-attachment-amount",p?fmtMoney(p):"");
+        if(p)header.append(amountText);
         row.append(header);
         const status={proposed:"Payment match proposed",conflict:"Payment evidence conflicts",needs_review:"Payment match needs review",
           multiple_candidates:"Multiple possible payments",not_applicable:"Separate attachment"};
@@ -412,11 +414,35 @@
           status[child.candidate]||"Review attachment";
         const detail=[p?.card_last4?"Card •••• "+p.card_last4:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
         const meta=create("div","ramp-attachment-meta");
-        if(detail)meta.append(create("span","ramp-attachment-context",detail));
+        const contextText=create("span","ramp-attachment-context",detail);
+        contextText.hidden=!detail;
+        meta.append(contextText);
         const tone=child.candidate==="conflict"?"conflict":child.candidate==="proposed"?"proposed":
           ["needs_review","multiple_candidates"].includes(child.candidate)?"attention":"neutral";
         const indicator=create("span","ramp-attachment-status ramp-attachment-"+tone,statusText);
         meta.append(indicator);
+        // The server candidate describes the saved extraction, not unsaved
+        // edits. Project the current receipt draft into this read-only header.
+        // Never promote a draft to a confirmed payment match.
+        if(result.parent_document_id&&child.id===result.extraction_id&&p?.profile==="payment_slip"){
+          attachmentRefresh.push(()=>{
+            const card=/^\d{4}$/.test(String(doc.card_last4??""))?String(doc.card_last4):null;
+            const text=[card?"Card •••• "+card:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
+            contextText.textContent=text;contextText.hidden=!text;
+            const changed=path=>String(doc[path]??"")!==String(source[path]??"");
+            const amountChanged=["grand_total","payment_amount","currency"].some(changed);
+            amountText.textContent=amountChanged?"Amount edited · pending approval":fmtMoney(p);
+            const datePaths=["issue_date","payment_date"].filter(path=>paths.includes(path));
+            const datesConfirmed=datePaths.length>0&&datePaths.every(path=>
+              humanReviewed.has(path)&&!notOnDocument.has(path)&&/^\d{4}-\d{2}-\d{2}$/.test(String(doc[path]??"")));
+            const paymentEdited=["card_last4","issue_date","payment_date","grand_total","payment_amount","currency","transaction_status","transaction_type","supplier_name","transaction_reference","authorization_code"].some(changed);
+            indicator.textContent=child.candidate==="conflict"?(paymentEdited?"Payment conflict · edits pending approval":statusText):
+              dateUnresolved&&datesConfirmed?"Date confirmed · pending approval":
+              paymentEdited&&dateUnresolved?"Payment date needs confirmation":
+              paymentEdited?"Payment details edited · pending approval":statusText;
+            indicator.className="ramp-attachment-status ramp-attachment-"+(paymentEdited||dateUnresolved&&datesConfirmed?"attention":tone);
+          });
+        }
         row.append(meta);section.append(row);
       }
       if(section.childElementCount)compact.append(section);
@@ -612,6 +638,7 @@
       ai_assessment_not_a_calibrated_confidence:true
     });
     function paint(){
+      for(const refresh of attachmentRefresh)refresh();
       jar.replaceChildren();
       let index=0;
       for(const path of paths){
