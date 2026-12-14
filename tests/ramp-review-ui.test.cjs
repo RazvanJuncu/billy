@@ -497,3 +497,10 @@ test("Both consecutive POS date confirmations update the submitted draft even wi
   assert.equal(advanced.length,2);
   assert.match(reason.textContent,/Unable to save/);
 });
+
+ test("HQ relationship summaries expose suggested family dates without resolving them",()=>{
+  assert.match(ramp,/Confirm payment date · /);
+  assert.match(ramp,/p\.suggested_date/);
+  assert.match(ramp,/estimate\.date_suggestions\.service_date\|\|estimate\.date_suggestions\.issue_date/);
+  assert.match(ramp,/before reconciliation; not a separate expense/);
+ });
