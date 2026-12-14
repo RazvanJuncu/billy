@@ -46,7 +46,7 @@ const PROFILE_INSTRUCTIONS = {
   taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration (preserve exact printed minutes or hours:minutes), and single explicit VAT percentage as tax_rate in their own fields. Extract pickup_city and dropoff_city only when separately identifiable from printed route endpoints; preserve route_from/route_to verbatim, including printed airport names and codes. Capture pickup_country/dropoff_country only when printed. Do not copy the merchant address into the trip endpoints or infer a flight. Do not invent a trip location when the route is blank.",
   public_transport_ticket:"Public transport ticket (rail, metro, bus, tram or ferry): preserve exact operator, ticket_reference (complete printed ticket identifier, not article/product code or invoice number), route_from, route_to, route_via, printed validity start and end as ticket_valid_from/ticket_valid_until including local time, travel_class, fare_type, transport_mode and journey_type when shown. Validity is not proof of actual travel, payment date or departure/arrival. Leave issue_date and service_date absent unless independently printed as such. Read fare as gross_amount and grand_total, explicitly included VAT rate in tax_rate and corresponding line vat_rate; never invent net or VAT amount. For two tickets each crop has its own identity and fare.",
   city_tax_receipt:"City / tourist tax charge: extract accommodation property, guest if printed, stay dates, taxable nights, rate, amount and currency. Do not mistake the whole hotel bill for a standalone tax; never duplicate a hotel expense.",
-  catering_bill:"Aviation catering bill or receipt: extract items, service date, delivery location, flight and aircraft only if printed. Meal count is NOT passenger count unless explicitly stated.",
+  catering_bill:"Aviation catering bill or receipt: extract items, service date, delivery location, flight and aircraft only if printed. A delivery charge line naming a city, station or airport is direct evidence for delivery_location: transcribe the actual place with a tight region, not an inferred airport code. Do not copy the supplier registered office or customer address as delivery location. Inspect repeated footer dates, invoice identifiers and registration. Meal count is NOT passenger count unless explicitly stated.",
   hotel_bill:"Hotel accommodation bill or receipt: extract hotel, guest, check-in/out dates, nights, booking reference, room charges, other fees and total if visible. Never invent stay dates from an invoice date.",
   pax_gifts_receipt:"Passenger-gift expense: extract supplier, gifts/items, units, transaction date and total. No personal recipient details or flight assignment unless visibly printed.",
   parking_receipt:"Parking payment receipt: capture facility, check-in/out time, vehicle if printed, paid amount and date. This is NOT automatically aircraft parking unless the document says so.",
@@ -83,6 +83,7 @@ const EVIDENCE = arraySchema(evidenceKeys,{
   visual_clarity:{type:"string",enum:["clear","slight_uncertainty","ambiguous","unreadable"]},
   script_type:{type:"string",enum:["handwritten","printed","mixed","unknown"]},
   alternate_readings:{type:"array",items:{type:"string"}},visual_reason:textSchema,
+  weekday_marker:{type:["object","null"],properties:{text:{type:"string"},box_2d:{type:"array",items:{type:"integer"}}},required:["text","box_2d"],additionalProperties:false},
   date_layout:{type:["object","null"],properties:{
     components:arraySchema(["label","digits","label_box","digits_box"],{
       label:{type:"string"},digits:{type:"string"},label_box:{type:"array",items:{type:"integer"}},digits_box:{type:"array",items:{type:"integer"}}
@@ -229,6 +230,7 @@ const INSTRUCTIONS =
   "Extract card_last4 ONLY when exactly four trailing card digits are visibly attributable to a MASKED CARD NUMBER "+
   "and NOT to a terminal ID, invoice number, bank account, date, reference or full unmasked PAN. "+
   "Return digits only (for example 2212); return null if partially legible, multiple cards conflict or uncertain. "+
+  "For faded or rotated POS receipts read the printed labels and digits independently; French No AUTO / N° AUTO / AUTORISATION belongs to authorization_code, not transaction_reference. Read explicit TPE / terminal identifiers, explicitly labelled merchant establishment identifiers and reference / RRN fields independently; do not relabel an unlabelled number or a masked card number as a transaction reference. A city or language alone is not printed merchant_country. DEBIT is a transaction type, not proof of approval. " +
   "Card brand, authorization_code and transaction_reference are distinct, and only if actually printed. Across every receipt/invoice profile, inspect integrated POS sections on the same continuous paper, capturing transaction_time, authorization_code, terminal_id, explicitly labelled merchant_identifier, transaction_reference (RRN if printed), bank_reference and pos_transaction_number separately with tight evidence regions. Do not copy data from separate overlaid papers. Capture fiscal_disclaimer as the exact printed wording (e.g. NO FINANCIAL VALUE, NON-FISCAL RECEIPT) only if explicit; this is not a VAT exemption. Never store account numbers or full PANs in fields or evidence. "+
   "Return transaction_status only when the SAME PRIMARY document explicitly shows PAID, APPROVED, SUCCESS, or a completed named-account debit (debited, not settled), "+
   "COMPLETED, DECLINED, REFUNDED, VOIDED or REVERSED; use transaction_type for a standalone DEBIT or CREDIT marker, never transaction_status. Do not infer PAID from "+
@@ -241,6 +243,7 @@ const INSTRUCTIONS =
   "Do not invent missing wording. For uncertain translations, omit the entry, " +
   "leave the source wording and rely on operator verification. " +
   "Use null when not printed or confidently visible; never invent. " +
+  "For ALL date fields, when an actual printed weekday is immediately adjacent to the same calendar date (e.g. Mercredi 02/12/2026), attach weekday_marker with the exact weekday text only and its own tight box_2d on the date region page. Keep transcription and field value as the literal date digits; do not infer a weekday, copy another date’s weekday, or use a label from an overlaid document. Omit the marker when unreadable or detached. For repeated dates prefer the clearly labelled occurrence with a printed weekday. " +
   "For ALL date fields: if individually labelled day, month, year boxes exist, attach date_layout to that date region. Copy each actual printed label (including bilingual labels), exact digits and separate tight label_box and digits_box on the SAME page in physical reading order; the date region box must enclose all digits. If an explicit printed date-format marker is directly attached to that date, copy its exact text and box_2d into format_marker. Use components=[] if only a marker exists, format_marker=null if absent. Omit date_layout when neither is visibly present; never infer labels from locale, template, supplier or another date. Keep the date transcription in visible order, not ISO; handwriting is allowed but every digit and label must be clear. " +
   "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. DATE EVIDENCE IS MANDATORY: for each extracted printed date (issue_date, service_date, payment_date, due_date, stay dates, arrival/departure dates), return a separate tight evidence region, exact printed transcription including separators, script type and visual clarity. Also localize the actual printed merchant_country, merchant_city and merchant_postcode separately whenever extracted, even if they look obvious. For aliases of a single printed date, point both field paths to the same actual source region. Never invent regions for inferred fields. A numeric date with ambiguous day/month order can still have perfectly clear printed digits; report visual clarity separately from calendar interpretation. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
   "For line vat_rate, transcribe the literal cell (including any printed %), not a calculated value. If it says * or another explicit exemption marker, preserve the literal marker and copy its matching exemption footnote into notes; NEVER translate an exemption marker into 0%. For a printed zero rate, preserve 0% as zero, not exempt. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead. A tiny standalone asterisk is meaningful data: represent it as a one-character JSON string (Unicode U+002A), never as an empty string, omitted field, or formatting. Preserve the asterisk in the matching footnote as well. If a symbol is visible but unreadable, flag uncertainty instead of pretending the cell is blank. Capture vat_column_heading as the exact printed heading of the VAT rate/marker column, with its own source region, only when such a column exists. Localize every populated line vat_rate separately at the actual cell, including asterisk cells; never add % to region transcription if it is absent. If the invoice tax summary explicitly labels a category Excluded, Exempt, Zero-rated or equivalent, copy the exact printed category into vat_summary_treatment and the separately printed pre-tax excluded base into vat_excluded_base only when clearly labelled as excluded; localize both. A printed zero rate is not proof of legal exemption or exclusion. For multiple tax categories do not assign one category to the entire invoice; preserve the excluded row label and base separately. " +
@@ -428,7 +431,8 @@ function cleanRegions(raw,type) {
       script_type:["handwritten","printed","mixed","unknown"].includes(item.script_type)?item.script_type:"unknown",
       alternate_readings:Array.isArray(item.alternate_readings)?item.alternate_readings.filter(x=>typeof x==="string"&&(!paymentDetail||safeRecoveredText(x))).slice(0,3).map(x=>x.slice(0,100)):[],
       visual_reason:paymentDetail?null:typeof item.visual_reason==="string"?item.visual_reason.slice(0,240):null,
-      ...(item.date_layout!=null&&DATE_FIELDS.has(item.field_path)?{date_layout:cleanDateLayout(item.date_layout)}:{})
+      ...(item.date_layout!=null&&DATE_FIELDS.has(item.field_path)?{date_layout:cleanDateLayout(item.date_layout)}:{}),
+      ...(item.weekday_marker!=null&&DATE_FIELDS.has(item.field_path)?{weekday_marker:cleanWeekdayMarker(item.weekday_marker)}:{})
     });
     if(regions.length>=180)break;
   }
@@ -1391,6 +1395,60 @@ function dateEvidenceClear(regions,key,value){
 function dateLayoutBox(b){
   return Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=1000)&&b[2]>b[0]&&b[3]>b[1];
 }
+// A weekday is independent calendar evidence only when localized alongside the exact digits.
+function weekdayIndex(text){
+  const key=String(text??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase().replace(/\.$/,"");
+  const groups=[
+    ["sunday","sun","dimanche","dim","duminica","sonntag","domenica","domingo","zondag","pazar","niedziela"],
+    ["monday","mon","lundi","lun","luni","montag","lunedi","lunes","segunda-feira","maandag","pazartesi","poniedzialek","poniedziałek"],
+    ["tuesday","tue","tues","mardi","marti","dienstag","martedi","martes","terca-feira","dinsdag","sali","salı","wtorek"],
+    ["wednesday","wed","mercredi","merc","miercuri","mittwoch","mercoledi","miercoles","quarta-feira","woensdag","carsamba","sroda"],
+    ["thursday","thu","thurs","jeudi","jeu","joi","donnerstag","giovedi","jueves","quinta-feira","donderdag","persembe","czwartek"],
+    ["friday","fri","vendredi","ven","vineri","freitag","venerdi","viernes","sexta-feira","vrijdag","cuma","piatek"],
+    ["saturday","sat","samedi","sam","sambata","samstag","sonnabend","sabato","sabado","zaterdag","cumartesi","sobota"]
+  ];
+  const index=groups.findIndex(g=>g.includes(key));
+  return index<0?null:index;
+}
+function cleanWeekdayMarker(marker){
+  if(!marker||typeof marker.text!=="string"||marker.text.length>32||
+    weekdayIndex(marker.text)===null||!dateLayoutBox(marker.box_2d))return {invalid:true};
+  return {text:marker.text,box_2d:marker.box_2d};
+}
+function explicitWeekdayDate(document,regions,path){
+  const rows=regions.filter(r=>r.field_path===path&&r.weekday_marker!=null);
+  if(!rows.length)return null;
+  const raw=String(document[path]??"").normalize("NFKC").trim();
+  const fail=()=>({value:null,status:"ambiguous",reason:"Printed weekday evidence is incomplete or conflicts with the calendar date; verify the source."});
+  const all=regions.filter(r=>r.field_path===path);
+  const candidatesFor=value=>{
+    const m=value.match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
+    if(!m)return canonicalDate(value).status==="ok"?[canonicalDate(value).value]:[];
+    if(m[4].length===2&&+m[4]>49)return [];
+    const year=m[4].length===2?2000+(+m[4]):+m[4];
+    const iso=(month,day)=>[year,String(+month).padStart(2,"0"),String(+day).padStart(2,"0")].join("-");
+    return [...new Set([iso(m[1],m[3]),iso(m[3],m[1])])].filter(v=>canonicalDate(v).status==="ok");
+  };
+  const source=String(rows[0].transcription??"").normalize("NFKC").trim();
+  if(!source||!all.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
+     Number.isInteger(r.page)&&r.page>0&&dateLayoutBox(r.box_2d)&&
+     String(r.transcription??"").normalize("NFKC").trim()===source&&
+     Array.isArray(r.alternate_readings)&&r.alternate_readings.every(a=>String(a).normalize("NFKC").trim()===source)))return fail();
+  const resolved=[];
+  for(const row of rows){
+    const marker=cleanWeekdayMarker(row.weekday_marker);
+    if(marker.invalid)return fail();
+    const a=marker.box_2d,b=row.box_2d;
+    const overlap=Math.min(a[2],b[2])-Math.max(a[0],b[0]);
+    const gap=Math.max(b[1]-a[3],a[1]-b[3],0);
+    if(overlap<Math.min(a[2]-a[0],b[2]-b[0])*.4||gap>35||Math.min(a[3],b[3])-Math.max(a[1],b[1])>2)return fail();
+    const choices=candidatesFor(source).filter(v=>new Date(v+"T00:00:00Z").getUTCDay()===weekdayIndex(marker.text));
+    if(choices.length!==1)return fail();
+    resolved.push(choices[0]);
+  }
+  if(new Set(resolved).size!==1||(raw!==source&&raw!==resolved[0]))return fail();
+  return {value:resolved[0],status:"ok",resolution:"explicit_printed_weekday"};
+}
 function cleanDateLayout(v){
   if(!v||typeof v!=="object"||!Array.isArray(v.components)||v.components.length>3)return {invalid:true};
   const components=[];
@@ -2014,7 +2072,14 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     }
     else if(DATE_FIELDS.has(name))add(name,raw,v=>{
       const layout=explicitDateLayout(document,regions,name);
-      if(layout)return layout;
+      const weekday=explicitWeekdayDate(document,regions,name);
+      if(layout&&weekday){
+        if(layout.status!=="ok")return layout;
+        if(weekday.status!=="ok")return weekday;
+        if(layout.value!==weekday.value)return {value:null,status:"ambiguous",reason:"Printed date format and weekday disagree; verify the source."};
+        return weekday;
+      }
+      if(layout||weekday)return layout||weekday;
       const parsed=canonicalDate(v);
       if(parsed.status!=="ambiguous")return parsed;
       const contextual=name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile):null;
@@ -2117,7 +2182,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     }
   }
   if(["payment_slip","taxi_receipt","generic_receipt","parking_receipt","crew_expense_receipt","other_expense","catering_bill","hotel_bill","pax_gifts_receipt","city_tax_receipt"].includes(profile))for(const path of ["issue_date","service_date"]){
-    if(fields[path]?.status!=="ambiguous")continue;
+    if(fields[path]?.status!=="ambiguous"||regions.some(r=>r.field_path===path&&(r.weekday_marker!=null||r.date_layout!=null)))continue;
     const suggestion=paymentDateSuggestion(document,regions,language,path);
     if(suggestion){
       const reason="Suggested "+suggestion.value+" ("+suggestion.reason+"). Confirm date order before approval.";
@@ -2183,6 +2248,22 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       issue("airport_icao","station_candidate",reason);
     }
   }
+  if(type==="invoice"&&profile==="catering_bill"&&location?.status==="missing"&&
+    dateEvidenceClear(regions,"delivery_location",document.delivery_location)){
+    const catalog=globalThis.BillyAirportIntelligence;
+    const direct=catalog?.resolve(document.delivery_location);
+    const issuer=taxIdAssessment(document.supplier_tax_id);
+    const country=dateEvidenceClear(regions,"supplier_tax_id",document.supplier_tax_id)&&
+      ["format_valid","checksum_valid"].includes(issuer.status)?issuer.country:null;
+    const candidates=country?catalog?.localityCandidates?.(document.delivery_location,country)||[]:[];
+    const candidate=direct?.status==="resolved"&&direct.airport.icao?direct.airport:
+      candidates.length===1?candidates[0]:null;
+    if(candidate){
+      const reason="Printed catering delivery location suggests "+candidate.icao+" / "+candidate.iata+". Confirm the actual delivery airport; locality or issuer country alone does not establish a station.";
+      fields.airport_icao={raw:"",value:null,status:"ambiguous",suggested_value:candidate.icao,reason,airport_candidate:candidate};
+      issue("airport_icao","station_candidate",reason);
+    }
+  }
   if(["taxi_receipt","public_transport_ticket"].includes(profile)){
     const pickup=taxiRouteAirport(document.route_from),dropoff=taxiRouteAirport(document.route_to);
     for(const [prefix,airport] of [["pickup",pickup],["dropoff",dropoff]]){
@@ -2212,6 +2293,24 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   }
   const currency=values.currency||null;
   const amounts={};
+  // This is a calculation, not an OCR value, VAT rate, or fiscal exemption.
+  // Distinct clear net and gross totals must independently support the result.
+  let tax_arithmetic=null;
+  if(type==="invoice"&&["generic_invoice","fuel_invoice","handling_invoice","catering_bill","aircraft_supplies_invoice"].includes(profile)&&
+    !String(document.vat_total??"").trim()&&currency&&typeof values.subtotal==="number"&&values.subtotal>0&&
+    typeof values.grand_total==="number"&&values.subtotal===values.grand_total&&
+    dateEvidenceClear(regions,"subtotal",document.subtotal)&&dateEvidenceClear(regions,"grand_total",document.grand_total)){
+    const a=regions.find(r=>r.field_path==="subtotal"),b=regions.find(r=>r.field_path==="grand_total");
+    if(a&&b&&dateLayoutBox(a.box_2d)&&dateLayoutBox(b.box_2d)&&a.page===b.page&&
+      (a.box_2d[2]<=b.box_2d[0]||b.box_2d[2]<=a.box_2d[0])){
+      const reason="Net and gross totals are equal; their arithmetic VAT difference is zero. No VAT amount, rate or exemption is asserted as printed.";
+      tax_arithmetic={value:0,currency,basis:"equal_printed_net_and_gross",source_fields:["subtotal","grand_total"]};
+      fields.vat_total={raw:"",value:null,status:"ambiguous",suggested_value:"0.00",requires_review:false,reason};
+      issue("vat_total","arithmetic_candidate",reason);
+      const advisory=issues.find(i=>i.field_path==="vat_total"&&i.code==="arithmetic_candidate");
+      if(advisory){advisory.requires_review=false;advisory.suggested_value="0.00";}
+    }
+  }
   for(const name of ["subtotal","vat_total","grand_total","outstanding_balance","payment_amount"]){
     if(!(name in values))continue;
     amounts[name]={value:values[name],currency};
@@ -2362,7 +2461,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   if(currency===null&&Object.keys(amounts).length)
     issue("currency","currency_missing","Amounts cannot be inventoried in a currency without a verified ISO code.");
   return {version:NORMALIZATION_VERSION,document_type:type,profile,status:issues.some(i=>i.requires_review!==false)?"needs_review":"ready",
-    values,amounts,fuel,line_items,fields,issues};
+    values,amounts,fuel,line_items,fields,issues,...(tax_arithmetic?{tax_arithmetic}:{})};
 }
 
 // Billy Cross-Check Engine 1.0: deterministic, fail-open for absent evidence,
@@ -3910,7 +4009,10 @@ function applyDateVisualReadings(fields,regions,requests,readings){
     fields[path]=date;
     for(const region of regions){
       if(region.field_path!==path)continue;
-      if(String(region.transcription??"").trim()!==date&&region.date_layout!=null)region.date_layout={invalid:true};
+      if(String(region.transcription??"").trim()!==date){
+        if(region.date_layout!=null)region.date_layout={invalid:true};
+        if(region.weekday_marker!=null)region.weekday_marker={invalid:true};
+      }
       region.transcription=date;
       region.visual_clarity="clear";
       region.visual_reason="Independent date-only visual reread: "+String(row.visual_reason||"Visible printed digits.").slice(0,100);
@@ -3932,7 +4034,7 @@ const COMPLETENESS_PROFILE_FIELDS={
   taxi_receipt:["payment_amount","payment_evidence","payment_method","service_date","licensing_municipality","merchant_city","merchant_postcode","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate","route_from","route_to"],
   public_transport_ticket:["ticket_reference","route_from","route_to","route_via","ticket_valid_from","ticket_valid_until","travel_class","fare_type","transport_mode","journey_type","tax_rate"],
   city_tax_receipt:["property_name","night_count","tax_rate"],
-  catering_bill:["service_date","delivery_location","flight_number","aircraft_registration"],
+  catering_bill:["service_date","delivery_location","airport_icao","flight_number","aircraft_registration"],
   hotel_bill:["check_in_date","check_out_date","number_of_nights","booking_reference","property_city"],
   pax_gifts_receipt:["item_count","gift_description"],
   parking_receipt:["parking_location","parking_start","parking_end"],
@@ -8937,6 +9039,24 @@ function intakeGroupPreview(parent,child){
       payment.suggested_date_basis="Same-source charge and payment evidence, matching currency and amount, compatible printed date."+(merchant.status==="supporting_token_overlap"?" Distinctive printed merchant/location tokens also agree.":" Merchant identity not independently established.")+" Confirm actual transaction date.";
     }
   }
+  // A weekday-backed invoice date can assist an attached POS review even when
+  // payment success is not printed. This is explicitly advisory, never a proof
+  // that payment happened on the invoice date or that it was successful.
+  if(candidate==="needs_review"&&invoice&&payment&&!payment.suggested_date&&parent?.id===child?.parent_document_id&&
+    invoice.issue_date&&!payment.issue_date&&invoice.amount>0&&invoice.amount===payment.amount&&
+    invoice.currency&&invoice.currency===payment.currency&&/^(?:d[ée]bit)$/i.test(String(payment.transaction_type||"").trim())){
+    const pd=parent.extracted_data||{},cd=child.extracted_data||{};
+    const pn=parent.review_metadata?.normalization?.extracted?.fields?.issue_date;
+    if(pn?.resolution==="explicit_printed_weekday"&&pn.value===invoice.issue_date&&
+      (!pd.payment_date||pd.payment_date===pd.issue_date)&&String(pd.issue_date??"").trim()===String(cd.issue_date??"").trim()&&
+      attachedMerchantCorroboration(parent,child).status==="supporting_token_overlap"&&
+      explicitWeekdayDate(pd,parent.regions_data||[],"issue_date")?.value===invoice.issue_date&&
+      familyDateSuggestion(child,"issue_date",invoice.issue_date)){
+      payment.suggested_date=invoice.issue_date;
+      payment.date_suggestion_only=true;
+      payment.suggested_date_basis="Attached receipt has the same printed date digits, merchant, amount and currency as the weekday-verified invoice. Confirm the actual POS date; payment outcome remains unverified.";
+    }
+  }
   return {invoice,payment,candidate};
 }
 async function intakeGroupContext(principal,job,record){
@@ -8997,7 +9117,7 @@ function familyDateSuggestion(record,path,anchor){
   const raw=String(record.extracted_data?.[path]??"").trim(),regions=record.regions_data||[];
   const field=record.review_metadata?.normalization?.extracted?.fields?.[path];
   if(field?.status!=="ambiguous"||String(field.raw??"").trim()!==raw||
-     !dateEvidenceClear(regions,path,raw)||regions.some(r=>r.field_path===path&&r.date_layout!=null))return null;
+     !dateEvidenceClear(regions,path,raw)||regions.some(r=>r.field_path===path&&(r.date_layout!=null||r.weekday_marker!=null)))return null;
   const m=raw.match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
   if(!m||(m[4].length===2&&+m[4]>49))return null;
   const y=m[4].length===2?"20"+m[4]:m[4];
@@ -9015,7 +9135,7 @@ function familyDateProof(record,path,anchorId,value,rule){
 }
 function paymentFamilyDateProofs(parent,child,preview){
   const date=preview?.payment?.suggested_date;
-  if(!date||!parent?.id||child?.parent_document_id!==parent.id||
+  if(preview?.payment?.date_suggestion_only||!date||!parent?.id||child?.parent_document_id!==parent.id||
      preview?.payment?.merchant_corroboration?.status!=="supporting_token_overlap")return [];
   const pd=parent.extracted_data||{},cd=child.extracted_data||{};
   const pn=parent.review_metadata?.normalization?.[parent.state==="approved"?"approved":"extracted"]?.values||{};
