@@ -596,3 +596,46 @@ test("Related airport estimates require explicit disclaimer, consistent scope an
  assert.equal(match(inv,est).status,"needs_review");delete n.values.service_date;
  n.line_items[0].values.net_amount.value=70;assert.equal(match(inv,est).date_suggestions,undefined);
 });
+
+test("Family normalization resolves only independently corroborated dates, without changing OCR",()=>{
+ const names=["canonicalDate","dateEvidenceClear","explicitNonFinalEstimate","cardPaymentMethod","attachedPaymentDateSuggestion","attachedMerchantCorroboration","intakeGroupPreview","familyDateSuggestion","familyDateProof","paymentFamilyDateProofs","estimateFamilyDateProofs","applyFamilyDateProofs","familyEffectiveDocument","supportingEstimateCandidate"];
+ const source=names.map(name=>{
+   const a=backend.indexOf("function "+name+"("),b=backend.indexOf("\nfunction ",a+1),c=backend.indexOf("\nasync function ",a+1);
+   return backend.slice(a,Math.min(...[b,c].filter(x=>x>=0)));
+ }).join("\n");
+ const fn=vm.runInNewContext(source+"\n;({intakeGroupPreview,paymentFamilyDateProofs,estimateFamilyDateProofs,supportingEstimateCandidate,applyFamilyDateProofs,familyEffectiveDocument})",{structuredClone});
+ const day="2026-12-02",raw="02/12/2026",short="02/12/26";
+ const clear=(field_path,transcription)=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+ const amb=value=>({status:"ambiguous",raw:value,value:null});
+ const issue=field_path=>({field_path,code:"ambiguous"});
+ const row=(index,value)=>({index,values:{net_amount:{value,currency:"EUR"}}});
+ const record=(id,profile,doc,values,fields={},issues=[],lines=[])=>({id,state:"extracted",extracted_data:doc,
+   regions_data:Object.entries(doc).filter(([,v])=>typeof v==="string").map(([k,v])=>clear(k,v)),
+   review_metadata:{classification:{profile},normalization:{extracted:{values,fields,issues,line_items:lines,status:issues.length?"needs_review":"ready"}}}});
+ const context={currency:"EUR",airport_icao:"LFMN",aircraft_registration:"YR-DDN"};
+ const inv=record("invoice","handling_invoice",{...context,supplier_name:"Example Aviation",merchant_city:"Nice",payment_date:raw,service_date:"02 Dec 2026",payment_evidence:"Paid on "+raw+" by credit card for 588.49 EUR",payment_method:"credit card",payment_amount:"588.49",grand_total:"588.49",transaction_status:"PAID",lines:[{description:"Airport Fees AG"}]},
+   {...context,service_date:day,payment_date:day,grand_total:588.49,payment_amount:588.49},{},[],[row(0,178.69)]);
+ const pos=record("receipt","payment_slip",{supplier_name:"Example Aviation",merchant_city:"Nice",issue_date:short,payment_date:short,payment_method:"CARTE BANCAIRE",transaction_type:"DEBIT",grand_total:"588,49",payment_amount:"588,49",currency:"EUR"},
+   {currency:"EUR",grand_total:588.49,payment_amount:588.49},{issue_date:amb(short),payment_date:amb(short)},[issue("issue_date"),issue("payment_date")]);
+ pos.parent_document_id=inv.id;
+ const payment=()=>fn.paymentFamilyDateProofs(inv,pos,fn.intakeGroupPreview(inv,pos));
+ let proofs=payment();assert.equal(proofs.length,2);
+ let resolved=fn.applyFamilyDateProofs(pos,proofs);
+ assert.equal(resolved.normalized.status,"ready");assert.equal(resolved.normalized.values.payment_date,day);
+ assert.equal(resolved.normalized.fields.payment_date.raw,short);assert.equal(pos.extracted_data.payment_date,short);
+ assert.equal(pos.review_metadata.normalization.extracted.fields.payment_date.status,"ambiguous");
+ assert.equal(fn.familyEffectiveDocument(pos,resolved).payment_date,day);
+ pos.extracted_data.transaction_type="REFUND";assert.equal(payment().length,0);pos.extracted_data.transaction_type="DEBIT";
+ const originalRegions=pos.regions_data;pos.regions_data=originalRegions.filter(r=>r.field_path!=="merchant_city"&&r.field_path!=="supplier_name");assert.equal(payment().length,0);pos.regions_data=originalRegions;
+ const prior=inv.regions_data;inv.regions_data=prior.filter(r=>r.field_path!=="service_date");assert.equal(payment().length,0);inv.regions_data=prior;
+ const estimate=record("estimate","generic_document",{...context,grand_total:"178.69",issue_date:raw,service_date:raw,fiscal_disclaimer:"This estimate cannot be considered as a final invoice.",service_reference:"REF"},
+   {...context,grand_total:178.69},{issue_date:amb(raw),service_date:amb(raw)},[issue("issue_date"),issue("service_date")],[71.55,50.84,5.64,43.04,5.72,1.90].map((x,i)=>row(i,x)));
+ const candidate=()=>fn.supportingEstimateCandidate(inv,estimate);
+ proofs=fn.estimateFamilyDateProofs(inv,estimate,candidate());assert.equal(proofs.length,2);
+ resolved=fn.applyFamilyDateProofs(estimate,proofs);assert.equal(resolved.normalized.status,"ready");assert.equal(resolved.normalized.values.issue_date,day);
+ estimate.review_metadata.normalization.extracted.issues.push({field_path:"issue_date",code:"reprocess_regression"});
+ proofs=fn.estimateFamilyDateProofs(inv,estimate,candidate());assert.equal(proofs.length,1);
+ resolved=fn.applyFamilyDateProofs(estimate,proofs);assert.equal(resolved.normalized.status,"needs_review");assert.equal(resolved.normalized.fields.issue_date.status,"ambiguous");
+ estimate.review_metadata.normalization.extracted.values.aircraft_registration="YR-WNT";
+ assert.equal(fn.estimateFamilyDateProofs(inv,estimate,candidate()).length,0);
+});
