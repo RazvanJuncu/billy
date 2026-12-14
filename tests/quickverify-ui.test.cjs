@@ -125,7 +125,7 @@ function simulate(options={}){
     dom.root.append(container);
   }
   const window={
-    BillyReview:{render:renderOriginal},
+    BillyReview:{render:renderOriginal,setReviewDraftField(path,value){if(!Object.hasOwn(sourceDraft,path))return false;sourceDraft[path]=value;return true;}},
     BillyQuickVerifyCrop:{
       validRegion:item=>item?.page===1&&Array.isArray(item?.box_2d),
       create:()=>({
