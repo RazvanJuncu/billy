@@ -559,7 +559,10 @@ test("A printed non-final airport estimate disclaimer is not a payable invoice",
 test("Related airport estimates require explicit disclaimer, consistent scope and exact unique charge reconciliation",()=>{
  const a=backend.indexOf("function explicitNonFinalEstimate("),b=backend.indexOf("function validatedPageGroups(",a);
  const c=block.indexOf("function supportingEstimateCandidate("),d=block.indexOf("async function intakeSupportingEstimates(",c);
- const match=vm.runInNewContext(backend.slice(a,b)+block.slice(c,d)+"\n;supportingEstimateCandidate");
+ const start=block.indexOf("function familyDateSuggestion(");
+ const dateStart=backend.indexOf("function canonicalDate("),dateEnd=backend.indexOf("\nfunction ",dateStart+1);
+ const evidenceStart=backend.indexOf("function dateEvidenceClear("),evidenceEnd=backend.indexOf("\nfunction ",evidenceStart+1);
+ const match=vm.runInNewContext(backend.slice(a,b)+backend.slice(dateStart,dateEnd)+"\n"+backend.slice(evidenceStart,evidenceEnd)+"\n"+block.slice(start,d)+"\n;supportingEstimateCandidate");
  const raw="This estimate cannot be considered as a final invoice.";
  const values={currency:"EUR",airport_icao:"LFMN",aircraft_registration:"YR-DDN",issue_date:"2026-12-02"};
  const row=(index,value)=>({index,values:{net_amount:{value,currency:"EUR"}}});
@@ -573,4 +576,23 @@ test("Related airport estimates require explicit disclaimer, consistent scope an
  n.values.aircraft_registration="YR-WNT";assert.equal(match(inv,est).status,"needs_review");
  n.values.aircraft_registration="YR-DDN";n.values.grand_total=179;assert.equal(match(inv,est).status,"needs_review");
  n.values.grand_total=178.69;n.line_items[0].values.net_amount.value=70;assert.equal(match(inv,est).status,"needs_review");
+ n.line_items[0].values.net_amount.value=71.55;
+ const clear=(field_path,transcription)=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+ inv.extracted_data.service_date="02 Dec 2026";inv.regions_data=[clear("service_date","02 Dec 2026")];
+ inv.review_metadata.normalization.extracted.values.service_date="2026-12-02";
+ delete n.values.issue_date;
+ est.extracted_data.service_date="02/12/2026";est.extracted_data.issue_date="02/12/2026";
+ n.fields={service_date:{status:"ambiguous",raw:"02/12/2026"},issue_date:{status:"ambiguous",raw:"02/12/2026"}};
+ est.regions_data.push(clear("service_date","02/12/2026"),clear("issue_date","02/12/2026"));
+ const suggested=match(inv,est);
+ assert.equal(suggested.status,"needs_review");assert.equal(suggested.date_suggestions.service_date,"2026-12-02");
+ assert.equal(suggested.date_suggestions.issue_date,"2026-12-02");
+ assert.equal(n.values.service_date,undefined);assert.equal(n.fields.service_date.status,"ambiguous");
+ n.fields.service_date.raw="03/12/2026";assert.equal(match(inv,est).date_suggestions,undefined);
+ n.fields.service_date.raw="02/12/2026";
+ const prior=est.regions_data;est.regions_data=prior.map(r=>r.field_path==="service_date"?{...r,date_layout:{invalid:true}}:r);
+ assert.equal(match(inv,est).date_suggestions,undefined);est.regions_data=prior;
+ n.values.service_date="2026-02-12";assert.equal(match(inv,est).date_suggestions,undefined);
+ assert.equal(match(inv,est).status,"needs_review");delete n.values.service_date;
+ n.line_items[0].values.net_amount.value=70;assert.equal(match(inv,est).date_suggestions,undefined);
 });

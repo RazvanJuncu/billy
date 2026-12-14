@@ -466,6 +466,7 @@
         header.append(create("span","ramp-attachment-amount",new Intl.NumberFormat(undefined,{style:"currency",currency:estimate.currency}).format(estimate.amount)));
       row.append(header,create("p","ramp-attachment-context",estimate.status==="proposed"?
         "Matches "+estimate.line_description+" on the handling invoice. Supporting evidence only; not a separate expense.":
+        estimate.date_suggestions&&estimate.line_description?"Matches "+estimate.line_description+" in amount and context. Confirm the suggested date before reconciliation; not a separate expense.":
         "Same uploaded PDF. Reconciliation needs review; estimate is not a separate expense."));
       section.append(row);compact.append(section);
     }
