@@ -75,5 +75,6 @@ test("Fuel date approval requires calendar normalization and never a second mode
   assert.match(ramp,/Select a valid calendar date before confirming/);
   assert.match(ramp,/fieldInput.type=native\?"date":"text"/);
   assert.match(ramp,/const value=editMode&&isCalendarDate\(path\)\?calendarEntry\(entered\):entered/);
-  assert.match(ramp,/date\.getUTCDate\(\)!==\+match\[3\]/);
+  assert.match(ramp,/d\.getUTCDate\(\)===\+m\[3\]/);
+  assert.match(ramp,/if\(!isoDate\(value\)\)/);
 });
