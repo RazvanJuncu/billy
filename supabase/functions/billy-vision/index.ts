@@ -5194,7 +5194,7 @@ async function approve(req,principal){
   const reviewAudit=pendingPlan?await loadReviewVerification(principal,source.id):null;
   const confirmedDates=new Set((reviewAudit?.status==="complete"?reviewAudit.confirmed_paths||[]:[])
     .filter(p=>pendingPlan?.date_paths?.includes(p)&&checked[p]===source.extracted_data?.[p]));
-  const unresolved=[...(pendingPlan?.date_paths||[]),...(pendingPlan?.entity_paths||[])].find(p=>!operatorVerified.has(p)&&!confirmedDates.has(p));
+  const unresolved=[...(pendingPlan?.date_paths||[]),...(pendingPlan?.entity_paths||[])].find(p=>!operatorVerified.has(p)&&!confirmedDates.has(p)&&!familyApplied.some(proof=>proof.field_path===p));
   if(unresolved)return error("Review the pending field before approval: "+unresolved+".",409);
   const approvalRegions=(source.regions_data||[]).filter(row=>!operatorVerified.has(row.field_path)).map(row=>
     confirmedDates.has(row.field_path)?(reviewAudit.verified_regions||[]).find(r=>r.field_path===row.field_path&&r.page===row.page)||row:row);
@@ -5227,6 +5227,12 @@ async function approve(req,principal){
   }
   const approvedNormalized=normalizeDocument(checked,data.document_type,
     source.review_metadata?.classification?.profile,(source.regions_data||[]).filter(r=>!DATE_FIELDS.has(r.field_path)||!operatorVerified.has(r.field_path)),source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context);
+  for(const proof of familyApplied){
+    const field=approvedNormalized.fields?.[proof.field_path];
+    if(!field||approvedNormalized.values?.[proof.field_path]!==proof.value)
+      return error("Related date normalization changed. Verify "+proof.field_path+".",409);
+    field.resolution=proof.rule;field.family_anchor_id=proof.anchor_id;field.source_raw=proof.raw;
+  }
   const missingLineReview=(source.review_metadata?.normalization?.extracted?.issues||[]).find(i=>i.code==="line_amount_missing"&&!operatorVerified.has(i.field_path));
   if(missingLineReview)return error("Verify missing line amount or confirm its absence: "+missingLineReview.field_path+".",409);
   const unresolvedRegression=(source.review_metadata?.regression_audit?.changes||[]).find(c=>c.status==="needs_review"&&!operatorVerified.has(c.field_path));
@@ -5321,7 +5327,7 @@ async function approve(req,principal){
     not_on_document:absentPaths,manual_confirmations:confirmationClaims,
     origin:"operator_confirmation",
     verification_policy:"operator_final_no_ai_recheck",
-    field_provenance:provenance,
+    field_provenance:provenance.map(row=>familyApplied.some(p=>p.field_path===row.field_path)?{...row,source:"ai_extracted",resolution:"document_family_date"}:row),
     approved_confidence_arbitration:finalArbitration,
     approved_fleet_assessment:finalFleet?{...finalFleet,operator_verified:operatorVerified.has("aircraft_registration")}:null,
     normalization:{...(source.review_metadata?.normalization||{}),version:NORMALIZATION_VERSION,
@@ -8778,6 +8784,8 @@ function familyDateSuggestion(record,path,anchor){
 // Resolve only a previously ambiguous date whose actual digits support the
 // independently established anchor. Never change the original OCR or crop.
 function familyDateProof(record,path,anchorId,value,rule){
+  const issues=record.review_metadata?.normalization?.extracted?.issues||[];
+  if(issues.some(i=>i.field_path===path&&i.code!=="ambiguous"))return null;
   return familyDateSuggestion(record,path,value)?{field_path:path,raw:record.extracted_data[path],
     value,anchor_id:anchorId,rule}:null;
 }
@@ -8788,6 +8796,8 @@ function paymentFamilyDateProofs(parent,child,preview){
   const pd=parent.extracted_data||{},cd=child.extracted_data||{};
   const pn=parent.review_metadata?.normalization?.[parent.state==="approved"?"approved":"extracted"]?.values||{};
   const cn=child.review_metadata?.normalization?.extracted?.values||{};
+  const originalParent=parent.review_metadata?.normalization?.extracted?.values||{};
+  if(["payment_date","payment_amount","grand_total","currency"].some(k=>pn[k]!==originalParent[k]))return [];
   const pr=parent.regions_data||[],cr=child.regions_data||[];
   const clear=(regions,doc,path)=>dateEvidenceClear(regions,path,doc[path]);
   // Explicit localized paid statement, amount and date, plus an independent
@@ -8820,6 +8830,12 @@ function estimateFamilyDateProofs(invoice,estimate,candidate){
   const ir=invoice.regions_data||[],er=estimate.regions_data||[];
   const iv=invoice.review_metadata?.normalization?.[invoice.state==="approved"?"approved":"extracted"]?.values||{};
   const ev=estimate.review_metadata?.normalization?.extracted?.values||{};
+  const original=invoice.review_metadata?.normalization?.extracted;
+  if(["aircraft_registration","airport_icao","currency","grand_total"].some(k=>iv[k]!==original?.values?.[k]))return [];
+  const row=original?.line_items?.find(l=>l.index===candidate.line_index);
+  if(!row||![row.values?.net_amount,row.values?.gross_amount].some(m=>m?.currency===candidate.currency&&
+    Number.isFinite(m.value)&&Math.round(m.value*100)===Math.round(candidate.amount*100))||
+    id.lines?.[candidate.line_index]?.description!==candidate.line_description)return [];
   // Both independent station and registration readings must be localized.
   // Normalized values, not the supplier/customer's location, establish identity.
   if(!["aircraft_registration","airport_icao"].every(k=>
@@ -8932,12 +8948,50 @@ async function intakeSupportingEstimates(principal,job,record){
   return candidates;
 }
 async function intakeFamilyResolution(principal,job,record,group=null,estimates=null){
-  if(record.state!=="extracted")return null;
-  group=group??await intakeGroupContext(principal,job,record);
-  estimates=estimates??await intakeSupportingEstimates(principal,job,record);
+  if(record.state!=="extracted"||record.review_metadata?.reprocess_request||record.review_metadata?.reprocess_audit_pending||
+     !["payment_slip","generic_document"].includes(record.review_metadata?.classification?.profile))return null;
+  // A transient lookup failure is not evidence. Keep the original ambiguity.
+  try{
+    if(record.parent_document_id)group=group??await intakeGroupContext(principal,job,record);
+    if(job.batch_id)estimates=estimates??await intakeSupportingEstimates(principal,job,record);
+  }catch{return null;}
+  estimates=estimates||[];
   const proofs=[...(group?.children?.find(c=>c.id===record.id)?.date_proofs||[]),
     ...estimates.filter(c=>c.estimate_id===record.id).flatMap(c=>c.date_proofs||[])];
   return applyFamilyDateProofs(record,proofs);
+}
+// The base extraction is immutable. Store the effective normalized result
+// beside it as an auditable snapshot; live review/approval always recompute
+// the proof, rather than trusting a possibly stale snapshot.
+async function persistIntakeFamilyResolution(principal,job,record,resolution){
+  const meta=record.review_metadata;
+  if(job.status!=="ready"||record.state!=="extracted"||!meta?.normalization?.extracted||
+     meta.reprocess_request||meta.reprocess_audit_pending||meta.intake_submission_id!==job.id||
+     job.source_sha256!==record.source_sha256)return false;
+  const snapshot=resolution?.proofs?.length?{version:"1.0",normalized:resolution.normalized,proofs:resolution.proofs}:null;
+  if(JSON.stringify(meta.normalization.family_resolved??null)===JSON.stringify(snapshot))return false;
+  const updated=await database(principal,"PATCH","document_records",{
+    select:"id",id:"eq."+job.id,organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by,
+    state:"eq.extracted",source_sha256:"eq."+job.source_sha256,reviewed_data:"is.null",original_storage_key:"is.null",
+    "review_metadata->>reprocess_request":"is.null","review_metadata->>reprocessed_at":meta.reprocessed_at?"eq."+meta.reprocessed_at:"is.null"
+  },{review_metadata:{...meta,normalization:{...meta.normalization,family_resolved:snapshot}}});
+  return updated.length===1;
+}
+async function refreshIntakeFamilyResolution(principal,job){
+  if(!job.batch_id&&!job.nested_parent_id)return;
+  const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
+  const query={...scope,select:"id,organization_id,created_by,status,source_sha256,batch_id,nested_parent_id",status:"eq.ready"};
+  const targets=await database(principal,"GET",INTAKE_TABLE,{
+    ...query,...(job.batch_id?{batch_id:"eq."+job.batch_id}:{id:"eq."+job.id}),limit:"30"});
+  for(const target of targets){
+    const record=(await database(principal,"GET","document_records",{...scope,id:"eq."+target.id,
+      state:"eq.extracted",source_sha256:"eq."+target.source_sha256,select:"id,state,source_sha256,parent_document_id,review_metadata,extracted_data,regions_data",limit:"1"}))[0];
+    if(!record||!["payment_slip","generic_document"].includes(record.review_metadata?.classification?.profile)||
+       record.review_metadata?.intake_submission_id!==target.id||
+       (record.parent_document_id||null)!==(target.nested_parent_id||null))continue;
+    const resolution=await intakeFamilyResolution(principal,target,record);
+    await persistIntakeFamilyResolution(principal,target,record,resolution);
+  }
 }
 // Automatic read-time validation of the pending extraction. Never write a
 // document, mutate saved evidence, run a provider, or touch an approved record.
@@ -9080,7 +9134,11 @@ async function runIntakeJob(owner,job){
   const pdfPreflight=createIntakePdfPreflight({loadPdf:loadIntakePdf,mapPdf:mapPdfDocuments,sha256,b64,maxBytes:MAX_BYTES,database});
   const nestedPlanner=createIntakeNestedPlanner({boxesFor:nestedBoxes,validateProfile:manualClassification,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database,loadPdf:loadIntakePdf});
   const photoPlanner=createIntakePhotoPlanner({validateBox:validDocumentBox,cropImage:cropIntakeImage,sha256,b64,maxBytes:MAX_BYTES,database});
-  return await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner,regressionPlanner:extractionRegressionPlan,regressionReader:localizedReviewRead,regressionSafeText:safeRecoveredText})(owner,job);
+  const response=await createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner,regressionPlanner:extractionRegressionPlan,regressionReader:localizedReviewRead,regressionSafeText:safeRecoveredText})(owner,job);
+  // Best effort, deterministic, no provider call. A completed extraction
+  // never becomes failed merely because its family snapshot was unavailable.
+  try{await refreshIntakeFamilyResolution(owner,job);}catch{console.warn("Billy family date normalization deferred");}
+  return response;
 }
 async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);
