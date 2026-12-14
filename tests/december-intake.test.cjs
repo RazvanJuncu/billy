@@ -158,6 +158,16 @@ test("HQ review access is tenant-scoped and binds extraction to exact intake sou
   const access=create({database:async(p,m,table,q)=>{calls.push(q);return [table==="billy_intake_jobs"?job:record];}});
   assert.equal(await access(A,ID),null);assert.equal(calls.length,0);
   assert.equal((await access(HQ,ID)).record.id,ID);assert.equal(calls[0].organization_id,"eq.team-a");assert.equal(calls[1].created_by,"eq.pilot-a");
+  calls.length=0;
+  assert.equal((await access(HQ,ID,{includeSource:false})).record.id,ID);
+  assert.ok(!calls[0].select.includes("source_b64"));
+  assert.equal(calls[0].status,"eq.ready");
+  job.status="done";record.state="approved";record.original_storage_key="private/original.pdf";
+  assert.equal(await access(HQ,ID),null);
+  assert.equal((await access(HQ,ID,{includeSource:false,allowDone:true})).record.id,ID);
+  record.original_storage_key=null;
+  assert.equal(await access(HQ,ID,{includeSource:false,allowDone:true}),null);
+  job.status="ready";record.state="extracted";
   assert.equal(await access({...HQ,organization_id:B.organization_id},ID),null);
   record.source_sha256="b".repeat(64);assert.equal(await access(HQ,ID),null);
   record.source_sha256=job.source_sha256;record.review_metadata={};assert.equal(await access(HQ,ID),null);
@@ -664,4 +674,28 @@ test("Card directory lookup is organization scoped and declines ambiguous matche
  rows=[{last4:"1234",holder_label:"Example"},{last4:"1234",holder_label:"Other"}];
  assert.equal(await lookup(p,{card_last4:"1234",card_source_verified:true}),null);
  assert.equal(await lookup({...p,role:"operator"},{card_last4:"1234",card_source_verified:true}),null);
+});
+
+test("Review evidence reads overlap and approved intake recovery skips intelligence checks",()=>{
+ const detail=block.slice(block.indexOf("async function intakeReviewDetail("),block.indexOf("async function intakeAttention("));
+ assert.ok(detail.indexOf('if(record.state==="approved")return json')<detail.indexOf("const [crossAudit,related_group,supporting_estimates]=await Promise.all"));
+ assert.match(detail,/loadCrossCheckAudit\(principal,id\),\s*intakeGroupContext\(principal,job,record\),\s*intakeSupportingEstimates\(principal,job,record\)\.catch/);
+ assert.match(backend,/intakeReviewAccess\(principal,data.extraction_id,\{includeSource:false\}\)/);
+ assert.match(backend,/intakeReviewAccess\(principal,id,\{includeSource:false,allowDone:true\}\)/);
+ assert.match(backend,/const \[familyResolution,reviewAudit,sourceCrossAudit\]=await Promise.all/);
+ assert.match(backend,/code:"already_approved"/);
+});
+test("Batched child lookup still rejects mismatched source identity",async()=>{
+ const a=block.indexOf("async function intakeGroupContext("),b=block.indexOf("\n// Advisory only:",a);
+ const id="58c18ec4-953f-42cf-8369-67ae6a4fd888",child="65f47300-81cd-4f5c-847a-8c28277d1037";
+ const job={id,organization_id:"org",created_by:"u",status:"ready",source_sha256:"a"};
+ const parent={id,state:"extracted",source_sha256:"a",review_metadata:{intake_submission_id:id}};
+ const entry={id:child,status:"ready",nested_slot:1,source_sha256:"b",nested_parent_id:id};
+ const row={id:child,state:"extracted",source_sha256:"b",parent_document_id:id,review_metadata:{intake_submission_id:child}};
+ const calls=[];
+ const fn=vm.runInNewContext(block.slice(a,b)+"\n;intakeGroupContext",{INTAKE_TABLE:"billy_intake_jobs",INTAKE_UUID:/^[0-9a-f-]{36}$/,database:async(p,m,table,q)=>{calls.push(q);return table==="billy_intake_jobs"?[entry]:[row]},intakeGroupPreview:(p,c)=>({payment:c?{profile:"payment_slip"}:null,candidate:"not_applicable"}),cardEvidenceStatus:()=>"needs_operator_review"});
+ assert.equal((await fn({},job,parent)).ready,true);
+ assert.equal(calls.length,2);assert.equal(calls[1].organization_id,"eq.org");assert.equal(calls[1].created_by,"eq.u");
+ row.source_sha256="wrong";assert.equal((await fn({},job,parent)).ready,false);
+ row.source_sha256="b";row.parent_document_id="wrong";assert.equal((await fn({},job,parent)).ready,false);
 });
