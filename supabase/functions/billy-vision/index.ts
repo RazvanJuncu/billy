@@ -464,7 +464,7 @@ function parseFuelQuantity(value){
 }
 // Billy Normalization Engine 1.0: typed, conservative, auditable values.
 // Source OCR and operator-corrected strings are NEVER silently overwritten.
-const NORMALIZATION_VERSION="1.2";
+const NORMALIZATION_VERSION="1.3";
 const ISO_CURRENCIES=new Set(("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW").split(" "));
 const NUMERIC_FIELDS=new Set(["payment_amount","outstanding_balance","arrival_pax","departure_pax","reported_quantity","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount","trip_duration_minutes","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
 const MONETARY_FIELDS=new Set(["outstanding_balance","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount"]);
@@ -1944,6 +1944,27 @@ function taxIdReviewSuggestions(doc,requests,readings){
     return {field_path:req.field_path,original:req.original,status:suggestion?"visual_candidate":"unresolved",suggested_value:suggestion,checksum_candidates:taxChecksumCandidates(req.original)};
   });
 }
+// CEDEX is a postal delivery qualifier, not a city. Strip it only when
+// the printed French issuer address independently supports that reading.
+// Keep the full postal locality and qualifier in normalization metadata.
+function merchantCityNormalization(document,regions=[]){
+  const raw=String(document.merchant_city??"").trim();
+  const match=raw.match(/^([\p{L}][\p{L}\p{M} .’'\-]{0,80}?)\s+(CEDEX(?:\s+\d{1,2})?)$/iu);
+  if(!match||!dateEvidenceClear(regions,"merchant_city",raw))return null;
+  const postal=String(document.merchant_postcode??"").trim();
+  if(!/^(?:F(?:R)?[ -]?)?\d{5}$/i.test(postal)||!dateEvidenceClear(regions,"merchant_postcode",postal))return null;
+  const country=String(document.merchant_country??"").trim();
+  const issuer=String(document.supplier_tax_id??"").trim();
+  if(country&&dateIssuerCountry(country)!=="FR")return null;
+  const countryProof=country&&dateIssuerCountry(country)==="FR"&&dateEvidenceClear(regions,"merchant_country",country);
+  const frenchPrefix=/^F(?:R)?[ -]\d{5}$/i.test(postal);
+  const tax=taxIdAssessment(issuer);
+  const issuerProof=tax.country==="FR"&&["format_valid","checksum_valid"].includes(tax.status)&&dateEvidenceClear(regions,"supplier_tax_id",issuer);
+  if(!countryProof&&!(frenchPrefix&&issuerProof))return null;
+  const printed=match[1].trim();
+  const value=printed===printed.toUpperCase()?printed.toLocaleLowerCase("fr").replace(/(^|[\s\-’'])(\p{L})/gu,(_,p,c)=>p+c.toLocaleUpperCase("fr")):printed;
+  return {value,status:"ok",resolution:"french_postal_locality",postal_locality:raw,postal_qualifier:match[2].toUpperCase()};
+}
 function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
@@ -1969,6 +1990,16 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     if(raw===null||raw===undefined||Array.isArray(raw)||name==="notes")continue;
     if(name==="aircraft_registration")add(name,raw,canonicalRegistration);
     else if(name==="currency")add(name,raw,canonicalCurrency);
+    else if(name==="merchant_city"){
+      const city=merchantCityNormalization(document,regions);
+      add(name,raw,()=>city||{value:String(raw).trim(),status:"ok"});
+      if(city){
+        fields[name].postal_locality=city.postal_locality;
+        fields[name].postal_qualifier=city.postal_qualifier;
+        values.merchant_postal_locality=city.postal_locality;
+        values.merchant_postal_qualifier=city.postal_qualifier;
+      }
+    }
     else if(["flight_number","arrival_flight_number","departure_flight_number"].includes(name))add(name,raw,canonicalFlight);
     else if(name==="vat_summary_treatment")add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="vat_excluded_base")add(name,raw,canonicalNumber);
@@ -2213,9 +2244,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       let text=raw[name];
       if(name==="vat_rate"){
         const tax=vatTreatments[i],path="lines["+i+"].vat_rate";
-        if(tax.kind==="exempt"){
-          item.values.vat_treatment="exempt";
-          fields[path]={raw:String(text),value:"exempt",status:"normalized",resolution:tax.basis};
+        if(tax.kind==="exempt"||tax.kind==="excluded"){
+          item.values.vat_treatment=tax.kind;
+          fields[path]={raw:String(text),value:tax.kind,status:"normalized",resolution:tax.basis};
         }else if(tax.kind==="taxable"||tax.kind==="zero_rate"){
           item.values.vat_treatment=tax.kind;
           item.values.vat_rate=tax.rate;
@@ -2249,9 +2280,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
         issue(path,parsed.status,parsed.reason);
       }
     }
-    if((item.values.vat_treatment==="exempt"||item.values.vat_rate===0)&&item.values.net_amount?.currency&&Number.isFinite(item.values.net_amount.value)&&
+    if((["exempt","excluded"].includes(item.values.vat_treatment)||item.values.vat_rate===0)&&item.values.net_amount?.currency&&Number.isFinite(item.values.net_amount.value)&&
       (raw.vat_amount==null||String(raw.vat_amount).trim()==="")&&(raw.gross_amount==null||String(raw.gross_amount).trim()==="")){
-      item.derived={vat_amount:{value:0,currency:item.values.net_amount.currency},gross_amount:{...item.values.net_amount},basis:item.values.vat_treatment==="exempt"?"explicit_exemption_and_net_amount":"explicit_zero_rate_and_net_amount"};
+      item.derived={vat_amount:{value:0,currency:item.values.net_amount.currency},gross_amount:{...item.values.net_amount},basis:item.values.vat_treatment==="excluded"?"excluded_summary_and_net_amount":item.values.vat_treatment==="exempt"?"explicit_exemption_and_net_amount":"explicit_zero_rate_and_net_amount"};
     }
     // A rate in EUR/h cannot be combined with a quantity in tonnes.
     const qUnit=item.values.quantity_unit;
@@ -2535,8 +2566,44 @@ function directLineVat(row,doc,regions,index){
   if(column==="generic_tax_column"&&/[.,]/.test(raw)&&n>0)return {kind:"candidate",rate:n,basis:column};
   return {kind:"unknown",rate:null};
 }
+// An explicitly excluded FULL invoice base can establish the fiscal meaning
+// of aligned bare-zero tax cells without inventing a percentage or an exemption.
+// This rule does not apply to mixed, missing, positive or negative tax rows.
+function wholeExcludedVatProof(doc,regions=[]){
+  const rows=Array.isArray(doc.lines)?doc.lines:[];
+  if(!rows.length||rows.length>50||!/^excluded$/i.test(String(doc.vat_summary_treatment??"").trim())||
+     !/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)$/i.test(String(doc.vat_column_heading??"").trim()))return false;
+  const localized=["vat_summary_treatment","vat_excluded_base","subtotal","vat_total","grand_total","vat_column_heading"];
+  if(!localized.every(k=>dateEvidenceClear(regions,k,doc[k])))return false;
+  const n=key=>canonicalNumber(doc[key]).value;
+  const base=n("vat_excluded_base"),subtotal=n("subtotal"),vat=n("vat_total"),total=n("grand_total");
+  const cents=v=>typeof v==="number"&&Number.isFinite(v)?Math.round(v*100):null;
+  if(!(base>0)||vat!==0||cents(base)!==cents(subtotal)||cents(base)!==cents(total))return false;
+  const header=lineVatCellProof(regions,"vat_column_heading",String(doc.vat_column_heading).trim());
+  if(!header||!evidenceBoxValid(header.box_2d))return false;
+  const h=header.box_2d;let previous=null,sum=0;
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i],raw=String(row.vat_rate??"").trim(),path="lines["+i+"].vat_rate";
+    if(!/^0(?:[.,]0+)?$/.test(raw)||!dateEvidenceClear(regions,path,raw))return false;
+    const cell=lineVatCellProof(regions,path,raw),b=cell?.box_2d;
+    if(cell?.page!==header.page||!evidenceBoxValid(b)||b[0]<h[2]||
+       Math.max(0,b[1]-h[3],h[1]-b[3])>Math.min(35,Math.max(12,h[3]-h[1]))||
+       previous&&(b[0]<previous[2]||Math.abs(b[3]-previous[3])>12))return false;
+    if((regions||[]).some(r=>r.page===cell.page&&evidenceBoxValid(r.box_2d)&&
+      /^lines\[\d+\]\.(?:quantity|unit_price|net_amount|gross_amount|vat_amount)$/.test(r.field_path)&&
+      Math.min(b[2],r.box_2d[2])>Math.max(b[0],r.box_2d[0])&&Math.min(b[3],r.box_2d[3])>Math.max(b[1],r.box_2d[1])))return false;
+    previous=b;
+    const net=cents(canonicalNumber(row.net_amount).value);
+    if(net===null||net<0)return false;
+    if(row.vat_amount!=null&&String(row.vat_amount).trim()&&canonicalNumber(row.vat_amount).value!==0)return false;
+    if(row.gross_amount!=null&&String(row.gross_amount).trim()&&cents(canonicalNumber(row.gross_amount).value)!==net)return false;
+    sum+=net;
+  }
+  return sum===cents(base);
+}
 function lineVatTreatments(doc,regions=[]){
   const rows=Array.isArray(doc.lines)?doc.lines:[];
+  if(wholeExcludedVatProof(doc,regions))return rows.map(()=>({kind:"excluded",rate:null,basis:"full_excluded_base_and_aligned_zero_tax_cells"}));
   const result=rows.map((r,i)=>directLineVat(r,doc,regions,i));
   if(!result.some(r=>r.kind==="candidate"))return result;
   const numbers=rows.map(r=>canonicalNumber(r.net_amount).value);
@@ -2806,18 +2873,18 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
     const compatible=(!price.currency||price.currency===currency)&&(!price.unit||price.unit===quantity.unit);
     money("line_quantity_times_price",net,compatible&&valid(q)&&valid(unitPrice)?q*unitPrice:null,[p+"quantity",p+"unit_price",p+"net_amount"],.05,[],currency);
     // Tax codes without an explicitly printed percent are NOT percentages.
-    const treatment=vatTreatments[i],rate=treatment.kind==="exempt"?0:treatment.rate;
+    const treatment=vatTreatments[i],rate=["exempt","excluded"].includes(treatment.kind)?0:treatment.rate;
     money("line_vat_rate",tax,valid(net)&&valid(rate)&&rate>=0&&rate<=100?net*rate/100:null,[p+"vat_rate",p+"vat_amount",p+"net_amount"],.01,[],currency);
   });
   if(rows.length&&rows.every(r=>number(r.vat_amount)!==null))
     money("invoice_line_vat_sum",vat,sum(rows.map(r=>number(r.vat_amount))),["vat_total",...rows.map((_,i)=>"lines["+i+"].vat_amount")],.05,[],currency);
   // Only derive expected VAT when EVERY row has explicit tax treatment.
   // An absent rate is never assumed to be zero or exempt.
-  if(rows.length&&vatTreatments.some(r=>r.kind==="exempt")){
+  if(rows.length&&vatTreatments.some(r=>["exempt","excluded"].includes(r.kind))){
     const expected=rows.map((r,i)=>{
       const net=number(r.net_amount),treatment=vatTreatments[i];
       if(!valid(net))return null;
-      if(treatment.kind==="exempt")return 0;
+      if(["exempt","excluded"].includes(treatment.kind))return 0;
       const pct=treatment.rate;
       return valid(pct)&&pct>=0&&pct<=100?net*pct/100:null;
     });
@@ -8868,6 +8935,35 @@ function applyFamilyDateProofs(record,proofs){
   normalized.status=(normalized.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
   return {normalized,proofs:applied};
 }
+// Backfill ONLY newly established address/fiscal semantics on existing
+// pending records. Do not discard independent visual or regression issues.
+function pendingSemanticNormalization(record,base){
+  if(!base||!record.extracted_data)return base;
+  const doc=record.extracted_data,regions=record.regions_data||[];
+  const result=structuredClone(base);
+  const city=merchantCityNormalization(doc,regions);
+  if(city&&!(result.issues||[]).some(i=>i.field_path==="merchant_city")){
+    result.fields.merchant_city={raw:doc.merchant_city,value:city.value,status:"normalized",resolution:city.resolution,
+      postal_locality:city.postal_locality,postal_qualifier:city.postal_qualifier};
+    result.values.merchant_city=city.value;result.values.merchant_postal_locality=city.postal_locality;
+    result.values.merchant_postal_qualifier=city.postal_qualifier;
+  }
+  if(record.document_type==="invoice"&&wholeExcludedVatProof(doc,regions)){
+    for(const row of result.line_items||[]){
+      const path="lines["+row.index+"].vat_rate",raw=doc.lines?.[row.index];
+      if(!raw||!(result.fields?.[path])||(result.issues||[]).some(i=>i.field_path===path&&i.code!=="rate_unit_missing"))continue;
+      result.fields[path]={raw:String(raw.vat_rate),value:"excluded",status:"normalized",resolution:"full_excluded_base_and_aligned_zero_tax_cells"};
+      row.values.vat_treatment="excluded";delete row.values.vat_rate;
+      if(row.values.net_amount?.currency&&Number.isFinite(row.values.net_amount.value)&&
+         !String(raw.vat_amount??"").trim()&&!String(raw.gross_amount??"").trim())
+        row.derived={vat_amount:{value:0,currency:row.values.net_amount.currency},gross_amount:{...row.values.net_amount},basis:"excluded_summary_and_net_amount"};
+      result.issues=(result.issues||[]).filter(i=>!(i.field_path===path&&i.code==="rate_unit_missing"));
+    }
+    result.values.vat_document_treatment="excluded";
+  }
+  result.status=(result.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
+  return result;
+}
 function familyEffectiveDocument(record,resolution){
   const doc={...record.extracted_data};
   for(const proof of resolution?.proofs||[])doc[proof.field_path]=proof.value;
@@ -9047,7 +9143,7 @@ async function intakeReviewDetail(principal,id){
   // Rebuild effective normalized dates from original family evidence. This
   // does not change the stored OCR or authorize any accounting entry.
   const familyResolution=await intakeFamilyResolution(principal,job,record,related_group,supporting_estimates);
-  const normalized=familyResolution?.normalized||structuredClone(meta.normalization?.extracted||null);
+  const normalized=pendingSemanticNormalization(record,familyResolution?.normalized||meta.normalization?.extracted||null);
   const relatedPayment=related_group?.children?.find(c=>c.id===id)?.payment;
   if(record.parent_document_id&&relatedPayment?.suggested_date&&normalized?.fields?.issue_date?.status==="ambiguous"){
     const doc=record.extracted_data||{};
