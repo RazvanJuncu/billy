@@ -11,7 +11,7 @@ const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
   "transaction_reference","transaction_status","transaction_type","payment_amount","payment_evidence","authorization_code","transaction_time","terminal_id","merchant_identifier","bank_reference","pos_transaction_number","fiscal_disclaimer"];
 const PROFILE_FIELDS = {
   fuel_invoice:["aircraft_registration","flight_number","airport_icao","service_date","fuel_quantity","fuel_unit","fuel_density"],
-  handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date","aircraft_type","service_reference","arrival_airport","departure_destination","arrival_flight_number","departure_flight_number","arrival_datetime","departure_datetime","arrival_pax","departure_pax","outstanding_balance"],
+  handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date","aircraft_type","service_reference","arrival_airport","departure_destination","arrival_flight_number","departure_flight_number","arrival_datetime","departure_datetime","arrival_pax","departure_pax","outstanding_balance","aircraft_mtow","aircraft_reported_weight"],
   taxi_receipt:["service_date","route_from","route_to","pickup_city","dropoff_city","pickup_country","dropoff_country","payment_method","merchant_city","merchant_postcode","merchant_country","licensing_municipality","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate"],
   public_transport_ticket:["route_from","route_to","route_via","ticket_reference","ticket_valid_from","ticket_valid_until","travel_class","fare_type","transport_mode","journey_type","pickup_city","dropoff_city","pickup_country","dropoff_country","tax_rate"],
   city_tax_receipt:["property_name","guest_name","stay_start","stay_end","night_count","tax_rate"],
@@ -23,7 +23,7 @@ const PROFILE_FIELDS = {
   aircraft_supplies_invoice:["aircraft_registration","part_number","purchase_order_number","service_date"],
   other_expense:["service_date","expense_purpose","payment_method"],
   generic_invoice:[],generic_receipt:[],payment_slip:["card_last4","card_brand","transaction_reference",
-    "transaction_status","terminal_id","payment_method","authorization_code","transaction_time","merchant_city","merchant_postcode","merchant_identifier","merchant_country"],supplier_statement:[],generic_document:["service_reference","aircraft_registration","aircraft_type","airport_icao","service_date","flight_number"]
+    "transaction_status","terminal_id","payment_method","authorization_code","transaction_time","merchant_city","merchant_postcode","merchant_identifier","merchant_country"],supplier_statement:[],generic_document:["service_reference","aircraft_registration","aircraft_type","airport_icao","service_date","flight_number","arrival_datetime","departure_datetime","aircraft_mtow","aircraft_reported_weight"]
 };
 const INVOICE_FIELDS = [...new Set([...BASE_INVOICE_FIELDS,
   ...Object.values(PROFILE_FIELDS).flat(),...CARD_EVIDENCE_FIELDS])];
@@ -42,7 +42,7 @@ const NON_EXPENSE_PROFILES = ["payment_slip","supplier_statement","generic_docum
 const PROFILE_INSTRUCTIONS = {
   fuel_release:"Read the fuel delivery ticket itself; capture meters, delivered fuel and handwriting. Never derive unreadable meter digits.",
   fuel_invoice:"Fuel invoice: extract invoice totals, line items, delivered volume, unit, density, aircraft, flight and airport ONLY if printed.",
-  handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed. Keep the billed station separate from inbound origin (arrival_airport) and outbound destination (departure_destination). A movement row labelled Arrival followed by an airport code normally names the inbound origin when the issuing airport provides arrival/landing services; preserve the printed code in arrival_airport, never copy it into airport_icao. If the service station is explicitly named rather than coded, preserve its full printed name for catalog resolution. Never infer the station from a supplier address alone. Capture the handling reference as service_reference, aircraft type, separately labelled inbound and outbound callsigns in arrival_flight_number and departure_flight_number respectively (never concatenate them or replace one with the other; retain a single legacy flight_number only when explicitly identified, or as the separately printed inbound identifier), separately labelled arrival/departure dates and times (preserve the printed timezone, do not infer it), respective passenger counts, and the explicit remaining unpaid balance separately from the grand total only when explicitly identified as outstanding or remaining after payments or credits. A printed Total Due, Total Due By Credit Card, Net To Pay or Amount Payable by itself is the original charge total, not proof of the current unpaid balance. Payment settlement is independently calculated from reviewed payment evidence. Preserve ETA/ETD versus ATA/ATD labels in notes; never imply an estimated movement actually occurred. Never use a receipt transaction reference as the invoice or handling reference. A bare numeric movement identifier printed beside arrival/departure details is a service_reference candidate, not an assigned operational flight number. Keep the printed identifier and movement context in notes. Do not invent a flight number from a registration.",
+  handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed. Keep the billed station separate from inbound origin (arrival_airport) and outbound destination (departure_destination). A movement row labelled Arrival followed by an airport code normally names the inbound origin when the issuing airport provides arrival/landing services; preserve the printed code in arrival_airport, never copy it into airport_icao. If the service station is explicitly named rather than coded, preserve its full printed name for catalog resolution. Never infer the station from a supplier address alone. Capture the handling reference as service_reference, aircraft type, separately labelled inbound and outbound callsigns in arrival_flight_number and departure_flight_number respectively (never concatenate them or replace one with the other; retain a single legacy flight_number only when explicitly identified, or as the separately printed inbound identifier), separately labelled arrival/departure dates and times (preserve the printed timezone, do not infer it), respective passenger counts, and the explicit remaining unpaid balance separately from the grand total only when explicitly identified as outstanding or remaining after payments or credits. A printed Total Due, Total Due By Credit Card, Net To Pay or Amount Payable by itself is the original charge total, not proof of the current unpaid balance. Payment settlement is independently calculated from reviewed payment evidence. Preserve ETA/ETD versus ATA/ATD labels in notes; never imply an estimated movement actually occurred. Read an explicitly labelled maximum takeoff weight into aircraft_mtow, and a distinct printed movement, reported or billing weight into aircraft_reported_weight; retain the exact printed number and unit (or null when not printed), with separate source regions. Never substitute fleet data or assume the reported weight is MTOW. Never use a receipt transaction reference as the invoice or handling reference. A bare numeric movement identifier printed beside arrival/departure details is a service_reference candidate, not an assigned operational flight number. Keep the printed identifier and movement context in notes. Do not invent a flight number from a registration.",
   taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration (preserve exact printed minutes or hours:minutes), and single explicit VAT percentage as tax_rate in their own fields. Extract pickup_city and dropoff_city only when separately identifiable from printed route endpoints; preserve route_from/route_to verbatim, including printed airport names and codes. Capture pickup_country/dropoff_country only when printed. Do not copy the merchant address into the trip endpoints or infer a flight. Do not invent a trip location when the route is blank.",
   public_transport_ticket:"Public transport ticket (rail, metro, bus, tram or ferry): preserve exact operator, ticket_reference (complete printed ticket identifier, not article/product code or invoice number), route_from, route_to, route_via, printed validity start and end as ticket_valid_from/ticket_valid_until including local time, travel_class, fare_type, transport_mode and journey_type when shown. Validity is not proof of actual travel, payment date or departure/arrival. Leave issue_date and service_date absent unless independently printed as such. Read fare as gross_amount and grand_total, explicitly included VAT rate in tax_rate and corresponding line vat_rate; never invent net or VAT amount. For two tickets each crop has its own identity and fare.",
   city_tax_receipt:"City / tourist tax charge: extract accommodation property, guest if printed, stay dates, taxable nights, rate, amount and currency. Do not mistake the whole hotel bill for a standalone tax; never duplicate a hotel expense.",
@@ -57,7 +57,7 @@ const PROFILE_INSTRUCTIONS = {
   generic_receipt:"Extract visible receipt date, vendor, amount and currency. Do not invent invoice fields.",
   payment_slip:"Card POS/payment receipt, NOT an independent expense. Read merchant as supplier_name, transaction date as issue_date and payment_date when the same printed POS transaction date applies, exact amount as grand_total, currency, printed card brand, ONLY the masked last 4 card digits, terminal ID, method, exact printed local transaction_time (including seconds when visible), merchant_city, merchant_postcode, explicitly printed merchant_country, and labelled merchant_identifier (merchant establishment or merchant ID, never a bank account). Capture authorization_code separately from transaction_reference: authorization labels such as No AUTO, AUTH, approval code or authorisation number are NOT transaction references. Preserve the entire explicitly labelled transaction reference including leading zeros and spaces. Leave unlabelled candidates empty. Never treat a POS reference as invoice_number. If the receipt does not identify the underlying purchase, do not infer a city tax or other expense from the merchant alone. Inspect every line of the receipt before returning null. For transaction_type preserve the exact printed debit/credit/purchase/refund marker (for example DÉBIT); it is not an approval status. For transaction_status capture only explicit payment outcomes such as approved, declined, voided, reversed or refunded; otherwise null. A visible negative outcome must never be overridden by a debit marker. Never infer successful payment from a receipt being approved by a human. A transaction reference is optional; do not assign an AID, cryptogram or unlabelled identifier to it. Never store full card numbers, account numbers, expiry, or cardholder names in fields or notes.",
   supplier_statement:"Summary of supplier invoices. Never interpret a statement as several new bills.",
-  generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal. For an estimate or supporting airport-charge breakdown, preserve the printed estimate number as service_reference (not invoice_number), issuer, date, currency, estimated total, explicit non-final-invoice disclaimer as fiscal_disclaimer, and itemized charges. This is supporting evidence, not a separate expense."
+  generic_document:"Extract available fields without guessing. Missing totals and invoice numbers may be normal. For an estimate or supporting airport-charge breakdown, preserve the printed estimate number as service_reference (not invoice_number), issuer, date, currency, estimated total, explicit non-final-invoice disclaimer as fiscal_disclaimer, and itemized charges. This is supporting evidence, not a separate expense. For aviation estimates capture separately labelled arrival_datetime and departure_datetime including the date and timezone only when printed. Capture explicitly labelled MTOW and reported or billing weight separately in aircraft_mtow and aircraft_reported_weight with literal units and localized regions. Retain the printed operator identifier and movement labels in notes; never invent a callsign or treat estimated times as actual."
 };
 const LINE_FIELDS = ["description","quantity","unit_price","net_amount","gross_amount","vat_rate","vat_amount"];
 const FUEL_FIELDS = ["release_number","meter_sequence_number","meter_identifier","supplier_name","supplier_tax_id","merchant_city","merchant_postcode","merchant_country","delivered_volume_basis","customer_name","aircraft_operator_name","fuel_service_operator","fuel_service_operator_tax_id","delivery_document_issuer","delivery_document_issuer_tax_id","delivery_station_code","flight_reference","parking_stand","meter_difference","meter_difference_unit","fueling_arrival_time","fueling_start_time","fueling_end_time","operator_name","airport","aircraft_registration","flight_number","delivery_date","fuel_type","requested_quantity","delivered_quantity","quantity_unit","truck_identifier","fueler_name","receiver_name","meter_start","meter_finish","fuel_density","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity","reported_quantity_unit","reported_quantity_temperature","aircraft_type","batch_number","departure_airport","destination","fuel_quantity_words"];
@@ -464,7 +464,7 @@ function parseFuelQuantity(value){
 }
 // Billy Normalization Engine 1.0: typed, conservative, auditable values.
 // Source OCR and operator-corrected strings are NEVER silently overwritten.
-const NORMALIZATION_VERSION="1.2";
+const NORMALIZATION_VERSION="1.3";
 const ISO_CURRENCIES=new Set(("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW").split(" "));
 const NUMERIC_FIELDS=new Set(["payment_amount","outstanding_balance","arrival_pax","departure_pax","reported_quantity","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount","trip_duration_minutes","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
 const MONETARY_FIELDS=new Set(["outstanding_balance","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount"]);
@@ -1944,6 +1944,27 @@ function taxIdReviewSuggestions(doc,requests,readings){
     return {field_path:req.field_path,original:req.original,status:suggestion?"visual_candidate":"unresolved",suggested_value:suggestion,checksum_candidates:taxChecksumCandidates(req.original)};
   });
 }
+// CEDEX is a postal delivery qualifier, not a city. Strip it only when
+// the printed French issuer address independently supports that reading.
+// Keep the full postal locality and qualifier in normalization metadata.
+function merchantCityNormalization(document,regions=[]){
+  const raw=String(document.merchant_city??"").trim();
+  const match=raw.match(/^([\p{L}][\p{L}\p{M} .’'\-]{0,80}?)\s+(CEDEX(?:\s+\d{1,2})?)$/iu);
+  if(!match||!dateEvidenceClear(regions,"merchant_city",raw))return null;
+  const postal=String(document.merchant_postcode??"").trim();
+  if(!/^(?:F(?:R)?[ -]?)?\d{5}$/i.test(postal)||!dateEvidenceClear(regions,"merchant_postcode",postal))return null;
+  const country=String(document.merchant_country??"").trim();
+  const issuer=String(document.supplier_tax_id??"").trim();
+  if(country&&dateIssuerCountry(country)!=="FR")return null;
+  const countryProof=country&&dateIssuerCountry(country)==="FR"&&dateEvidenceClear(regions,"merchant_country",country);
+  const frenchPrefix=/^F(?:R)?[ -]\d{5}$/i.test(postal);
+  const tax=taxIdAssessment(issuer);
+  const issuerProof=tax.country==="FR"&&["format_valid","checksum_valid"].includes(tax.status)&&dateEvidenceClear(regions,"supplier_tax_id",issuer);
+  if(!countryProof&&!(frenchPrefix&&issuerProof))return null;
+  const printed=match[1].trim();
+  const value=printed===printed.toUpperCase()?printed.toLocaleLowerCase("fr").replace(/(^|[\s\-’'])(\p{L})/gu,(_,p,c)=>p+c.toLocaleUpperCase("fr")):printed;
+  return {value,status:"ok",resolution:"french_postal_locality",postal_locality:raw,postal_qualifier:match[2].toUpperCase()};
+}
 function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
@@ -1969,6 +1990,16 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     if(raw===null||raw===undefined||Array.isArray(raw)||name==="notes")continue;
     if(name==="aircraft_registration")add(name,raw,canonicalRegistration);
     else if(name==="currency")add(name,raw,canonicalCurrency);
+    else if(name==="merchant_city"){
+      const city=merchantCityNormalization(document,regions);
+      add(name,raw,()=>city||{value:String(raw).trim(),status:"ok"});
+      if(city){
+        fields[name].postal_locality=city.postal_locality;
+        fields[name].postal_qualifier=city.postal_qualifier;
+        values.merchant_postal_locality=city.postal_locality;
+        values.merchant_postal_qualifier=city.postal_qualifier;
+      }
+    }
     else if(["flight_number","arrival_flight_number","departure_flight_number"].includes(name))add(name,raw,canonicalFlight);
     else if(name==="vat_summary_treatment")add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="vat_excluded_base")add(name,raw,canonicalNumber);
@@ -2045,7 +2076,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       add(name,raw,v=>({value:match?.status==="resolved"?match.airport.key:String(v).trim().replace(/[\u2013\u2014]/g,"-"),status:"ok"}));
       if(match?.status==="resolved"&&fields[name])fields[name].airport_identity=match.airport;
     }
-    else if(["aircraft_type","batch_number","arrival_datetime","departure_datetime","service_reference"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
+    else if(["aircraft_type","batch_number","arrival_datetime","departure_datetime","service_reference","aircraft_mtow","aircraft_reported_weight"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
     else if(name==="fuel_unit"||name==="quantity_unit")add(name,raw,canonicalUnit);
     else if(name==="tax_rate"||name==="vat_rate"){
       const rate=String(raw).trim();
@@ -2213,9 +2244,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       let text=raw[name];
       if(name==="vat_rate"){
         const tax=vatTreatments[i],path="lines["+i+"].vat_rate";
-        if(tax.kind==="exempt"){
-          item.values.vat_treatment="exempt";
-          fields[path]={raw:String(text),value:"exempt",status:"normalized",resolution:tax.basis};
+        if(tax.kind==="exempt"||tax.kind==="excluded"){
+          item.values.vat_treatment=tax.kind;
+          fields[path]={raw:String(text),value:tax.kind,status:"normalized",resolution:tax.basis};
         }else if(tax.kind==="taxable"||tax.kind==="zero_rate"){
           item.values.vat_treatment=tax.kind;
           item.values.vat_rate=tax.rate;
@@ -2249,9 +2280,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
         issue(path,parsed.status,parsed.reason);
       }
     }
-    if((item.values.vat_treatment==="exempt"||item.values.vat_rate===0)&&item.values.net_amount?.currency&&Number.isFinite(item.values.net_amount.value)&&
+    if((["exempt","excluded"].includes(item.values.vat_treatment)||item.values.vat_rate===0)&&item.values.net_amount?.currency&&Number.isFinite(item.values.net_amount.value)&&
       (raw.vat_amount==null||String(raw.vat_amount).trim()==="")&&(raw.gross_amount==null||String(raw.gross_amount).trim()==="")){
-      item.derived={vat_amount:{value:0,currency:item.values.net_amount.currency},gross_amount:{...item.values.net_amount},basis:item.values.vat_treatment==="exempt"?"explicit_exemption_and_net_amount":"explicit_zero_rate_and_net_amount"};
+      item.derived={vat_amount:{value:0,currency:item.values.net_amount.currency},gross_amount:{...item.values.net_amount},basis:item.values.vat_treatment==="excluded"?"excluded_summary_and_net_amount":item.values.vat_treatment==="exempt"?"explicit_exemption_and_net_amount":"explicit_zero_rate_and_net_amount"};
     }
     // A rate in EUR/h cannot be combined with a quantity in tonnes.
     const qUnit=item.values.quantity_unit;
@@ -2535,8 +2566,44 @@ function directLineVat(row,doc,regions,index){
   if(column==="generic_tax_column"&&/[.,]/.test(raw)&&n>0)return {kind:"candidate",rate:n,basis:column};
   return {kind:"unknown",rate:null};
 }
+// An explicitly excluded FULL invoice base can establish the fiscal meaning
+// of aligned bare-zero tax cells without inventing a percentage or an exemption.
+// This rule does not apply to mixed, missing, positive or negative tax rows.
+function wholeExcludedVatProof(doc,regions=[]){
+  const rows=Array.isArray(doc.lines)?doc.lines:[];
+  if(!rows.length||rows.length>50||!/^excluded$/i.test(String(doc.vat_summary_treatment??"").trim())||
+     !/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)$/i.test(String(doc.vat_column_heading??"").trim()))return false;
+  const localized=["vat_summary_treatment","vat_excluded_base","subtotal","vat_total","grand_total","vat_column_heading"];
+  if(!localized.every(k=>dateEvidenceClear(regions,k,doc[k])))return false;
+  const n=key=>canonicalNumber(doc[key]).value;
+  const base=n("vat_excluded_base"),subtotal=n("subtotal"),vat=n("vat_total"),total=n("grand_total");
+  const cents=v=>typeof v==="number"&&Number.isFinite(v)?Math.round(v*100):null;
+  if(!(base>0)||vat!==0||cents(base)!==cents(subtotal)||cents(base)!==cents(total))return false;
+  const header=lineVatCellProof(regions,"vat_column_heading",String(doc.vat_column_heading).trim());
+  if(!header||!evidenceBoxValid(header.box_2d))return false;
+  const h=header.box_2d;let previous=null,sum=0;
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i],raw=String(row.vat_rate??"").trim(),path="lines["+i+"].vat_rate";
+    if(!/^0(?:[.,]0+)?$/.test(raw)||!dateEvidenceClear(regions,path,raw))return false;
+    const cell=lineVatCellProof(regions,path,raw),b=cell?.box_2d;
+    if(cell?.page!==header.page||!evidenceBoxValid(b)||b[0]<h[2]||
+       Math.max(0,b[1]-h[3],h[1]-b[3])>Math.min(35,Math.max(12,h[3]-h[1]))||
+       previous&&(b[0]<previous[2]||Math.abs(b[3]-previous[3])>12))return false;
+    if((regions||[]).some(r=>r.page===cell.page&&evidenceBoxValid(r.box_2d)&&
+      /^lines\[\d+\]\.(?:quantity|unit_price|net_amount|gross_amount|vat_amount)$/.test(r.field_path)&&
+      Math.min(b[2],r.box_2d[2])>Math.max(b[0],r.box_2d[0])&&Math.min(b[3],r.box_2d[3])>Math.max(b[1],r.box_2d[1])))return false;
+    previous=b;
+    const net=cents(canonicalNumber(row.net_amount).value);
+    if(net===null||net<0)return false;
+    if(row.vat_amount!=null&&String(row.vat_amount).trim()&&canonicalNumber(row.vat_amount).value!==0)return false;
+    if(row.gross_amount!=null&&String(row.gross_amount).trim()&&cents(canonicalNumber(row.gross_amount).value)!==net)return false;
+    sum+=net;
+  }
+  return sum===cents(base);
+}
 function lineVatTreatments(doc,regions=[]){
   const rows=Array.isArray(doc.lines)?doc.lines:[];
+  if(wholeExcludedVatProof(doc,regions))return rows.map(()=>({kind:"excluded",rate:null,basis:"full_excluded_base_and_aligned_zero_tax_cells"}));
   const result=rows.map((r,i)=>directLineVat(r,doc,regions,i));
   if(!result.some(r=>r.kind==="candidate"))return result;
   const numbers=rows.map(r=>canonicalNumber(r.net_amount).value);
@@ -2806,18 +2873,18 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
     const compatible=(!price.currency||price.currency===currency)&&(!price.unit||price.unit===quantity.unit);
     money("line_quantity_times_price",net,compatible&&valid(q)&&valid(unitPrice)?q*unitPrice:null,[p+"quantity",p+"unit_price",p+"net_amount"],.05,[],currency);
     // Tax codes without an explicitly printed percent are NOT percentages.
-    const treatment=vatTreatments[i],rate=treatment.kind==="exempt"?0:treatment.rate;
+    const treatment=vatTreatments[i],rate=["exempt","excluded"].includes(treatment.kind)?0:treatment.rate;
     money("line_vat_rate",tax,valid(net)&&valid(rate)&&rate>=0&&rate<=100?net*rate/100:null,[p+"vat_rate",p+"vat_amount",p+"net_amount"],.01,[],currency);
   });
   if(rows.length&&rows.every(r=>number(r.vat_amount)!==null))
     money("invoice_line_vat_sum",vat,sum(rows.map(r=>number(r.vat_amount))),["vat_total",...rows.map((_,i)=>"lines["+i+"].vat_amount")],.05,[],currency);
   // Only derive expected VAT when EVERY row has explicit tax treatment.
   // An absent rate is never assumed to be zero or exempt.
-  if(rows.length&&vatTreatments.some(r=>r.kind==="exempt")){
+  if(rows.length&&vatTreatments.some(r=>["exempt","excluded"].includes(r.kind))){
     const expected=rows.map((r,i)=>{
       const net=number(r.net_amount),treatment=vatTreatments[i];
       if(!valid(net))return null;
-      if(treatment.kind==="exempt")return 0;
+      if(["exempt","excluded"].includes(treatment.kind))return 0;
       const pct=treatment.rate;
       return valid(pct)&&pct>=0&&pct<=100?net*pct/100:null;
     });
@@ -8758,6 +8825,11 @@ async function intakeGroupContext(principal,job,record){
         }
       }
     }
+    if(preview.payment&&valid){
+      const cd=valid.state==="approved"?valid.reviewed_data:valid.extracted_data;
+      preview.payment.card_source_verified=cardEvidenceStatus(cd,valid.regions_data||[],
+        valid.state==="approved"&&valid.review_metadata?.card_intelligence?.last4_status==="operator_confirmed")!=="needs_operator_review"&&/^\d{4}$/.test(cd?.card_last4||"");
+    }
     children.push({id:entry.id,slot:entry.nested_slot,status:entry.status,...preview});
   }
   const proposed=children.filter(c=>c.candidate==="proposed");
@@ -8868,6 +8940,35 @@ function applyFamilyDateProofs(record,proofs){
   normalized.status=(normalized.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
   return {normalized,proofs:applied};
 }
+// Backfill ONLY newly established address/fiscal semantics on existing
+// pending records. Do not discard independent visual or regression issues.
+function pendingSemanticNormalization(record,base){
+  if(!base||!record.extracted_data)return base;
+  const doc=record.extracted_data,regions=record.regions_data||[];
+  const result=structuredClone(base);
+  const city=merchantCityNormalization(doc,regions);
+  if(city&&!(result.issues||[]).some(i=>i.field_path==="merchant_city")){
+    result.fields.merchant_city={raw:doc.merchant_city,value:city.value,status:"normalized",resolution:city.resolution,
+      postal_locality:city.postal_locality,postal_qualifier:city.postal_qualifier};
+    result.values.merchant_city=city.value;result.values.merchant_postal_locality=city.postal_locality;
+    result.values.merchant_postal_qualifier=city.postal_qualifier;
+  }
+  if(record.document_type==="invoice"&&wholeExcludedVatProof(doc,regions)){
+    for(const row of result.line_items||[]){
+      const path="lines["+row.index+"].vat_rate",raw=doc.lines?.[row.index];
+      if(!raw||!(result.fields?.[path])||(result.issues||[]).some(i=>i.field_path===path&&i.code!=="rate_unit_missing"))continue;
+      result.fields[path]={raw:String(raw.vat_rate),value:"excluded",status:"normalized",resolution:"full_excluded_base_and_aligned_zero_tax_cells"};
+      row.values.vat_treatment="excluded";delete row.values.vat_rate;
+      if(row.values.net_amount?.currency&&Number.isFinite(row.values.net_amount.value)&&
+         !String(raw.vat_amount??"").trim()&&!String(raw.gross_amount??"").trim())
+        row.derived={vat_amount:{value:0,currency:row.values.net_amount.currency},gross_amount:{...row.values.net_amount},basis:"excluded_summary_and_net_amount"};
+      result.issues=(result.issues||[]).filter(i=>!(i.field_path===path&&i.code==="rate_unit_missing"));
+    }
+    result.values.vat_document_treatment="excluded";
+  }
+  result.status=(result.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
+  return result;
+}
 function familyEffectiveDocument(record,resolution){
   const doc={...record.extracted_data};
   for(const proof of resolution?.proofs||[])doc[proof.field_path]=proof.value;
@@ -8916,6 +9017,89 @@ function supportingEstimateCandidate(invoice,estimate){
      familyDateSuggestion(estimate,"issue_date",dateA))date_suggestions.issue_date=dateA;
   return {...matched,date_suggestions};
 }
+// Operational comparisons are advisory. A printed clock difference is not a
+// proven difference in actual UTC movement times when one zone/role is absent.
+function familyMovementObservation(record,role,day){
+  const doc=record.state==="approved"?record.reviewed_data:record.extracted_data;
+  const path=role+"_datetime",raw=String(doc?.[path]??"").trim();
+  const parse=(value,localized,source)=>{
+    const m=String(value).trim().match(/^(.+?)\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2})?$/i);
+    if(!m||+m[2]>23||+m[3]>59||+(m[4]||0)>59)return null;
+    const date=canonicalDate(m[1]);
+    let validDay=date.value===day;
+    if(!validDay&&date.status==="ambiguous"){
+      const bits=m[1].match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+      if(bits){const a=bits[1].padStart(2,"0"),b=bits[2].padStart(2,"0");validDay=[bits[3]+"-"+a+"-"+b,bits[3]+"-"+b+"-"+a].includes(day);}
+    }
+    if(!validDay)return null;
+    const clock=m[2].padStart(2,"0")+":"+m[3]+(m[4]?":"+m[4]:"");
+    const zone=/^(?:z|utc|gmt)$/i.test(m[5]||"")?"UTC":m[5]||null;
+    return {raw:String(value).trim(),clock,zone,minute:+m[2]*60+(+m[3]),localized,source};
+  };
+  if(raw)return parse(raw,dateEvidenceClear(record.regions_data||[],path,record.extracted_data?.[path])&&
+    raw===record.extracted_data?.[path],"structured_field");
+  // Legacy extractions sometimes retained movement data in notes only.
+  // Never claim localized evidence for these; keep the exact printed reading.
+  const pattern=new RegExp("\\b"+role+"\\s+(?:at\\s+)?(\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}\\s+\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*(?:Z|UTC|GMT|[+-]\\d{2}:?\\d{2}))?)","ig");
+  const matches=(doc?.notes||[]).flatMap(n=>typeof n==="string"?[...n.matchAll(pattern)].map(m=>m[1]):[]);
+  const unique=[...new Set(matches)];
+  return unique.length===1?parse(unique[0],false,"extracted_note"):null;
+}
+function familyWeightObservation(record,role){
+  const doc=record.state==="approved"?record.reviewed_data:record.extracted_data;
+  const path=role==="mtow"?"aircraft_mtow":"aircraft_reported_weight";
+  const direct=String(doc?.[path]??"").trim();
+  const pattern=role==="mtow"?/\bMTOW\s*[:=]?\s*(\d[\d.,' ]*\s*(?:kg|tonnes?|t|lbs?))\b/ig:/\bWeight\s*:\s*(\d[\d.,' ]*\s*(?:kg|tonnes?|t|lbs?))\b/ig;
+  const notes=[...new Set((doc?.notes||[]).flatMap(n=>typeof n==="string"?[...n.matchAll(pattern)].map(m=>m[1].trim()):[]))];
+  const raw=direct||(notes.length===1?notes[0]:"");
+  if(!raw)return null;
+  const m=raw.match(/^(\d[\d.,' ]*)\s*(kg|tonnes?|t|lbs?)$/i);
+  const number=m?canonicalNumber(m[1].trim()).value:null;
+  const scale=m&&/^(?:t|tonnes?)$/i.test(m[2])?1000:m&&/^kg$/i.test(m[2])?1:null;
+  return {raw,role,kg:Number.isFinite(number)&&scale!==null?number*scale:null,
+    localized:!!direct&&direct===record.extracted_data?.[path]&&dateEvidenceClear(record.regions_data||[],path,direct),
+    source:direct?"structured_field":"extracted_note"};
+}
+function familyOperationalChecks(invoice,estimate,candidate){
+  if(candidate?.status!=="proposed")return [];
+  const id=invoice.state==="approved"?invoice.reviewed_data:invoice.extracted_data;
+  const ed=estimate.state==="approved"?estimate.reviewed_data:estimate.extracted_data;
+  const iv=invoice.review_metadata?.normalization?.[invoice.state==="approved"?"approved":"extracted"]?.values||{};
+  const ev=estimate.review_metadata?.normalization?.[estimate.state==="approved"?"approved":"extracted"]?.values||{};
+  const day=iv.service_date||iv.issue_date,otherDay=ev.service_date||ev.issue_date||
+    candidate.date_proofs?.find(p=>p.field_path==="service_date"||p.field_path==="issue_date")?.value;
+  if(!day||day!==otherDay)return [];
+  const checks=[];
+  for(const role of ["arrival","departure"]){
+    const a=familyMovementObservation(invoice,role,day),b=familyMovementObservation(estimate,role,day);
+    if(!a||!b)continue;
+    const difference=Math.abs(a.minute-b.minute);
+    const sameZone=!!a.zone&&a.zone===b.zone;
+    const message=(role==="arrival"?"Arrival":"Departure")+" printed times: "+a.clock+(a.zone?" "+a.zone:"")+" vs "+b.clock+(b.zone?" "+b.zone:"")+
+      (difference?"; "+difference+" minute"+(difference===1?"":"s")+" clock difference.":".")+
+      (!sameZone?" Time zones are not independently aligned; this is not a verified elapsed-time discrepancy.":"")+
+      (!a.localized||!b.localized?" One reading is retained in extraction notes; verify original if needed.":"");
+    checks.push({id:"family_"+role+"_clock",status:difference?"advisory":"consistent_reading",severity:"advisory",difference_minutes:difference,invoice:a,estimate:b,message});
+  }
+  const it=String(id?.aircraft_type??"").trim(),et=String(ed?.aircraft_type??"").trim();
+  if(it&&et)checks.push({id:"family_aircraft_type",status:it.toUpperCase()===et.toUpperCase()?"consistent_reading":"advisory",severity:"advisory",invoice:it,estimate:et,message:"Aircraft type: "+it+" vs "+et+"."});
+  const callsigns=[id?.arrival_flight_number,id?.departure_flight_number].filter(Boolean).map(v=>canonicalFlight(v).value).filter(Boolean);
+  const operators=[...new Set((ed?.notes||[]).flatMap(n=>typeof n==="string"?[...n.matchAll(/^Airl\.\/user:\s*([A-Z]{3})\b/g)].map(m=>m[1]):[]))];
+  if(callsigns.length&&operators.length===1)checks.push({id:"family_operator_prefix",status:callsigns.every(v=>v.startsWith(operators[0]))?"consistent_reading":"advisory",severity:"advisory",invoice:callsigns,estimate:operators[0],message:"Invoice callsign prefix compared with estimate operator code "+operators[0]+". An operator code is not a full flight-number match."});
+  const im=familyWeightObservation(invoice,"mtow"),em=familyWeightObservation(estimate,"mtow");
+  const iw=familyWeightObservation(invoice,"reported"),ew=familyWeightObservation(estimate,"reported");
+  for(const [a,b] of [[im,em],[iw,ew],[im,!em?ew:null]]){
+    if(!a||!b)continue;
+    const diff=a.kg!==null&&b.kg!==null?Math.abs(a.kg-b.kg):null;
+    checks.push({id:"family_weight_"+a.role+"_"+b.role,status:a.role===b.role&&diff===0?"consistent_reading":"advisory",severity:"advisory",
+      invoice:a,estimate:b,difference_kg:diff,message:"Weight readings: "+a.raw+" ("+a.role+") vs "+b.raw+" ("+b.role+")."+
+      (a.role!==b.role?" MTOW and reported weight are different definitions, not an automatic error.":"")+
+      (diff===null?" Numeric format or unit not established.":"")});
+  }
+  if(!im&&!iw&&(em||ew))checks.push({id:"family_weight_missing_comparator",status:"inconclusive",severity:"advisory",estimate:em||ew,
+    message:"Estimate weight "+(em||ew).raw+"; no invoice weight was retained. A numerical comparison is unavailable."});
+  return checks;
+}
 async function intakeSupportingEstimates(principal,job,record){
   if(!job.batch_id||!["handling_invoice","generic_document"].includes(record.review_metadata?.classification?.profile))return [];
   const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
@@ -8949,6 +9133,8 @@ async function intakeSupportingEstimates(principal,job,record){
         if(proofs.some(p=>p.field_path===required))c.status="proposed";
       }
     }
+    for(const c of candidates)if(c.status==="proposed"&&pairs.filter(p=>p.invoice_id===c.invoice_id||p.estimate_id===c.estimate_id).length===1)
+      c.operational_checks=familyOperationalChecks(family.find(r=>r.id===c.invoice_id),family.find(r=>r.id===c.estimate_id),c);
   }
   return candidates;
 }
@@ -9014,6 +9200,18 @@ function pendingIntelligenceSnapshot(record,storedReport){
       checks:shadow.checks,limitations:shadow.limitations,legacy_candidates:shadow.legacy_candidates};
   }catch{return {mode:"shadow",status:"unavailable",checks:[],limitations:["shadow_execution_failed"],legacy_candidates:[]};}
 }
+// Directory identity is independent of OCR. A unique active company card
+// matched by a source-verified last four is a directory match, not proof of
+// the person who used the card. Do not query or expose other organizations.
+async function intakeCardDirectoryMatch(principal,payment){
+  if(!canReviewIntake(principal)||payment?.card_source_verified!==true||!/^\d{4}$/.test(payment.card_last4||""))return null;
+  try{
+    const rows=await database(principal,"GET","billy_payment_cards",{select:"last4,holder_label",organization_id:"eq."+principal.organization_id,
+      last4:"eq."+payment.card_last4,active:"eq.true",limit:"2"});
+    return rows.length===1&&rows[0].last4===payment.card_last4&&typeof rows[0].holder_label==="string"?
+      {last4:rows[0].last4,holder_label:rows[0].holder_label,source:"active_company_card_directory"}:null;
+  }catch{return null;}
+}
 async function intakeReviewDetail(principal,id){
   if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
   const access=await intakeReviewAccess(principal,id);
@@ -9042,12 +9240,16 @@ async function intakeReviewDetail(principal,id){
     }catch{/* Keep the original warnings if any proof cannot be rebuilt. */}
   }
   const related_group=await intakeGroupContext(principal,job,record);
+  for(const child of related_group?.children||[])if(child.payment){
+    const match=await intakeCardDirectoryMatch(principal,child.payment);
+    if(match)child.payment.card_directory_match=match;
+  }
   let supporting_estimates=[];
   try{supporting_estimates=await intakeSupportingEstimates(principal,job,record);}catch{/* Advisory only; do not interrupt review. */}
   // Rebuild effective normalized dates from original family evidence. This
   // does not change the stored OCR or authorize any accounting entry.
   const familyResolution=await intakeFamilyResolution(principal,job,record,related_group,supporting_estimates);
-  const normalized=familyResolution?.normalized||structuredClone(meta.normalization?.extracted||null);
+  const normalized=pendingSemanticNormalization(record,familyResolution?.normalized||meta.normalization?.extracted||null);
   const relatedPayment=related_group?.children?.find(c=>c.id===id)?.payment;
   if(record.parent_document_id&&relatedPayment?.suggested_date&&normalized?.fields?.issue_date?.status==="ambiguous"){
     const doc=record.extracted_data||{};

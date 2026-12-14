@@ -27,7 +27,7 @@
   const profileFields={
     fuel_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",
       service_date:"Delivery date",fuel_quantity:"Fuel volume",fuel_unit:"Fuel unit",fuel_density:"Fuel density"},
-    handling_invoice:{aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",service_date:"Service date",aircraft_type:"Aircraft type",service_reference:"Handling reference",arrival_airport:"Inbound origin",departure_destination:"Outbound destination",arrival_flight_number:"Inbound callsign",departure_flight_number:"Outbound callsign",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",arrival_pax:"Arrival PAX",departure_pax:"Departure PAX",outstanding_balance:"Outstanding balance"},
+    handling_invoice:{merchant_city:"City",merchant_postcode:"Postal code",aircraft_mtow:"Printed MTOW",aircraft_reported_weight:"Reported weight",aircraft_registration:"Registration",flight_number:"Flight",airport_icao:"Airport",service_date:"Service date",aircraft_type:"Aircraft type",service_reference:"Handling reference",arrival_airport:"Inbound origin",departure_destination:"Outbound destination",arrival_flight_number:"Inbound callsign",departure_flight_number:"Outbound callsign",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",arrival_pax:"Arrival PAX",departure_pax:"Departure PAX",outstanding_balance:"Outstanding balance"},
     taxi_receipt:{service_date:"Travel date",route_from:"From",route_to:"To",pickup_city:"Pickup city",dropoff_city:"Drop-off city",pickup_country:"Pickup country (printed)",dropoff_country:"Drop-off country (printed)",payment_method:"Payment method",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",licensing_municipality:"Licensing municipality",trip_departure_time:"Departure (local)",trip_arrival_time:"Arrival (local)",trip_distance_km:"Trip distance (km)",trip_duration_minutes:"Printed trip duration (minutes)",tax_rate:"VAT rate"},
     city_tax_receipt:{property_name:"Property",guest_name:"Guest",stay_start:"Stay from",
       stay_end:"Stay to",night_count:"Taxable nights",tax_rate:"Tax rate"},
@@ -46,6 +46,7 @@
       purchase_order_number:"Purchase order",service_date:"Purchase date"},
     public_transport_ticket:{ticket_reference:"Ticket reference",route_from:"From",route_to:"To",route_via:"Via",ticket_valid_from:"Valid from (local)",ticket_valid_until:"Valid until (local)",travel_class:"Travel class",fare_type:"Fare type",transport_mode:"Transport mode",journey_type:"Journey type",tax_rate:"VAT rate",pickup_city:"Origin city",dropoff_city:"Destination city",pickup_country:"Origin country (printed)",dropoff_country:"Destination country (printed)"},
     other_expense:{service_date:"Expense date",expense_purpose:"Purpose",payment_method:"Payment method"},
+    generic_document:{service_reference:"Supporting reference",aircraft_registration:"Registration",aircraft_type:"Aircraft type",airport_icao:"Airport",service_date:"Service date",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",aircraft_mtow:"Printed MTOW",aircraft_reported_weight:"Reported weight"},
     payment_slip:{supplier_name:"Merchant",issue_date:"Transaction date",transaction_time:"Transaction time (local)",authorization_code:"Authorization code",transaction_reference:"Transaction reference",terminal_id:"Terminal ID",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",merchant_identifier:"Merchant identifier"}
   };
   const requiredByProfile={
@@ -422,7 +423,7 @@
         const statusText=!p?String(child.status||"pending").replaceAll("_"," "):
           child.candidate==="needs_review"&&dateUnresolved?(p.suggested_date?"Confirm payment date · "+p.suggested_date:"Payment date needs confirmation"):
           status[child.candidate]||"Review attachment";
-        const detail=[p?.card_last4?"Card •••• "+p.card_last4:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
+        const detail=[p?.card_last4?"Card •••• "+p.card_last4:null,p?.card_directory_match?.holder_label?"Directory: "+p.card_directory_match.holder_label:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
         const meta=create("div","ramp-attachment-meta");
         const contextText=create("span","ramp-attachment-context",detail);
         contextText.hidden=!detail;
@@ -437,7 +438,7 @@
         if(result.parent_document_id&&child.id===result.extraction_id&&p?.profile==="payment_slip"){
           attachmentRefresh.push(()=>{
             const card=/^\d{4}$/.test(String(doc.card_last4??""))?String(doc.card_last4):null;
-            const text=[card?"Card •••• "+card:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
+            const text=[card?"Card •••• "+card:null,card===p?.card_directory_match?.last4?"Directory: "+p.card_directory_match.holder_label:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
             contextText.textContent=text;contextText.hidden=!text;
             const changed=path=>String(doc[path]??"")!==String(source[path]??"");
             const amountChanged=["grand_total","payment_amount","currency"].some(changed);
@@ -468,6 +469,11 @@
         "Matches "+estimate.line_description+" on the handling invoice. Supporting evidence only; not a separate expense.":
         estimate.date_suggestions&&estimate.line_description?"Matches "+estimate.line_description+" in amount and context. Confirm date "+(estimate.date_suggestions.service_date||estimate.date_suggestions.issue_date)+" before reconciliation; not a separate expense.":
         "Same uploaded PDF. Reconciliation needs review; estimate is not a separate expense."));
+      if(estimate.operational_checks?.length){
+        row.append(create("p","ramp-attachment-context","Operational checks · saved source evidence"));
+        for(const check of estimate.operational_checks)
+          row.append(create("p","ramp-attachment-context",check.message));
+      }
       section.append(row);compact.append(section);
     }
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
@@ -849,7 +855,9 @@
       const originalValue=valueAt(doc,path);
       fieldInput.value=originalValue??"";
       const displayed=path==="aircraft_registration"?
-        (window.BillyReview?.displayRegistration?.(originalValue,normalizedData)??originalValue):originalValue;
+        (window.BillyReview?.displayRegistration?.(originalValue,normalizedData)??originalValue):
+        path==="merchant_city"&&normalizedData?.fields?.merchant_city?.resolution==="french_postal_locality"&&
+          normalizedData.fields.merchant_city.raw===String(originalValue??"").trim()?normalizedData.fields.merchant_city.value:originalValue;
       currentValue.textContent=missing?"":String(displayed);
       fieldNotPresent.textContent=notOnDocument.has(path)?"Not on document ✓":"Not on document";
       fieldNotPresent.hidden=missing;
@@ -883,6 +891,12 @@
       }
       if(path==="release_number"&&canonical?.suggested_value&&!valueAt(doc,path)){
         normalizedHint.hidden=false;normalizedHint.textContent="Suggested release reference: "+canonical.suggested_value+" · Printed meter sequence; confirm before using it as the document reference.";
+      }
+      if(path==="merchant_city"&&canonical?.resolution==="french_postal_locality"&&String(originalValue??"").trim()===canonical.raw){
+        normalizedHint.hidden=false;normalizedHint.textContent="Printed postal locality: "+canonical.postal_locality+".";
+      }
+      if(path.endsWith(".vat_rate")&&canonical?.value==="excluded"){
+        normalizedHint.hidden=false;normalizedHint.textContent="VAT excluded · full invoice base and printed tax cells reconcile. Original reading: "+canonical.raw;
       }
       if(path.endsWith(".vat_rate")&&canonical?.value==="exempt"){
         normalizedHint.hidden=false;normalizedHint.textContent="VAT exempt · not a zero-rated supply. Original reading: "+canonical.raw;

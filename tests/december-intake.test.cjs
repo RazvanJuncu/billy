@@ -639,3 +639,29 @@ test("Family normalization resolves only independently corroborated dates, witho
  estimate.review_metadata.normalization.extracted.values.aircraft_registration="YR-WNT";
  assert.equal(fn.estimateFamilyDateProofs(inv,estimate,candidate()).length,0);
 });
+
+test("Linked estimate operations distinguish printed clocks, timezones and weight definitions",()=>{
+ const start=backend.indexOf("// Billy Normalization Engine 1.0"),end=backend.indexOf("function validate(doc,type",start);
+ const helpers=block.slice(block.indexOf("function familyMovementObservation("),block.indexOf("async function intakeSupportingEstimates("));
+ const fn=vm.runInNewContext(backend.slice(start,end)+"\n"+helpers+"\n;familyOperationalChecks");
+ const day="2026-12-02",r=(d)=>({state:"extracted",extracted_data:d,regions_data:[],review_metadata:{normalization:{extracted:{values:{service_date:day}}}}});
+ const invoice=r({arrival_datetime:"02 Dec 2026 10:02z",departure_datetime:"02 Dec 2026 11:10z",aircraft_type:"C56X",arrival_flight_number:"ABC101",departure_flight_number:"ABC102",aircraft_mtow:"9000 kg"});
+ const estimate=r({aircraft_type:"C56X",aircraft_reported_weight:"8.5 t",notes:["Arrival at 02/12/2026 10:06 Departure at 02/12/2026 11:10","Airl./user: ABC OPERATOR"]});
+ const checks=fn(invoice,estimate,{status:"proposed"});
+ const a=checks.find(c=>c.id==="family_arrival_clock");assert.equal(a.difference_minutes,4);assert.equal(a.status,"advisory");assert.match(a.message,/Time zones are not independently aligned/);
+ assert.equal(checks.find(c=>c.id==="family_departure_clock").difference_minutes,0);
+ const weight=checks.find(c=>c.id==="family_weight_mtow_reported");assert.equal(weight.difference_kg,500);assert.match(weight.message,/different definitions/);
+ assert.equal(fn(invoice,estimate,{status:"needs_review"}).length,0);
+ const absent=r({...invoice.extracted_data,aircraft_mtow:null});assert.equal(fn(absent,estimate,{status:"proposed"}).find(c=>c.id==="family_weight_missing_comparator").status,"inconclusive");
+});
+test("Card directory lookup is organization scoped and declines ambiguous matches",async()=>{
+ const a=block.indexOf("async function intakeCardDirectoryMatch("),b=block.indexOf("async function intakeReviewDetail(",a);
+ const calls=[];let rows=[{last4:"1234",holder_label:"Example"}];
+ const lookup=vm.runInNewContext(block.slice(a,b)+"\n;intakeCardDirectoryMatch",{canReviewIntake:p=>p.role==="reviewer",database:async(...args)=>{calls.push(args);return rows;}});
+ const p={role:"reviewer",organization_id:"org-A"};
+ assert.equal(await lookup(p,{card_last4:"1234",card_source_verified:false}),null);assert.equal(calls.length,0);
+ assert.equal((await lookup(p,{card_last4:"1234",card_source_verified:true})).holder_label,"Example");assert.equal(calls[0][3].organization_id,"eq.org-A");
+ rows=[{last4:"1234",holder_label:"Example"},{last4:"1234",holder_label:"Other"}];
+ assert.equal(await lookup(p,{card_last4:"1234",card_source_verified:true}),null);
+ assert.equal(await lookup({...p,role:"operator"},{card_last4:"1234",card_source_verified:true}),null);
+});
