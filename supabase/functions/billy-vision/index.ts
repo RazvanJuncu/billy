@@ -6561,9 +6561,43 @@ async function financialEvidenceRows(principal){
   }
   return {rows,partial:true};
 }
-// Stage 3B.1: suggestions ONLY for two independent approved uploads.
-// No fuzzy matching, guessed vendors, model confidence or automatic links.
-// Both sides must be unique in the current complete financial snapshot.
+// Suggestions ONLY for independent approved uploads. A service day is
+// independent of invoice issuance; an explicit payment day takes precedence.
+// No edit-distance matching, guessed dates or automatic links.
+function crossPhotoDateEvidence(expense,payment){
+  const day=financialDay(payment);
+  if(!day||!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;
+  const doc=expense.reviewed_data||{},norm=expense.review_metadata?.normalization?.approved||{};
+  const dateFor=key=>{
+    const v=norm.values?.[key];
+    if(norm.fields?.[key]?.status==="ambiguous"||norm.fields?.[key]?.status==="invalid")return null;
+    const raw=v||doc[key];
+    if(!raw)return null;
+    const result=canonicalDate(raw);
+    return result.status==="ok"&&/^\d{4}-\d{2}-\d{2}$/.test(result.value)?result.value:null;
+  };
+  if(doc.payment_date||norm.values?.payment_date){
+    return dateFor("payment_date")===day?{day,basis:"explicit_payment_date"}:null;
+  }
+  if(dateFor("service_date")===day)return {day,basis:"service_date"};
+  if(financialDay(expense)===day)return {day,basis:"invoice_date"};
+  return null;
+}
+function crossPhotoVendorEvidence(expense,payment){
+  const a=vendorKey(assistantValue(expense,"vendor")),b=vendorKey(assistantValue(payment,"vendor"));
+  if(!a||!b)return null;
+  if(a===b)return "exact";
+  // A short merchant brand can omit a legal suffix and a generic SERVICES
+  // descriptor. Only compare the complete remaining multiword brand.
+  // Never strip arbitrary words, locations, branches or merchant numbers.
+  const brand=s=>s.replace(/[.,]/g," ").replace(/\s+/g," ").trim()
+    .replace(/\s+(?:GMBH|AG|SRL|S R L|SA|S A|LTD|LIMITED|LLC|INC|PLC|BV|NV)$/i,"").trim()
+    .replace(/\s+SERVICES$/i,"").trim();
+  const x=brand(a),y=brand(b);
+  if(x===y&&x.length>=8&&/^[\p{L}\p{N}]+(?:[\s-]+[\p{L}\p{N}]+)+$/u.test(x)&&
+     x.split(/\s+/).length>=2)return "legal_name_variant";
+  return null;
+}
 function crossPhotoCandidate(expense,payment){
   if(!expense||!payment||expense.state!=="approved"||payment.state!=="approved"||
      expense.parent_document_id||payment.parent_document_id||
@@ -6578,21 +6612,26 @@ function crossPhotoCandidate(expense,payment){
   if(!expenseAmount||!paymentAmount||expenseAmount.minor<=0||
      expenseAmount.minor!==paymentAmount.minor||
      expenseAmount.currency!==paymentAmount.currency)return null;
-  const expenseDate=financialDay(expense),paymentDate=financialDay(payment);
-  if(!expenseDate||!paymentDate||expenseDate!==paymentDate)return null;
-  const vendor=vendorKey(assistantValue(expense,"vendor"));
-  if(!vendor||vendor!==vendorKey(assistantValue(payment,"vendor")))return null;
+  const dates=crossPhotoDateEvidence(expense,payment);
+  const vendor=crossPhotoVendorEvidence(expense,payment);
+  if(!dates||!vendor)return null;
+  const expenseDate=dates.day,paymentDate=dates.day;
+  // Conflicting verified operational identity is contrary evidence.
+  for(const key of ["registration","flight","airport"]){
+    const a=assistantValue(expense,key),b=assistantValue(payment,key);
+    if(a&&b&&a!==b)return null;
+  }
   const outcome=financialTransactionStatus(payment);
   if(outcome==="failed")return null;
   return {
     expense_document_id:expense.id,payment_document_id:payment.id,
     owner_id:expense.created_by,vendor:assistantValue(expense,"vendor"),
-    expense_date:expenseDate,payment_date:paymentDate,
+    expense_date:expenseDate,payment_date:paymentDate,date_basis:dates.basis,vendor_basis:vendor,
     currency:expenseAmount.currency,amount_minor:expenseAmount.minor,
     payment_result:outcome==="confirmed"?"confirmed":"unverified",
-    evidence:{version:"1.1",relation:"separate_uploads",same_photo:false,
-      source_hashes_different:true,vendor_exact:true,amount_equal:true,
-      currency_equal:true,date_equal:true,date:expenseDate,
+    evidence:{version:"1.2",relation:"separate_uploads",same_photo:false,
+      source_hashes_different:true,vendor_exact:vendor==="exact",vendor_basis:vendor,amount_equal:true,
+      currency_equal:true,date_equal:true,date:expenseDate,date_basis:dates.basis,
       unique_candidate:true,operator_confirmed_relation:true}
   };
 }
@@ -6709,7 +6748,14 @@ async function financialLinksFor(principal,recordId){
       vendor:String(other?.reviewed_data?.supplier_name||"").slice(0,120),
       card_last4:financialCardLast4(other),
       transaction_status:financialTransactionStatus(other),
-      date:financialDay(other)
+      date:financialDay(other),
+      service_date:other?.review_metadata?.normalization?.approved?.values?.service_date||null,
+      operational_context:other?.state==="approved"&&link.payment_document_id===recordId?{
+        aircraft_registration:assistantValue(other,"registration")||null,
+        flight_number:assistantValue(other,"flight")||null,
+        airport:assistantValue(other,"airport")||null,
+        source_document_id:other.id,source:"linked_approved_expense"
+      }:null
     }};
   });
 }
