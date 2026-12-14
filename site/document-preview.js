@@ -66,7 +66,7 @@
     const doc=record.reviewed_data||record.extracted_data||{};
     const classification=record.review_metadata?.classification||{};
     const norm=record.review_metadata?.normalization?.approved?.values||record.review_metadata?.normalization?.extracted?.values||{};
-    const title=(classification.profile||record.document_type||"Document").replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase());
+    const title=window.BillyDocumentsIndex?.label?.(record)||(classification.profile||record.document_type||"Document").replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase());
     const shade=node("div","billy-preview-overlay");
     shade.addEventListener("click",event=>{if(event.target===shade)close();});
     const panel=node("section","billy-preview-panel");
@@ -128,27 +128,43 @@
     const note=node("p","billy-preview-source-note",hasOriginal
       ?"Original archived securely. Approved fields below."
       :"Saved data preview. Original PDF/photo is not archived.");
-    if(hasOriginal){
+    // The archive row can predate a successful retry. Ask the authenticated
+    // original endpoint for current availability instead of trusting a stale flag.
+    if(record.state==="approved"){
       const viewer=node("section","billy-preview-original");
       const loading=node("p","billy-preview-original-loading","Loading original…");
       viewer.append(loading);body.append(viewer);
       // Fetch bytes with team authorization. Never create public URLs for private documents.
-      void (async()=>{
+      let busy=false;
+      const load=async()=>{
+        if(busy||overlay!==shade)return;
+        busy=true;viewer.replaceChildren(loading);loading.textContent="Loading original…";
         try{
           const {blob,mime}=await window.BillyOriginals.retrieve(record.id);
           if(overlay!==shade)return;
+          if(originalUrl)URL.revokeObjectURL(originalUrl);
           const url=URL.createObjectURL(blob);originalUrl=url;
           const media=mime==="application/pdf"?node("iframe","billy-preview-pdf"):node("img","billy-preview-image");
           if(mime==="application/pdf"){
             media.title="Original PDF";
-            media.setAttribute("loading","lazy");
+            media.setAttribute("loading","eager");
           }else media.alt="Original uploaded document";
           media.src=url;
-          viewer.replaceChildren(media);
+          const direct=node("a","billy-preview-source-note","Open original");
+          direct.href=url;direct.target="_blank";direct.rel="noopener noreferrer";
+          viewer.replaceChildren(media,direct);
+          note.textContent="Original archived securely. Approved fields below.";
         }catch{
-          if(overlay===shade)loading.textContent="Original unavailable. Try reopening this document.";
-        }
-      })();
+          if(overlay===shade){
+            loading.textContent="Original unavailable in preview.";
+            const retry=node("button","simple-secondary-action","Retry preview");retry.type="button";retry.addEventListener("click",()=>void load());
+            viewer.replaceChildren(loading,retry);
+            note.textContent="Saved data preview. Original retrieval did not complete.";
+          }
+        }finally{busy=false;}
+      };
+      // Run after the overlay is mounted (open() assigns overlay near its end).
+      Promise.resolve().then(load);
     }
     body.append(note);
     const documentLabel=item=>{
