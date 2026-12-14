@@ -1312,8 +1312,8 @@ function frenchPostalMatch(city,postcode,rows){
   return prefix.length===1?prefix[0]:null;
 }
 function frenchPostalInputs(document,regions,language){
-  if(document.merchant_country||String(language??"").toLowerCase().split("-")[0]!=="fr"||
-     canonicalCurrency(document.currency).value!=="EUR")return null;
+  // Currency is not issuer geography. A fuel release may have no currency.
+  if(String(language??"").toLowerCase().split("-")[0]!=="fr")return null;
   const postcode=String(document.merchant_postcode??"").trim(),city=String(document.merchant_city??"").trim();
   if(!/^\d{5}$/.test(postcode)||city.length<3||city.length>85||!dateEvidenceClear(regions,"merchant_city",city)||
      !dateEvidenceClear(regions,"merchant_postcode",postcode))return null;
@@ -1335,15 +1335,26 @@ async function resolvePostalDateContext(document,regions,language){
       official_city:match.nom,commune_code:match.code};
   }catch{return null;}
 }
-function verifiedDateOrder(document,regions,path,language=null,postalContext=null,profile=null){
+// Shared issuer-backed date evidence, independent of document classification.
+function dateIssuerCountry(value){
+  const key=String(value??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase();
+  const countries={FR:["france"],RO:["romania"],DE:["germany","deutschland"],AT:["austria","osterreich"],IT:["italy","italia"],ES:["spain","espana"],GB:["united kingdom","uk"],AU:["australia"],NZ:["new zealand"],PT:["portugal"],IE:["ireland"],BE:["belgium"],NL:["netherlands"],CH:["switzerland"],US:["united states","united states of america","usa"]};
+  return Object.keys(countries).find(code=>key===code.toLowerCase()||countries[code].includes(key))||null;
+}
+function verifiedDateOrder(document,regions,path,language=null,postalContext=null,profile=null,type="invoice"){
   const raw=String(document[path]??"").trim();
   const clear=(key,value)=>dateEvidenceClear(regions,key,value);
   if(!clear(path,raw))return null;
   let country=String(document.merchant_country??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase();
   let resolution="clear_printed_merchant_country_date_order";
+  const inputs=frenchPostalInputs(document,regions,language);
+  const frenchVerified=!!(inputs&&postalContext?.source==="geo.api.gouv.fr"&&postalContext.country==="FR"&&
+    postalContext.postcode===inputs.postcode&&postalContext.observed_city===inputs.city&&
+    frenchPostalMatch(inputs.city,inputs.postcode,[{nom:postalContext.official_city,code:postalContext.commune_code,codesPostaux:[inputs.postcode]}]));
+  if(frenchVerified&&country&&dateIssuerCountry(country)!=="FR")return null;
   if(country&&clear("merchant_country",document.merchant_country)){
     // The independently localized issuer country supports the format.
-  }else if(profile==="handling_invoice"&&country&&clear("airport_icao",document.airport_icao)&&clear("supplier_name",document.supplier_name)&&!regions.some(r=>r.field_path==="merchant_country")){
+  }else if(type==="invoice"&&profile==="handling_invoice"&&country&&clear("airport_icao",document.airport_icao)&&clear("supplier_name",document.supplier_name)&&!regions.some(r=>r.field_path==="merchant_country")){
     // An explicitly extracted issuer country with a separately localized billed
     // station in that same country corroborates the convention. Do not use the
     // inbound/outbound airport, customer country, or an inferred station.
@@ -1352,15 +1363,13 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
     if(station?.status!=="resolved"||!names[station.airport.country]?.includes(country))return null;
     resolution="issuer_country_corroborated_by_printed_handling_station";
   }else{
-    const inputs=frenchPostalInputs(document,regions,language);
-    if(inputs&&postalContext?.source==="geo.api.gouv.fr"&&postalContext.country==="FR"&&
-      postalContext.postcode===inputs.postcode&&postalContext.observed_city===inputs.city&&
-      frenchPostalMatch(inputs.city,inputs.postcode,[{nom:postalContext.official_city,code:postalContext.commune_code,codesPostaux:[inputs.postcode]}])){
+    if(frenchVerified){
       country="fr";resolution="verified_french_postcode_date_order";
     }else{
       // Require independent printed issuer and airport evidence plus an explicit
       // month-name service date agreeing with exactly one calendar interpretation.
       // Never use the customer's country or the user's locale.
+      if(type!=="invoice")return null;
       const vat=String(document.supplier_tax_id??"").trim();
       const airport=String(document.airport_icao??"").trim();
       const anchors=["service_date","arrival_datetime","departure_datetime"].flatMap(key=>{
@@ -1384,9 +1393,16 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
       country=issuer.toLowerCase();resolution="corroborated_issuer_airport_month_date_order";
     }
   }
-  const dmy=new Set(["france","fr","romania","ro","germany","de","deutschland","austria","at","osterreich","italy","italia","it","spain","espana","es","united kingdom","uk","gb","australia","au","new zealand","nz","portugal","pt","ireland","ie","belgium","be","netherlands","nl","switzerland","ch"]);
-  const mdy=new Set(["united states","united states of america","usa","us"]);
-  const order=dmy.has(country)?"DMY":mdy.has(country)?"MDY":null;
+  const issuerCountry=dateIssuerCountry(country);
+  const order=issuerCountry==="US"?"MDY":issuerCountry?"DMY":null;
+  // A clearly read, valid-format issuer tax identifier can veto a conflicting
+  // convention, but is never sufficient by itself to establish one. Customer
+  // identifiers, currency, registration and destination are not issuer proof.
+  for(const key of ["supplier_tax_id","issuer_tax_id","delivery_document_issuer_tax_id"]){
+    if(!clear(key,document[key]))continue;
+    const assessment=taxIdAssessment(document[key]);
+    if(["format_valid","checksum_valid"].includes(assessment.status)&&assessment.country!==issuerCountry)return null;
+  }
   if(!order)return null;
   const candidates=raw.match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
   if(!candidates||(candidates[4].length===2&&+candidates[4]>49))return null;
@@ -1778,7 +1794,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       const parsed=canonicalDate(v);
       if(parsed.status!=="ambiguous")return parsed;
       const contextual=name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile):null;
-      return contextual||(type==="invoice"?verifiedDateOrder(document,regions,name,language,postalContext,profile):null)||parsed;
+      return contextual||verifiedDateOrder(document,regions,name,language,postalContext,profile,type)||parsed;
     });
     else if((name==="transaction_time"&&profile==="payment_slip")||["trip_departure_time","trip_arrival_time"].includes(name))add(name,raw,v=>{const m=String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);return m&&+m[1]<24&&+m[2]<60&&(m[3]===undefined||+m[3]<60)?{value:m[1].padStart(2,"0")+":"+m[2]+(m[3]===undefined?"":":"+m[3]),status:"ok"}:{value:null,status:"ambiguous",reason:"Verify the printed local time; do not infer a timezone or AM/PM."};});
     else if(["ticket_reference","route_via","travel_class","fare_type","transport_mode","journey_type"].includes(name))add(name,raw,v=>({value:String(v).trim(),status:"ok"}));
@@ -4575,7 +4591,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   warnings.push(...reviewVerificationWarnings(reviewPlan));
   for(const item of semanticCorrections.filter(c=>c.reason==="labelled_note_candidate"))warnings.push("Needs verification: "+item.field_path+" — Recovered from explicitly labelled extraction notes; confirm against the source.");
   for(const recovered of completenessAudit.recovered.filter(r=>String(fields[r.field_path]??"").trim()))warnings.push("Needs verification: "+recovered.field_path+" — "+(recovered.role==="context_candidate"?"Visible candidate; confirm what the number represents.":"Recovered by independent missing-field audit; confirm against the source."));
-  const postalContext=type==="invoice"?await resolvePostalDateContext(fields,regions,translation?.source_language):null;
+  const postalContext=await resolvePostalDateContext(fields,regions,translation?.source_language);
   const normalized=normalizeDocument(fields,type,profile,regions,translation?.source_language,postalContext);
   for(const row of taxVisualReview.readings||[]){
     const target=normalized.fields[row.field_path];
