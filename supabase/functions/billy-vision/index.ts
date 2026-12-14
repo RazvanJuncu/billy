@@ -5229,8 +5229,12 @@ async function approve(req,principal){
     .map(row=>row.field_path));
   // Rebuild every automatic date proof against current authorized records at
   // approval. Never trust a client-supplied normalized date or a cached proof.
-  let familyResolution=null;
-  if(intakeAccess)familyResolution=await intakeFamilyResolution(principal,intakeAccess.job,source);
+  const pendingPlan=source.review_metadata?.review_verification_plan;
+  const [familyResolution,reviewAudit,sourceCrossAudit]=await Promise.all([
+    intakeAccess?intakeFamilyResolution(principal,intakeAccess.job,source):Promise.resolve(null),
+    pendingPlan?loadReviewVerification(principal,source.id):Promise.resolve(null),
+    loadCrossCheckAudit(principal,source.id)
+  ]);
   const familyProofs=familyResolution?.proofs||[];
   const familyApplied=[];
   for(const proof of familyProofs){
@@ -5257,15 +5261,12 @@ async function approve(req,principal){
   // Keep original source evidence in regions_data, but do not carry forward
   // stale AI legibility warnings after an operator has explicitly resolved them.
   // Arithmetic and other deterministic checks still evaluate the approved values.
-  const pendingPlan=source.review_metadata?.review_verification_plan;
-  const reviewAudit=pendingPlan?await loadReviewVerification(principal,source.id):null;
   const confirmedDates=new Set((reviewAudit?.status==="complete"?reviewAudit.confirmed_paths||[]:[])
     .filter(p=>pendingPlan?.date_paths?.includes(p)&&checked[p]===source.extracted_data?.[p]));
   const unresolved=[...(pendingPlan?.date_paths||[]),...(pendingPlan?.entity_paths||[])].find(p=>!operatorVerified.has(p)&&!confirmedDates.has(p)&&!familyApplied.some(proof=>proof.field_path===p));
   if(unresolved)return error("Review the pending field before approval: "+unresolved+".",409);
   const approvalRegions=(source.regions_data||[]).filter(row=>!operatorVerified.has(row.field_path)).map(row=>
     confirmedDates.has(row.field_path)?(reviewAudit.verified_regions||[]).find(r=>r.field_path===row.field_path&&r.page===row.page)||row:row);
-  const sourceCrossAudit=await loadCrossCheckAudit(principal,source.id);
   let approvalEvidence=sourceCrossAudit.evidence;
   // Index-based foreign-line links remain valid only when row identity/order
   // has not changed. Do not compare a removed or re-ordered invoice line.
@@ -5413,7 +5414,7 @@ async function approve(req,principal){
     review_metadata:reviewMetadata,
     approved_at:new Date().toISOString(),approved_by:principal.user_id
   });
-  if(!Array.isArray(updated)||updated.length!==1)return error("This document was already approved.",409);
+  if(!Array.isArray(updated)||updated.length!==1)return error("Approval state changed. Reopen the document to check its saved status.",409);
   await saveCrossCheckAudit(principal,source.id,"approved",approvalEvidence,crossContext.report);
   // Registration is based on the FINAL approved reading, never raw extraction.
   // An unavailable directory must not silently invalidate the saved approval.
