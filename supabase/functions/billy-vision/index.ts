@@ -4290,7 +4290,12 @@ async function backgroundWorker(req,rootIntake=false){
   if(keys.length!==1)return error("Worker authorization required.",401);
   if(rootIntake&&await intakeRollout(principal)==="off")return json({processed:false});
   const rows=await database(principal,"POST",rootIntake?"rpc/billy_claim_intake":"rpc/billy_claim_attachment",{},{}),job=rows[0];
-  if(!job)return json({processed:false});
+  if(!job){
+    // Use existing authenticated scheduled intake worker for one recovery when
+    // extraction is idle. No new approval, AI call, or browser transfer.
+    if(rootIntake)return await recoverApprovedIntakeArchive(principal);
+    return json({processed:false});
+  }
   const owner={...principal,organization_id:job.organization_id,user_id:job.created_by};
   return rootIntake?await runIntakeJob(owner,job):await processBackgroundJob(owner,job);
 }
@@ -7153,6 +7158,25 @@ async function duplicateAnnotations(principal,records,directory){
   return duplicateGroups(candidates,counts,linked,
     record=>organizationMissing(record,directory));
 }
+// A persisted family proof was generated during approval from unique, scoped
+// intake evidence. Revalidate the approved values before using it as a purely
+// presentational relationship. Never change physical or accounting links.
+function approvedEstimateAnchor(record){
+  if(record?.state!=="approved"||record.parent_document_id||
+     record.review_metadata?.classification?.profile!=="generic_document")return null;
+  const proofs=record.review_metadata?.family_date_resolution;
+  if(!Array.isArray(proofs))return null;
+  const candidates=proofs.filter(p=>p.rule==="supporting_estimate_service_date"&&
+    ["service_date","issue_date"].includes(p.field_path)&&UUID_FORMAT.test(p.anchor_id||"")&&
+    p.anchor_id!==record.id&&record.reviewed_data?.[p.field_path]===p.value);
+  const anchors=[...new Set(candidates.map(p=>p.anchor_id))];
+  return anchors.length===1?anchors[0]:null;
+}
+function approvedEstimateDisplayParent(record,anchor){
+  return anchor?.state==="approved"&&!anchor.parent_document_id&&
+    approvedEstimateAnchor(record)===anchor.id&&record.created_by===anchor.created_by&&
+    supportingEstimateCandidate(anchor,record)?.status==="proposed"?anchor.id:null;
+}
 async function listRecords(principal,req) {
   const directory=await vendorDirectory(principal);
   const raw=new URL(req.url).searchParams.get("offset")||"0";
@@ -7167,7 +7191,7 @@ async function listRecords(principal,req) {
   // Parents can predate their nested children by many pages. Include referenced
   // parent records as non-paginated companions, never as unrelated duplicates.
   const known=new Set(page.map(record=>record.id));
-  const missing=[...new Set(page.map(record=>record.parent_document_id)
+  const missing=[...new Set(page.flatMap(record=>[record.parent_document_id,approvedEstimateAnchor(record)])
     .filter(id=>id&&UUID_FORMAT.test(id)&&!known.has(id)))].slice(0,50);
   // Financial links are display relationships, not physical attachments.
   // Both ends must be approved and visible in this organization; keep the
@@ -7232,9 +7256,11 @@ async function listRecords(principal,req) {
     g.summary={payment_document_id:p,expense_count:g.expenses.length,amount_minor:money.minor,currency:money.currency};
   }
   const visible=record=>{
+    const supportParent=approvedEstimateDisplayParent(record,familyRecords.get(approvedEstimateAnchor(record)));
     const effective=withResolvedAirport(withResolvedVendor(record,directory));
     const {original_storage_key,...rest}=effective;
     return {...rest,has_original:Boolean(original_storage_key),
+      ...(supportParent?{supporting_parent_id:supportParent}:{}),
       ...(financialParents.has(record.id)?{financial_parent_id:financialParents.get(record.id)}:{}),
       ...(sharedParents.has(record.id)?{financial_group_parent_id:sharedParents.get(record.id)}:{}),
       ...([...sharedGroups.values()].find(g=>g.anchor===record.id&&g.summary)?{shared_payment_group:[...sharedGroups.values()].find(g=>g.anchor===record.id&&g.summary).summary}:{}),
@@ -7282,6 +7308,34 @@ async function removeOriginalObject(principal,key){
 }
 // Retryable server-to-server copy. Never trust a client-supplied original for an
 // intake record, and never delete a storage object after an uncertain DB commit.
+async function recoverApprovedIntakeArchive(principal){
+  // Only previously approved records with an intake identity. Recheck the
+  // original approver's current HQ membership before using the usual scoped path.
+  const rows=await database(principal,"GET","document_records",{
+    select:"id,organization_id,approved_by,created_by,source_sha256",state:"eq.approved",
+    original_storage_key:"is.null","review_metadata->>intake_submission_id":"not.is.null",
+    order:"approved_at.asc,id.asc",limit:"8"
+  });
+  for(const row of rows){
+    if(!UUID_FORMAT.test(row.id)||!UUID_FORMAT.test(row.organization_id)||!UUID_FORMAT.test(row.approved_by||""))continue;
+    const scoped={...principal,organization_id:row.organization_id,user_id:row.approved_by};
+    const memberships=await database(scoped,"GET","organization_memberships",{
+      select:"role",organization_id:"eq."+row.organization_id,user_id:"eq."+row.approved_by,limit:"1"});
+    const role=memberships[0]?.role;
+    if(!["owner","reviewer"].includes(role))continue;
+    const reviewer={...scoped,role};
+    if(!await intakeEnabled(reviewer))continue;
+    const access=await intakeReviewAccess(reviewer,row.id,{includeSource:false,allowDone:true});
+    if(!access||access.job.created_by!==row.created_by||access.job.source_sha256!==row.source_sha256)continue;
+    try{
+      const response=await archiveStagedIntake(reviewer,row.id);
+      if(response.ok)return json({processed:true,archive_recovered:true});
+    }catch{console.warn("Billy staged archive recovery deferred");}
+    // Bounded work per idle invocation, including storage errors.
+    break;
+  }
+  return json({processed:false});
+}
 async function archiveStagedIntake(principal,id){
   const access=await intakeReviewAccess(principal,id,{includeSource:true,allowDone:true});
   if(!access)return error("Approved intake document unavailable.",404);
