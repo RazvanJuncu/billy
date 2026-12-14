@@ -6602,7 +6602,9 @@ function crossPhotoVendorEvidence(expense,payment){
     .replace(/\s+(?:GMBH|AG|SRL|S R L|SA|S A|LTD|LIMITED|LLC|INC|PLC|BV|NV)$/i,"").trim()
     .replace(/\s+SERVICES$/i,"").trim();
   const x=brand(a),y=brand(b);
-  if(x===y&&x.length>=8&&/^[\p{L}\p{N}]+(?:[\s-]+[\p{L}\p{N}]+)+$/u.test(x)&&
+  // One side must actually be the short brand. Two different registered
+  // legal names do not become equivalent merely by dropping their suffixes.
+  if(x===y&&(a===x||b===x)&&x.length>=8&&/^[\p{L}\p{N}]+(?:[\s-]+[\p{L}\p{N}]+)+$/u.test(x)&&
      x.split(/\s+/).length>=2)return "legal_name_variant";
   return null;
 }
@@ -6640,7 +6642,7 @@ function crossPhotoCandidate(expense,payment){
     evidence:{version:"1.2",relation:"separate_uploads",same_photo:false,
       source_hashes_different:true,vendor_exact:vendor==="exact",vendor_basis:vendor,amount_equal:true,
       currency_equal:true,date_equal:true,date:expenseDate,date_basis:dates.basis,
-      unique_candidate:true,operator_confirmed_relation:true}
+      unique_candidate:true,operator_confirmed_relation:false}
   };
 }
 function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[]){
@@ -6670,7 +6672,7 @@ function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[]){
     paymentCounts.get(row.payment_document_id)===1);
 }
 async function crossPhotoSnapshot(principal){
-  const [{rows,partial},proofs,active,revoked]=await Promise.all([
+  const [{rows,partial},proofs,active,revoked,allocations]=await Promise.all([
     assistantRows(principal),financialEvidenceRows(principal),
     database(principal,"GET","billy_financial_links",{
       select:"expense_document_id,payment_document_id",
@@ -6679,15 +6681,19 @@ async function crossPhotoSnapshot(principal){
     database(principal,"GET","billy_financial_links",{
       select:"expense_document_id,payment_document_id",
       organization_id:"eq."+principal.organization_id,state:"eq.revoked",limit:"500"
+    }),
+    database(principal,"GET","billy_financial_allocations",{
+      select:"expense_document_id,method,amount_minor",organization_id:"eq."+principal.organization_id,state:"eq.active",limit:"500"
     })
   ]);
-  if(partial||proofs.partial||active.length>=500||revoked.length>=500)
+  if(partial||proofs.partial||active.length>=500||revoked.length>=500||allocations.length>=500)
     return {complete:false,suggestions:[]};
   const today=assistantDay();
   const canonical=financialOperations(rows,proofs.rows,active,today,principal.user_id);
   if(canonical.records_truncated)return {complete:false,suggestions:[]};
   return {complete:true,
-    suggestions:crossPhotoSuggestions(canonical.canonical,proofs.rows,active,revoked)};
+    suggestions:crossPhotoSuggestions(canonical.canonical,proofs.rows,active,revoked)
+      .filter(s=>!allocations.some(a=>a.expense_document_id===s.expense_document_id&&a.method!=="on_account"&&Number(a.amount_minor)>0))};
 }
 
 async function financialReview(req,principal){
