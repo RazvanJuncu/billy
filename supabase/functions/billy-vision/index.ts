@@ -5145,6 +5145,17 @@ function cleanConfidenceAudit(value,type){
 }
 // Provenance is an audit of which actor supplied/confirmed a field, never
 // a claim that the AI can see obscured text or that public data was checked.
+// JSONB may reorder object keys. Compare document content, not serialization order.
+// Arrays remain ordered: moving an invoice line invalidates index-based evidence.
+function sameApprovalEvidence(a,b){
+  if(a==null||b==null)return a==null&&b==null;
+  if(a===b)return true;
+  if(Array.isArray(a)||Array.isArray(b))
+    return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>sameApprovalEvidence(v,b[i]));
+  if(typeof a!=="object"||typeof b!=="object")return false;
+  const keys=new Set([...Object.keys(a),...Object.keys(b)]);
+  return [...keys].every(k=>sameApprovalEvidence(a[k],b[k]));
+}
 function approvedFieldProvenance(confidenceAudit,confirmationClaims,absentPaths){
   const manual=new Set(confirmationClaims||[]);
   const absent=new Set(absentPaths||[]);
@@ -5243,7 +5254,7 @@ async function approve(req,principal){
     const context=proof.rule==="attached_paid_invoice_date"?
       ["supplier_name","merchant_city","currency","grand_total","payment_amount","payment_method","transaction_type","transaction_status"]:
       ["supplier_name","airport_icao","aircraft_registration","currency","grand_total","lines","fiscal_disclaimer"];
-    const changed=context.some(k=>JSON.stringify(checked[k]??null)!==JSON.stringify(source.extracted_data?.[k]??null));
+    const changed=context.some(k=>!sameApprovalEvidence(checked[k],source.extracted_data?.[k]));
     const otherDate=familyProofs.some(p=>p.field_path!==path&&
       checked[p.field_path]!==p.raw&&checked[p.field_path]!==p.value);
     if(changed||otherDate||(checked[path]!==proof.raw&&checked[path]!==proof.value))
@@ -5257,7 +5268,7 @@ async function approve(req,principal){
        checked[path]!==source.extracted_data?.[path])
       return error("Calendar evidence is no longer sufficient. Confirm "+path+" from the original.",409);
   }
-  const corrections=Object.keys(checked).filter(k=>JSON.stringify(checked[k])!==JSON.stringify(source.extracted_data?.[k])).length;
+  const corrections=Object.keys(checked).filter(k=>!sameApprovalEvidence(checked[k],source.extracted_data?.[k])).length;
   // Keep original source evidence in regions_data, but do not carry forward
   // stale AI legibility warnings after an operator has explicitly resolved them.
   // Arithmetic and other deterministic checks still evaluate the approved values.
