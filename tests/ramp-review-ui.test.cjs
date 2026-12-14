@@ -291,7 +291,7 @@ test("Fuel review isolates exact warning paths and accepts nonblocking reference
 
 test("Date editor supports explicit typed dates and optional native calendar, and guards existing date removal",()=>{
   assert.match(ramp,/fieldInput.type=native\?"date":"text"/);
-  assert.match(ramp,/dateEditorMode\(false,isoDate\(raw\)/);
+  assert.match(ramp,/dateEditorMode\(true,isoDate\(raw\)/);
   assert.match(ramp,/Select a valid calendar date before confirming/);
   assert.match(ramp,/Only mark it absent if no date actually appears/);
   assert.match(ramp,/same_day_fuel_date_order/);
@@ -427,4 +427,59 @@ test("Source-only printed labels are audit evidence, never mandatory fuel readin
   assert.equal(classification("delivered_quantity",doc,"fuel_release",[{field_path:"delivered_quantity",visual_clarity:"ambiguous",alternate_readings:[]}],[]).level,"red");
   assert.equal(classification("reported_quantity_temperature",doc,"fuel_release",[{field_path:"reported_quantity_temperature",visual_clarity:"slight_uncertainty",alternate_readings:[]}],[]).level,"yellow");
   assert.match(review,/Source transcription uncertain · not required for approval/);
+});
+
+
+test("Both consecutive POS date confirmations update the submitted draft even without a hidden form control",()=>{
+  // Exercise the real click handler, real compact save path, and real
+  // approval-draft setter. Only DOM controls/next-field navigation are stubbed.
+  const source={issue_date:"02/12/2026",payment_date:"02/12/2026",grand_total:"1691.07",lines:[]};
+  const vctx={window:{},document:{querySelector:()=>null}};
+  const reviewSource=review.replace("window.BillyReview={render,",
+    "window.__draftTest={load:(value)=>{draft=value;documentType='invoice';approved=false;},read:()=>draft,fields:()=>paymentEvidenceFields};\nwindow.BillyReview={render,");
+  vm.runInNewContext(reviewSource,vctx);
+  const api=vctx.window.BillyReview;
+  vctx.window.__draftTest.load({...source});
+  assert.ok(vctx.window.__draftTest.fields().some(([key])=>key==="payment_date"));
+  const doc={...source},humanReviewed=new Set(),state=new Map([
+    ["issue_date",{level:"yellow"}],["payment_date",{level:"yellow"}]
+  ]);
+  const input={value:"2026-12-02",type:"date",focus(){}},firstHidden={value:source.issue_date};
+  const reason={hidden:true,textContent:""},advanced=[];
+  const ctx={window:{BillyReview:api},doc,type:"invoice",profile:"payment_slip",
+    normalizationIssues:[{field_path:"issue_date"},{field_path:"payment_date"}],normalizedData:{fields:{}},
+    valueAt:(d,p)=>d[p],substantive:v=>v!==null&&v!==undefined&&String(v).trim()!=="",
+    selected:"issue_date",editMode:true,fieldInput:input,reason,feedback:{},
+    fleetAssessment:null,humanReviewed,state,localInput:p=>p==="issue_date"?firstHidden:null,
+    markChanged:(p,v)=>{doc[p]=v;humanReviewed.delete(p);},nextAttention:p=>{advanced.push(p);},
+    fieldConfirm:{addEventListener:(event,fn)=>{ctx.confirm=fn;}},
+    setEditMode:()=>{throw Error("unexpected edit reset");},dateEditorMode:()=>{throw Error("unexpected date fallback");}};
+  const dateStart=ramp.indexOf("    const isFuelDate=path");
+  const dateEnd=ramp.indexOf("    const dateEditorMode=",dateStart);
+  const saveStart=ramp.indexOf("    const saveValue=");
+  const saveEnd=ramp.indexOf("    const syncFromEvidence=",saveStart);
+  const confirmStart=ramp.indexOf('    fieldConfirm.addEventListener("click",');
+  const confirmEnd=ramp.indexOf('    finish.addEventListener("click",',confirmStart);
+  vm.runInNewContext(ramp.slice(dateStart,dateEnd)+ramp.slice(saveStart,saveEnd)+ramp.slice(confirmStart,confirmEnd),ctx);
+  ctx.confirm();
+  assert.equal(firstHidden.value,"2026-12-02");
+  assert.equal(state.get("issue_date").level,"blue");
+  ctx.selected="payment_date";input.value="2026-12-02";
+  ctx.confirm();
+  assert.equal(state.get("payment_date").level,"blue");
+  assert.deepEqual([...humanReviewed],["issue_date","payment_date"]);
+  assert.deepEqual(advanced,["issue_date","payment_date"]);
+  assert.equal(vctx.window.__draftTest.read().issue_date,"2026-12-02");
+  assert.equal(vctx.window.__draftTest.read().payment_date,"2026-12-02");
+  assert.equal(vctx.window.__draftTest.read().grand_total,"1691.07");
+  assert.equal(api.setReviewDraftField("__proto__","bad"),false);
+  assert.equal(api.setReviewDraftField("lines[9].description","bad"),false);
+  // Failure must not falsely confirm the field or advance review.
+  ctx.selected="payment_date";input.value="2026-12-03";
+  ctx.window.BillyReview={setReviewDraftField:()=>false};
+  humanReviewed.delete("payment_date");state.set("payment_date",{level:"yellow"});
+  ctx.confirm();
+  assert.equal(state.get("payment_date").level,"yellow");
+  assert.equal(advanced.length,2);
+  assert.match(reason.textContent,/Unable to save/);
 });
