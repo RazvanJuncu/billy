@@ -608,8 +608,8 @@ test("Related airport estimates require explicit disclaimer, consistent scope an
 });
 
 test("Family normalization resolves only independently corroborated dates, without changing OCR",()=>{
- const names=["canonicalDate","dateEvidenceClear","explicitNonFinalEstimate","cardPaymentMethod","attachedPaymentDateSuggestion","attachedMerchantCorroboration","intakeGroupPreview","familyDateSuggestion","familyDateProof","paymentFamilyDateProofs","estimateFamilyDateProofs","applyFamilyDateProofs","familyEffectiveDocument","supportingEstimateCandidate"];
- const source=names.map(name=>{
+ const names=["canonicalCurrency","canonicalNumber","equivalentRegressionMoney","canonicalDate","dateEvidenceClear","explicitNonFinalEstimate","cardPaymentMethod","attachedPaymentDateSuggestion","attachedMerchantCorroboration","intakeGroupPreview","familyDateSuggestion","familyDateProof","paymentFamilyDateProofs","estimateFamilyDateProofs","applyFamilyDateProofs","familyEffectiveDocument","supportingEstimateCandidate"];
+ const source=backend.match(/^const ISO_CURRENCIES=.*$/m)[0]+"\n"+names.map(name=>{
    const a=backend.indexOf("function "+name+"("),b=backend.indexOf("\nfunction ",a+1),c=backend.indexOf("\nasync function ",a+1);
    return backend.slice(a,Math.min(...[b,c].filter(x=>x>=0)));
  }).join("\n");
