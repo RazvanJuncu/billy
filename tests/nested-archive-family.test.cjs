@@ -61,7 +61,7 @@ test("Unrelated documents remain separate; a missing parent cannot appear as ind
   assert.match(index,/billy-family-header/);
 });
 test("Backend supplies only referenced parents when paginated child appears without parent",()=>{
-  assert.match(backend,/const missing=\[\.\.\.new Set\(page\.map\(record=>record\.parent_document_id\)/);
+  assert.match(backend,/const missing=\[\.\.\.new Set\(page\.flatMap\(record=>\[record\.parent_document_id,approvedEstimateAnchor\(record\)\]\)/);
   assert.ok(backend.includes('id:"in.("+missing.join(",")+")"'));
   assert.match(backend,/organization_id:"eq\."\+principal\.organization_id/);
   assert.match(backend,/parent_records:parents\.map\(visible\)/);
@@ -136,8 +136,8 @@ test("Piggy marker only decorates duplicate root families and links to their ori
   assert.match(css,/--billy-duplicate-tone:#656565/);
   assert.match(css,/pointer-events:none/);
   assert.match(css,/#simpleUploaded \.billy-duplicate-wrap\{/);
-  assert.match(html,/documents-index\.js\?v=2\.3\.6/);
-  assert.match(html,/document-preview\.js\?v=1\.5\.5/);
+  assert.match(html,/documents-index\.js\?v=2\.3\.7/);
+  assert.match(html,/document-preview\.js\?v=1\.5\.6/);
   assert.match(preview,/Duplicate document/);
   assert.match(preview,/Open original/);
   assert.match(preview,/record\.duplicate_original_state==="approved"/);
