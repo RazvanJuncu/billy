@@ -2438,6 +2438,81 @@ function hierarchicalFinancialShadow(doc,type,profile){
   return report;
 }
 
+// Narrow, evidence-gated replacement of a semantically invalid subtotal check.
+// Arithmetic consistency is NOT independent OCR confirmation. An unlocalized
+// fee remains an explicit human review item. No other warning is removed.
+const HIERARCHICAL_ARBITRATION_VERSION="1.0";
+function hierarchicalArbitration(doc,type,shadow,legacy,regions=[]){
+  if(type!=="invoice"||shadow?.status!=="consistent_candidate"||
+     !shadow.legacy_candidates?.includes("invoice_line_net_sum"))return null;
+  const rows=doc.lines||[],index=rows.length-1,feePath="lines["+index+"].net_amount",labelPath="lines["+index+"].description";
+  const old=legacy?.checks?.find(c=>c.id==="invoice_line_net_sum"&&c.status==="conflict");
+  if(!old||!rows.length||!rows.every(r=>r.net_amount!=null&&String(r.net_amount).trim()!==""))return null;
+  // Require exact, separate localized printed checkpoints and no competing
+  // amount interpretations. The fee must reconcile to the cent.
+  const currency=canonicalCurrency(doc.currency).value;
+  const minor=raw=>{
+    const c=printedAmountCurrency(raw),p=canonicalNumber(raw);
+    if(c&&c!==currency||p.status!=="ok"||typeof p.value!=="number")return null;
+    const n=Math.round(p.value*100);
+    return Number.isSafeInteger(n)&&Math.abs(p.value*100-n)<1e-5?n:null;
+  };
+  const clean=r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
+    Array.isArray(r.alternate_readings)&&r.alternate_readings.length===0&&
+    Number.isInteger(r.page)&&Array.isArray(r.box_2d)&&r.box_2d.length===4&&
+    r.box_2d.every(v=>Number.isInteger(v)&&v>=0&&v<=1000)&&r.box_2d[0]<r.box_2d[2]&&r.box_2d[1]<r.box_2d[3];
+  const fold=v=>String(v??"").normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
+  const exact=(path,value,parse)=>{
+    const matches=regions.filter(r=>r.field_path===path);
+    const expected=parse(value);
+    return expected!==null&&expected!==""&&matches.length===1&&clean(matches[0])&&parse(matches[0].transcription)===expected?matches[0]:null;
+  };
+  const subtotal=exact("subtotal",doc.subtotal,minor),total=exact("grand_total",doc.grand_total,minor);
+  if(!subtotal||!total||subtotal.page!==total.page||subtotal.box_2d[2]>=total.box_2d[0])return null;
+  const check=id=>shadow.checks.find(c=>c.id===id&&c.status==="consistent");
+  const sub=check("pre_payment_fee_subtotal"),sum=check("subtotal_plus_payment_fee"),all=check("all_charge_rows_total"),pct=check("payment_fee_percentage");
+  if(!sub||!sum||!all||!pct||!pct.paths.includes(feePath)||!pct.paths.includes(labelPath)||
+     sub.actual_minor!==minor(doc.subtotal)||sum.actual_minor!==minor(doc.grand_total)||
+     pct.actual_minor!==minor(rows[index].net_amount)||pct.actual_minor<=0||
+     old.difference!==pct.actual_minor/100)return null;
+  // Do not silence any actual conflicting arithmetic, including line-level
+  // and tax checks; the only conflict permitted here is the flat subtotal.
+  if(legacy.checks.some(c=>c.status==="conflict"&&c!==old))return null;
+  const fee=exact(feePath,rows[index].net_amount,minor),label=exact(labelPath,rows[index].description,fold);
+  const between=r=>r&&r.page===subtotal.page&&r.box_2d[0]>=subtotal.box_2d[2]&&r.box_2d[2]<=total.box_2d[0];
+  const rowAligned=fee&&label&&Math.min(fee.box_2d[2],label.box_2d[2])>Math.max(fee.box_2d[0],label.box_2d[0])&&
+    (fee.box_2d[1]>=label.box_2d[3]||label.box_2d[1]>=fee.box_2d[3]);
+  const localized=!!(between(fee)&&between(label)&&rowAligned);
+  const replaced_warning="Cross-check discrepancy: "+old.paths.join(", ")+" — invoice line net sum; verify the original.";
+  if(!legacy.warnings.includes(replaced_warning))return null;
+  const review_path=localized?null:labelPath;
+  return {version:HIERARCHICAL_ARBITRATION_VERSION,status:localized?"source_layout_corroborated":"operator_layout_confirmation_required",
+    check_id:old.id,fee_path:feePath,label_path:labelPath,review_path,
+    replaced_warning,replacement_warning:review_path?"Needs verification: "+review_path+" — The amounts reconcile. Confirm the printed card fee label, percentage, amount and placement after the subtotal.":null,
+    source_layout_corroborated:localized,legacy_check:old,checkpoints:[subtotal,total],
+    proof_checks:[sub,sum,all,pct]};
+}
+function applyHierarchicalWarning(warnings,decision){
+  if(!decision||!warnings.includes(decision.replaced_warning))return warnings;
+  return [...new Set(warnings.flatMap(w=>w===decision.replaced_warning?(decision.replacement_warning?[decision.replacement_warning]:[]):[w]))];
+}
+function attachHierarchicalIntelligence(doc,type,profile,legacy,regions){
+  try{
+    legacy.hierarchical_shadow=hierarchicalFinancialShadow(doc,type,profile);
+    const decision=hierarchicalArbitration(doc,type,legacy.hierarchical_shadow,legacy,regions);
+    if(decision){
+      legacy.hierarchical_arbitration=decision;
+      legacy.warnings=applyHierarchicalWarning(legacy.warnings,decision);
+      // Preserve the original check as audit evidence; do not promote OCR
+      // or present the flat equation as a successful calculation.
+      legacy.checks=legacy.checks.map(c=>c.id===decision.check_id?{...c,status:"superseded",legacy_status:c.status}:c);
+    }
+  }catch{
+    legacy.hierarchical_shadow={version:HIERARCHICAL_RECONCILIATION_VERSION,mode:"shadow",status:"unavailable",checks:[],limitations:["shadow_execution_failed"],legacy_candidates:[]};
+  }
+  return legacy;
+}
+
 function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const checks=[],warnings=[];
   const number=v=>{const n=canonicalNumber(v).value;return typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<1e12?n:null;};
@@ -2828,10 +2903,7 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
   }
   const cross=documentCrossChecks(doc,type,profile,crossContext?.evidence||[],regions);
   if(crossContext){
-    // Audit-only shadow results: existing cross.warnings and checks remain authoritative.
-    try{cross.hierarchical_shadow=hierarchicalFinancialShadow(doc,type,profile);}
-    catch{cross.hierarchical_shadow={version:"2.0-alpha.1",mode:"shadow",status:"unavailable",checks:[],limitations:["shadow_execution_failed"],legacy_candidates:[]};}
-    crossContext.report=cross;
+    crossContext.report=attachHierarchicalIntelligence(doc,type,profile,cross,crossContext.originalRegions||regions);
   }
   return [...new Set([...cross.warnings,...warnings])].slice(0,60);
 }
@@ -4851,9 +4923,27 @@ async function approve(req,principal){
   // has not changed. Do not compare a removed or re-ordered invoice line.
   if(data.document_type==="invoice")approvalEvidence=approvalEvidence.filter(item=>item.line_index===null||
     (checked.lines?.[item.line_index]?.description&&checked.lines[item.line_index].description===source.extracted_data?.lines?.[item.line_index]?.description));
-  const crossContext={evidence:approvalEvidence};
+  const crossContext={evidence:approvalEvidence,originalRegions:source.regions_data||[]};
   const warnings=validate(checked,data.document_type,approvalRegions,
     source.review_metadata?.classification?.profile,crossContext);
+  // Rebuild the proof on the server for the final edited values. A client
+  // cannot use the old green display to bypass a changed financial equation.
+  if(intakeAccess&&data.document_type==="invoice"){
+    const profile=source.review_metadata?.classification?.profile,originalRegions=source.regions_data||[];
+    const before=attachHierarchicalIntelligence(source.extracted_data,data.document_type,profile,
+      documentCrossChecks(source.extracted_data,data.document_type,profile,sourceCrossAudit.evidence,originalRegions),originalRegions);
+    const originalDecision=before.hierarchical_arbitration,finalDecision=crossContext.report.hierarchical_arbitration;
+    if(originalDecision&&!finalDecision&&(
+      crossContext.report.checks.some(c=>c.status==="conflict"&&c.paths?.some(p=>originalDecision.legacy_check.paths.includes(p)||p==="grand_total"))||
+      crossContext.report.hierarchical_shadow?.status==="conflict"))
+      return error("Financial reconciliation changed. Verify the fee, subtotal and final payable amount before approval.",409);
+    if(finalDecision?.review_path){
+      if(!operatorVerified.has(finalDecision.review_path))return error("Confirm the printed payment fee and its position after the subtotal before approval.",409);
+      const path=finalDecision.review_path;
+      for(let i=warnings.length-1;i>=0;i--)if(warnings[i]===finalDecision.replacement_warning)warnings.splice(i,1);
+      crossContext.report.hierarchical_arbitration={...finalDecision,operator_verified:true,operator_verified_path:path};
+    }
+  }
   const approvedNormalized=normalizeDocument(checked,data.document_type,
     source.review_metadata?.classification?.profile,source.regions_data||[],source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context);
   const missingLineReview=(source.review_metadata?.normalization?.extracted?.issues||[]).find(i=>i.code==="line_amount_missing"&&!operatorVerified.has(i.field_path));
@@ -8289,6 +8379,18 @@ async function intakeReviewDetail(principal,id){
   const meta=record.review_metadata||{};
   const crossAudit=await loadCrossCheckAudit(principal,id);
   const intelligence_snapshot=pendingIntelligenceSnapshot(record,crossAudit.report);
+  // Re-evaluate the exact stored extraction, not any in-progress client edits.
+  // Read only: a pending document's persisted warnings and fields remain intact.
+  let effectiveWarnings=record.validation_warnings;
+  if(intelligence_snapshot?.status==="consistent_candidate"&&Array.isArray(effectiveWarnings)){
+    try{
+      const current=attachHierarchicalIntelligence(record.extracted_data,record.document_type,meta.classification?.profile,
+        documentCrossChecks(record.extracted_data,record.document_type,meta.classification?.profile,crossAudit.evidence,record.regions_data||[]),record.regions_data||[]);
+      const decision=current.hierarchical_arbitration;
+      effectiveWarnings=applyHierarchicalWarning(effectiveWarnings,decision);
+      if(decision)intelligence_snapshot.arbitration=decision;
+    }catch{/* Keep the original warnings if any proof cannot be rebuilt. */}
+  }
   const related_group=await intakeGroupContext(principal,job,record);
   // Only a review suggestion: no persistence or automatic financial approval.
   const normalized=structuredClone(meta.normalization?.extracted||null);
@@ -8308,9 +8410,9 @@ async function intakeReviewDetail(principal,id){
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
     invoice:record.document_type==="invoice"?record.extracted_data:null,
     fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
-    validation_warnings:record.validation_warnings,regions:[...(record.regions_data||[]),...sharedQuantityUnitRegions(record.extracted_data,record.regions_data||[],record.document_type)],
+    validation_warnings:effectiveWarnings,regions:[...(record.regions_data||[]),...sharedQuantityUnitRegions(record.extracted_data,record.regions_data||[],record.document_type)],
     confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
-    // Diagnostic only. Do not merge shadow findings into the Jar or approval gate.
+    // Recomputed audit sidecar; only evidence-gated warning replacement affects the Jar.
     intelligence_snapshot,
     external_checks:meta.external_checks,normalized_data:normalized,
     semantic_corrections:meta.semantic_corrections,fleet_assessment:meta.fleet_assessment,
