@@ -792,12 +792,13 @@ function fuelWords(raw){
   // Require a complete, explicitly spaced English digit sequence; never infer
   // a digit from the numeric meter or allow a mixed cardinal expression.
   const digits={zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9};
-  const serial=text.match(/^([a-z]+(?:\s+[a-z]+){1,5})(?:\s+(litri|litru|litres?|liters?|litre|lt|l|kilograme?|kilograms?|kg))?$/);
-  if(serial){
-    const tokens=serial[1].split(/\s+/);
+  const serialUnit=text.match(/\s+(litri|litru|litres?|liters?|lt|l|kilograms?|kg)$/);
+  const serial=serialUnit?text.slice(0,-serialUnit[0].length):text;
+  if(/^[a-z]+(?:\s+[a-z]+){1,5}$/.test(serial)){
+    const tokens=serial.split(/\s+/);
     if(tokens[0]!=="zero"&&tokens.every(w=>Object.hasOwn(digits,w))){
-      const unit=serial[2]?canonicalUnit(serial[2]).value:null;
-      if(!serial[2]||unit)return {value:Number(tokens.map(w=>digits[w]).join("")),unit};
+      const unit=serialUnit?canonicalUnit(serialUnit[1]).value:null;
+      if(!serialUnit||unit)return {value:Number(tokens.map(w=>digits[w]).join("")),unit};
     }
   }
   const direct=fuelWordsTokenized(text);
