@@ -554,3 +554,23 @@ test("A printed non-final airport estimate disclaimer is not a payable invoice",
  assert.equal(check("Invoice is payable",rows),false);
  assert.equal(check(raw,[{...rows[0],visual_clarity:"ambiguous"}]),false);
 });
+
+
+test("Related airport estimates require explicit disclaimer, consistent scope and exact unique charge reconciliation",()=>{
+ const a=backend.indexOf("function explicitNonFinalEstimate("),b=backend.indexOf("function validatedPageGroups(",a);
+ const c=block.indexOf("function supportingEstimateCandidate("),d=block.indexOf("async function intakeSupportingEstimates(",c);
+ const match=vm.runInNewContext(backend.slice(a,b)+block.slice(c,d)+"\n;supportingEstimateCandidate");
+ const raw="This estimate cannot be considered as a final invoice.";
+ const values={currency:"EUR",airport_icao:"LFMN",aircraft_registration:"YR-DDN",issue_date:"2026-12-02"};
+ const row=(index,value)=>({index,values:{net_amount:{value,currency:"EUR"}}});
+ const record=(id,profile,doc,extra,items)=>({id,state:"extracted",extracted_data:doc,regions_data:[],review_metadata:{classification:{profile},normalization:{extracted:{values:{...values,...extra},line_items:items}}}});
+ const inv=record("invoice","handling_invoice",{lines:[{description:"Airport fees AG"},{description:"Basic handling"}]},{grand_total:588.49},[row(0,178.69),row(1,279)]);
+ const est=record("estimate","generic_document",{fiscal_disclaimer:raw,service_reference:"D437267F"},{grand_total:178.69},[71.55,50.84,5.64,43.04,5.72,1.90].map((x,i)=>row(i,x)));
+ est.regions_data=[{field_path:"fiscal_disclaimer",script_type:"printed",visual_clarity:"clear",alternate_readings:[],transcription:raw}];
+ assert.equal(match(inv,est).status,"proposed");assert.equal(match(inv,est).line_index,0);
+ assert.equal(match(inv,{...est,regions_data:[]}),null);
+ const n=est.review_metadata.normalization.extracted;
+ n.values.aircraft_registration="YR-WNT";assert.equal(match(inv,est).status,"needs_review");
+ n.values.aircraft_registration="YR-DDN";n.values.grand_total=179;assert.equal(match(inv,est).status,"needs_review");
+ n.values.grand_total=178.69;n.line_items[0].values.net_amount.value=70;assert.equal(match(inv,est).status,"needs_review");
+});
