@@ -4,7 +4,8 @@
 (()=>{
   "use strict";
   const $=id=>document.getElementById(id);
-  let current=null;
+  let current=null,lastUploadMetrics=null;
+  const clock=()=>typeof performance==="undefined"?Date.now():performance.now();
   const scope=()=>window.BillyAccounts?.active?.()?
     [window.BillyAccounts.organizationId?.(),window.BillyAccounts.userId?.()].join(":"):null;
   const mode=()=>window.BillyApp?.intakeMode?.();
@@ -26,7 +27,9 @@
     if(!item.scope||item.scope!==scope()){item.state="failed";item.message="Account changed. Sign in to the original team before retrying.";paint();return;}
     item.state="sending";paint();
     try{
+      const started=clock();
       const headers=await window.BillyAccounts.sessionHeaders();
+      const authenticated=clock();
       if(item!==current||item.scope!==scope())return;
       const body=new FormData();body.set("file",item.file);body.set("submission_id",item.id);
       const response=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/intake",{
@@ -35,6 +38,10 @@
       if(response.status!==202||result.accepted!==true||result.submission_id!==item.id)
         throw Error(result.detail||"Billy did not confirm receipt. Retry the same upload.");
       if(item!==current||item.scope!==scope())return;
+      const timing=result.intake_timing||{};
+      lastUploadMetrics={client_total_ms:Math.round(clock()-started),session_headers_ms:Math.round(authenticated-started),source_bytes:item.file.size};
+      for(const key of ["multipart_ms","read_hash_ms","duplicate_check_ms","encode_ms","database_write_ms","retry_lookup_ms","handler_total_ms"])
+        if(Number.isFinite(timing[key])&&timing[key]>=0)lastUploadMetrics[key]=timing[key];
       item.state="accepted";item.filename=item.file.name;item.file=null;
       item.accepted?.();paint();
     }catch(error){
@@ -98,5 +105,5 @@
   window.addEventListener("beforeunload",event=>{
     if(blocksNavigation()){event.preventDefault();event.returnValue="";}
   });
-  window.BillyRampIntake={capture,blocksNavigation};
+  window.BillyRampIntake={capture,blocksNavigation,lastUploadMetrics:()=>lastUploadMetrics?{...lastUploadMetrics}:null};
 })();
