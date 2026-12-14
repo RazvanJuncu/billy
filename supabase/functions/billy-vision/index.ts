@@ -4928,7 +4928,7 @@ async function approve(req,principal){
     source.review_metadata?.classification?.profile,crossContext);
   // Rebuild the proof on the server for the final edited values. A client
   // cannot use the old green display to bypass a changed financial equation.
-  if(intakeAccess&&data.document_type==="invoice"){
+  if(data.document_type==="invoice"){
     const profile=source.review_metadata?.classification?.profile,originalRegions=source.regions_data||[];
     const before=attachHierarchicalIntelligence(source.extracted_data,data.document_type,profile,
       documentCrossChecks(source.extracted_data,data.document_type,profile,sourceCrossAudit.evidence,originalRegions),originalRegions);
