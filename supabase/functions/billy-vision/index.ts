@@ -8729,6 +8729,26 @@ async function cropIntakeImage(bytes,mime,boxes,reviewCrop=false){
   return output;
 }
 
+// A retained PDF overlay can be retried only when its original single-page
+// raster and every independently staged child crop reproduce exactly.
+async function verifyPdfReprocessFamily(pdf,job,children,cropImage,sha256,boxesFor){
+  if(job.batch_id||job.nested_parent_id||pdf.getPageCount()!==1||!Array.isArray(job.nested_boxes))return false;
+  const boxes=boxesFor(job.nested_boxes,true);
+  if(!boxes.length||boxes.length!==job.nested_boxes.length||children.length!==boxes.length)return false;
+  const raster=await pdf.scanJpeg(1);
+  if(!raster)return false;
+  const crops=await cropImage(raster,"image/jpeg",boxes);
+  if(!Array.isArray(crops)||crops.length!==boxes.length)return false;
+  for(let i=0;i<boxes.length;i++){
+    const matches=children.filter(ch=>ch.nested_slot===i+1);
+    if(matches.length!==1)return false;
+    const ch=matches[0];
+    if(ch.nested_parent_id!==job.id||ch.organization_id!==job.organization_id||ch.created_by!==job.created_by||
+       ch.source_mime!=="image/jpeg"||ch.batch_id||ch.nested_boxes||!["queued","ready"].includes(ch.status)||
+       ch.source_bytes!==crops[i].byteLength||ch.source_sha256!==await sha256(crops[i]))return false;
+  }
+  return true;
+}
 // Root intake worker: same extraction pipeline, independent of the browser.
 function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,nestedPlanner,photoPlanner,regressionPlanner,regressionReader,regressionSafeText}){
   return async function runIntakeJob(owner,job){
@@ -8761,16 +8781,24 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
           // Internal admin-queued reprocess; never expose an unauthenticated
           // entrypoint or treat a document's printed content as a request.
           let eligibleSource=job.source_mime.startsWith("image/");
-          // Only standalone, verified single-page PDFs can reuse an existing
-          // extraction. Grouped PDFs and overlays need a separate layout audit.
-          if(job.source_mime==="application/pdf"&&!job.batch_id&&!job.nested_parent_id&&!job.nested_boxes){
-            try{eligibleSource=(await loadIntakePdf(bytes)).getPageCount()===1;}catch{eligibleSource=false;}
+          // Standalone PDFs must be one page. An existing PDF overlay must
+          // additionally reproduce its original raster and every child crop.
+          if(job.source_mime==="application/pdf"&&!job.batch_id&&!job.nested_parent_id){
+            try{
+              const pdf=await loadIntakePdf(bytes);
+              if(!job.nested_boxes)eligibleSource=pdf.getPageCount()===1;
+              else{
+                const children=await database(owner,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,status,source_mime,source_sha256,source_bytes,nested_parent_id,nested_slot,batch_id,nested_boxes",
+                  ...scope,nested_parent_id:"eq."+job.id,limit:"4"});
+                eligibleSource=await verifyPdfReprocessFamily(pdf,job,children,cropIntakeImage,sha256,nestedBoxes);
+              }
+            }catch{eligibleSource=false;}
           }
           if(!INTAKE_UUID.test(request)||!["fuel_release","invoice"].includes(existing.document_type)||
             !PROFILE_NAMES.includes(existing.review_metadata?.classification?.profile)||existing.review_metadata?.classification?.profile==="unknown"||
             existing.reviewed_data||existing.original_storage_key||!eligibleSource||
             (job.nested_parent_id&&job.nested_boxes))
-            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved staged image or standalone single-page PDF with a known profile."});
+            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved staged image or verified single-page PDF with a known profile and unchanged attachment geometry."});
           const guard={id:"eq."+job.id,...scope,state:"eq.extracted",source_sha256:"eq."+job.source_sha256,
             "review_metadata->>reprocess_request":"eq."+request,reviewed_data:"is.null",original_storage_key:"is.null",select:"id"};
           let meta=existing.review_metadata;
