@@ -8688,7 +8688,7 @@ function intakeGroupPreview(parent,child){
       const merchant=attachedMerchantCorroboration(parent,child);
       payment.merchant_corroboration=merchant;
       payment.suggested_date=suggested;
-      payment.suggested_date_basis="Same-photo charge and payment evidence, matching currency and amount, compatible printed date."+(merchant.status==="supporting_token_overlap"?" Distinctive printed merchant/location tokens also agree.":" Merchant identity not independently established.")+" Confirm actual transaction date.";
+      payment.suggested_date_basis="Same-source charge and payment evidence, matching currency and amount, compatible printed date."+(merchant.status==="supporting_token_overlap"?" Distinctive printed merchant/location tokens also agree.":" Merchant identity not independently established.")+" Confirm actual transaction date.";
     }
   }
   return {invoice,payment,candidate};
@@ -8717,6 +8717,20 @@ async function intakeGroupContext(principal,job,record){
 }
 // Advisory only: related airport estimates must never contribute a second
 // charge or payment. Do not equate equal amounts alone with an invoice link.
+// A document-family date is evidence for a reviewer, not a new OCR value.
+function familyDateSuggestion(record,path,anchor){
+  if(record?.state!=="extracted"||!anchor||canonicalDate(anchor).status!=="ok")return null;
+  const raw=String(record.extracted_data?.[path]??"").trim(),regions=record.regions_data||[];
+  const field=record.review_metadata?.normalization?.extracted?.fields?.[path];
+  if(field?.status!=="ambiguous"||String(field.raw??"").trim()!==raw||
+     !dateEvidenceClear(regions,path,raw)||regions.some(r=>r.field_path===path&&r.date_layout!=null))return null;
+  const m=raw.match(/^(\d{1,2})([/-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
+  if(!m||(m[4].length===2&&+m[4]>49))return null;
+  const y=m[4].length===2?"20"+m[4]:m[4];
+  const iso=(month,day)=>y+"-"+month.padStart(2,"0")+"-"+day.padStart(2,"0");
+  const possible=[...new Set([iso(m[1],m[3]),iso(m[3],m[1])])].filter(v=>canonicalDate(v).status==="ok");
+  return possible.length===2&&possible.includes(anchor)?anchor:null;
+}
 function supportingEstimateCandidate(invoice,estimate){
   if(invoice?.review_metadata?.classification?.profile!=="handling_invoice"||
     estimate?.review_metadata?.classification?.profile!=="generic_document")return null;
@@ -8731,7 +8745,7 @@ function supportingEstimateCandidate(invoice,estimate){
   if(!Number.isFinite(amount)||amount<=0||!currency||av.currency!==currency)return result;
   const context=["aircraft_registration","airport_icao"].every(k=>av[k]&&av[k]===bv[k]);
   const dateA=av.service_date||av.issue_date,dateB=bv.service_date||bv.issue_date;
-  if(!context||!dateA||dateA!==dateB)return result;
+  if(!context||!dateA||(dateB&&dateA!==dateB))return result;
   const money=(row)=>[row?.values?.net_amount,row?.values?.gross_amount].filter(x=>x?.currency===currency&&Number.isFinite(x.value)).map(x=>Math.round(x.value*100));
   const cents=Math.round(amount*100);
   const items=Array.isArray(b.line_items)?b.line_items:[];
@@ -8742,8 +8756,21 @@ function supportingEstimateCandidate(invoice,estimate){
     return /\bairport\s+(?:fees?|charges?)\b/i.test(label)&&money(row).includes(cents);
   });
   if(matches.length!==1)return result;
-  return {...result,status:"proposed",line_index:matches[0].index,
+  const matched={...result,line_index:matches[0].index,
     line_description:String(id.lines[matches[0].index].description).slice(0,160)};
+  if(dateB)return {...matched,status:"proposed"};
+  // An explicit printed invoice date is the independent anchor. The estimate
+  // must already match the station, aircraft, currency, charge breakdown and
+  // exactly one airport-fee line. Do not copy the date into the extraction.
+  const anchorPath=av.service_date?"service_date":"issue_date";
+  if(!dateEvidenceClear(invoice.regions_data||[],anchorPath,id[anchorPath])||
+     canonicalDate(id[anchorPath]).value!==dateA)return result;
+  const path=ed.service_date?"service_date":"issue_date";
+  if(!familyDateSuggestion(estimate,path,dateA))return result;
+  const date_suggestions={[path]:dateA};
+  if(path==="service_date"&&String(ed.issue_date??"").trim()===String(ed.service_date??"").trim()&&
+     familyDateSuggestion(estimate,"issue_date",dateA))date_suggestions.issue_date=dateA;
+  return {...matched,date_suggestions};
 }
 async function intakeSupportingEstimates(principal,job,record){
   if(!job.batch_id||!["handling_invoice","generic_document"].includes(record.review_metadata?.classification?.profile))return [];
@@ -8761,8 +8788,8 @@ async function intakeSupportingEstimates(principal,job,record){
     const candidate=supportingEstimateCandidate(record,other)||supportingEstimateCandidate(other,record);
     if(candidate)candidates.push(candidate);
   }
-  if(candidates.filter(c=>c.status==="proposed").length>1)
-    for(const c of candidates)if(c.status==="proposed")c.status="needs_review";
+  if(candidates.filter(c=>c.status==="proposed"||c.date_suggestions).length>1)
+    for(const c of candidates){if(c.status==="proposed")c.status="needs_review";delete c.date_suggestions;}
   return candidates;
 }
 // Automatic read-time validation of the pending extraction. Never write a
@@ -8822,6 +8849,17 @@ async function intakeReviewDetail(principal,id){
       normalized.fields[path].reason=relatedPayment.suggested_date_basis;
       const issue=normalized.issues?.find(i=>i.field_path===path);
       if(issue){issue.suggested_value=relatedPayment.suggested_date;issue.message=relatedPayment.suggested_date_basis;}
+    }
+  }
+  const estimateMatch=supporting_estimates.find(c=>c.estimate_id===id&&c.date_suggestions);
+  if(estimateMatch&&normalized?.fields){
+    for(const [path,value] of Object.entries(estimateMatch.date_suggestions)){
+      if(normalized.fields[path]?.status!=="ambiguous")continue;
+      const reason="Related handling invoice has an independently clear date; aircraft, airport, currency, itemized charges and unique airport-fee line agree. Confirm the estimate's printed date.";
+      normalized.fields[path].suggested_value=value;
+      normalized.fields[path].reason=reason;
+      const issue=normalized.issues?.find(i=>i.field_path===path);
+      if(issue){issue.suggested_value=value;issue.message=reason;}
     }
   }
   const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,supporting_estimates,
