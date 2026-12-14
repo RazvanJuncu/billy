@@ -418,19 +418,22 @@
     );
     compact.append(intro);
     const attachmentRefresh=[];
+    const relationships=create("section","ramp-attachment-group ramp-relationship-list");
+    relationships.setAttribute("aria-label","Document relationships");
     if(group){
-      const section=create("section","ramp-attachment-group");
-      section.setAttribute("aria-label","Document relationships");
+      const section=relationships;
       const fmtMoney=x=>Number.isFinite(x?.amount)&&x.currency?
         new Intl.NumberFormat(undefined,{style:"currency",currency:x.currency}).format(x.amount):"Amount unverified";
       for(const child of group.children||[]){
         if(result.parent_document_id&&child.id!==result.extraction_id)continue;
         const p=child.payment,i=child.invoice;
-        const row=create("div","ramp-attachment-row");
-        const header=create("div","ramp-attachment-header");
+        const row=create("details","ramp-attachment-row ramp-relationship");
+        const header=create("summary","ramp-attachment-header ramp-relationship-header");
+        const titleBlock=create("span","ramp-relationship-title-block");
         const name=result.parent_document_id?"Attached to invoice":p?.profile==="payment_slip"?"Attached payment slip":
           p?"Attached "+(p.profile||"document").replaceAll("_"," "):"Attachment "+child.slot;
-        header.append(create("span","ramp-attachment-title",name));
+        titleBlock.append(create("span","ramp-attachment-title",name));
+        header.append(titleBlock);
         const amountText=create("span","ramp-attachment-amount",p?fmtMoney(p):"");
         if(p)header.append(amountText);
         row.append(header);
@@ -441,14 +444,19 @@
           child.candidate==="needs_review"&&dateUnresolved?(p.suggested_date?"Confirm payment date · "+p.suggested_date:"Payment date needs confirmation"):
           status[child.candidate]||"Review attachment";
         const detail=[p?.card_last4?"Card •••• "+p.card_last4:null,p?.card_directory_match?.holder_label?"Directory: "+p.card_directory_match.holder_label:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
-        const meta=create("div","ramp-attachment-meta");
+        const shortCard=create("span","ramp-relationship-subtitle",[p?.card_last4?"•••• "+p.card_last4:null,p?.card_directory_match?.holder_label||null].filter(Boolean).join(" · "));
+        shortCard.hidden=!shortCard.textContent;
+        titleBlock.append(shortCard);
+        const meta=create("div","ramp-attachment-meta ramp-relationship-content");
         const contextText=create("span","ramp-attachment-context",detail);
         contextText.hidden=!detail;
         meta.append(contextText);
         const tone=child.candidate==="conflict"?"conflict":child.candidate==="proposed"?"proposed":
           ["needs_review","multiple_candidates"].includes(child.candidate)?"attention":"neutral";
         const indicator=create("span","ramp-attachment-status ramp-attachment-"+tone,statusText);
-        meta.append(indicator);
+        const statusBox=create("span","ramp-relationship-status-box");
+        statusBox.append(indicator);
+        header.append(statusBox);
         // The server candidate describes the saved extraction, not unsaved
         // edits. Project the current receipt draft into this read-only header.
         // Never promote a draft to a confirmed payment match.
@@ -457,6 +465,8 @@
             const card=/^\d{4}$/.test(String(doc.card_last4??""))?String(doc.card_last4):null;
             const text=[card?"Card •••• "+card:null,card===p?.card_directory_match?.last4?"Directory: "+p.card_directory_match.holder_label:null,i?.registration,i?.flight].filter(Boolean).join(" · ");
             contextText.textContent=text;contextText.hidden=!text;
+            shortCard.textContent=[card?"•••• "+card:null,card&&card===p?.card_directory_match?.last4?p.card_directory_match.holder_label:null].filter(Boolean).join(" · ");
+            shortCard.hidden=!shortCard.textContent;
             const changed=path=>String(doc[path]??"")!==String(source[path]??"");
             const amountChanged=["grand_total","payment_amount","currency"].some(changed);
             amountText.textContent=amountChanged?"Amount edited · pending approval":fmtMoney(p);
@@ -473,21 +483,29 @@
         }
         row.append(meta);section.append(row);
       }
-      if(section.childElementCount)compact.append(section);
     }
     for(const estimate of result.supporting_estimates||[]){
-      const section=create("section","ramp-attachment-group");
-      section.setAttribute("aria-label","Supporting airport estimate");
-      const row=create("div","ramp-attachment-row"),header=create("div","ramp-attachment-header");
-      header.append(create("span","ramp-attachment-title","Supporting airport estimate"+(estimate.reference?" · "+estimate.reference:"")));
+      const row=create("details","ramp-attachment-row ramp-relationship");
+      const header=create("summary","ramp-attachment-header ramp-relationship-header");
+      const titleBlock=create("span","ramp-relationship-title-block");
+      titleBlock.append(create("span","ramp-attachment-title","Airport estimate"));
+      const checks=estimate.operational_checks||[];
+      const advisory=checks.filter(c=>c.status==="advisory").length,incomplete=checks.filter(c=>c.status==="inconclusive").length;
+      const observations=[advisory?advisory+" advisor"+(advisory===1?"y":"ies"):null,incomplete?incomplete+" incomplete":null].filter(Boolean).join(" · ");
+      const sub=create("span","ramp-relationship-subtitle",observations||"Supporting evidence · non-expense");
+      titleBlock.append(sub);header.append(titleBlock);
       if(Number.isFinite(estimate.amount)&&/^[A-Z]{3}$/.test(estimate.currency||""))
         header.append(create("span","ramp-attachment-amount",new Intl.NumberFormat(undefined,{style:"currency",currency:estimate.currency}).format(estimate.amount)));
-      row.append(header,create("p","ramp-attachment-context",estimate.status==="proposed"?
+      const estimateStatus=create("span","ramp-relationship-status-box");
+      estimateStatus.append(create("span","ramp-attachment-status ramp-attachment-"+(estimate.status==="proposed"?"proposed":"attention"),estimate.status==="proposed"?"Match proposed":"Needs review"));
+      header.append(estimateStatus);
+      const content=create("div","ramp-relationship-content");
+      if(estimate.reference)content.append(create("p","ramp-attachment-context","Reference · "+estimate.reference));
+      content.append(create("p","ramp-attachment-context",estimate.status==="proposed"?
         "Matches "+estimate.line_description+" on the handling invoice. Supporting evidence only; not a separate expense.":
         estimate.date_suggestions&&estimate.line_description?"Matches "+estimate.line_description+" in amount and context. Confirm date "+(estimate.date_suggestions.service_date||estimate.date_suggestions.issue_date)+" before reconciliation; not a separate expense.":
         "Same uploaded PDF. Reconciliation needs review; estimate is not a separate expense."));
-      if(estimate.operational_checks?.length){
-        const checks=estimate.operational_checks;
+      if(checks.length){
         const summary=create("div","ramp-operational-summary");
         summary.setAttribute("aria-label","Operational checks");
         for(const check of checks){
@@ -498,15 +516,16 @@
             create("span","ramp-operational-value ramp-attachment-"+item.tone,item.value));
           summary.append(line);
         }
-        if(summary.childElementCount)row.append(summary);
+        if(summary.childElementCount)content.append(summary);
         const details=create("details","ramp-operational-details");
         details.append(create("summary","","Verification details · "+checks.length+" checks"));
         const explanations=create("div","ramp-operational-explanations");
         for(const check of checks)if(check.message)explanations.append(create("p","",check.message));
-        details.append(explanations);row.append(details);
+        details.append(explanations);content.append(details);
       }
-      section.append(row);compact.append(section);
+      row.append(header,content);relationships.append(row);
     }
+    if(relationships.childElementCount)compact.append(relationships);
     if(externalChecks.length)compact.append(create("p","ramp-external-summary",
       "Billy checked "+externalChecks.length+" unclear public reference(s) online. Review original and sources where needed."));
     // Category is accounting context, independent of the extraction schema.
