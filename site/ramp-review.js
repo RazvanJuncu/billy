@@ -287,6 +287,16 @@
     const arbitration=new Map((result.confidence_arbitration?.decisions||[]).map(d=>[d.field_path,d]));
     const normalizationIssues=Array.isArray(normalizedData?.issues)?normalizedData.issues.filter(issue=>issue.requires_review!==false):[];
     const paths=fieldsFor(doc,type,profile);
+    // Written fuel quantity is auxiliary evidence only when the server has
+    // established independent numeric reconciliation and found no contradiction.
+    if(type==="fuel_release"&&normalizedData?.fuel?.written_quantity_review_optional===true&&
+      !normalizationIssues.some(i=>i.field_path==="fuel_quantity_words")&&
+      !warnings.some(w=>warningTargetsField(String(w),"fuel_quantity_words"))){
+      for(let i=paths.length-1;i>=0;i--){
+        const p=paths[i],m=p.match(/^handwritten_entries\[(\d+)\]\.transcription$/);
+        if(p==="fuel_quantity_words"||m&&doc.handwritten_entries?.[Number(m[1])]?.interpreted_as==="fuel_quantity_words")paths.splice(i,1);
+      }
+    }
     // Keep an explicit semantic conflict blocking; only uncertainty about
     // the literal printed label is informational, even on legacy extractions.
     for(const path of sourceMetadataFields[type]||[]){
