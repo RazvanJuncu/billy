@@ -103,7 +103,7 @@
         if(item.attention_reason)copy.append(el("span",item.attention_reason));
         if(["ready","needs_type","failed"].includes(item.status)){
           const message=el("p",null,"simple-subline");message.setAttribute("role","status");
-          const control=button(item.status==="ready"?"Review":"Inspect",()=>void window.BillyHQ?.openBubble?.(item,control,message));
+          const control=button(item.archive_pending?"Finish archive":item.status==="ready"?"Review":"Inspect",()=>void window.BillyHQ?.openBubble?.(item,control,message));
           control.classList.add("billy-processing-action");
           message.classList.add("billy-processing-message");
           copy.append(message);row.append(badge,copy,control);panel.append(row);continue;

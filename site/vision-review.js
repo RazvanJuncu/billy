@@ -349,11 +349,11 @@ function render(result,endpoint,authHeaders,sourceFile=null){
      approved=true;approvalResult=resultBody;
      if(resultBody.review_metadata?.classification)classification=resultBody.review_metadata.classification;
      approveButton.textContent="Submitted · record "+resultBody.approval_id;
-     notice.textContent="Approved values saved. Original archival follows separately; company Excel is not updated.";
+     notice.textContent=resultBody.original_archive==="stored"?"Approved and archived. Company Excel is not updated.":resultBody.original_archive==="pending"?"Approved. Original archive can be retried from pending documents.":"Approved values saved. Original archival follows separately; company Excel is not updated.";
      exports.hidden=false;
      root.querySelectorAll(".review-grid input, .review-items input, .review-items select, .review-add-line, .line-remove").forEach(el=>{el.disabled=true;});
      window.dispatchEvent(new CustomEvent("billy:document-approved",{
-       detail:{approvalId:resultBody.approval_id,documentType}
+       detail:{approvalId:resultBody.approval_id,documentType,originalArchive:resultBody.original_archive}
      }));
    }catch(error){
      approveButton.textContent="Approve document";

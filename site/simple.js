@@ -628,7 +628,9 @@
     if(rec&&approvalId)sessionFiles.splice(sessionFiles.indexOf(rec),1);
     else if(rec)rec.status = "Approved in pilot";
     showScreen("upload");
-    if(approvedFile&&approvalId)void window.BillyOriginals?.save(approvalId,approvedFile,reviewedProfile);
+    if(event.detail?.originalArchive==="stored"){window.dispatchEvent(new CustomEvent("billy:original-archived",{detail:{recordId:approvalId}}));}
+    else if(event.detail?.originalArchive==="pending"){void window.BillyHQ?.refresh?.();}
+    else if(approvedFile&&approvalId)void window.BillyOriginals?.save(approvalId,approvedFile,reviewedProfile);
   });
 
   showScreen("home");

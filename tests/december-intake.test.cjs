@@ -178,7 +178,7 @@ test("HQ UI resumes saved extraction, never triggers scanning; root approvals pr
   assert.doesNotMatch(site("hq-pending.js"),/\/api\/vision\/extract|scanButton/);
   assert.match(backend,/approved_by:principal.user_id/);
   assert.match(backend,/intakeAccess\?intakeAccess.job.created_by:principal.user_id/);
-  assert.match(backend,/if\(intakeAccess\)await finishIntakeArchive/);
+  assert.match(backend,/if\(intakeAccess\)return await archiveStagedIntake/);
 });
 
 test("Ramp intake uses a confirmed upload response, not an AI call or classification screen",()=>{
@@ -717,4 +717,44 @@ test("Approval family evidence compares JSONB content, not object key insertion 
  assert.equal(same(null,"0"),false);
  assert.match(backend,/const changed=context\.some\(k=>!sameApprovalEvidence\(checked\[k\],source\.extracted_data\?\.\[k\]\)\)/);
  assert.match(backend,/if\(changed\|\|otherDate\|\|\(checked\[path\]!==proof\.raw&&checked\[path\]!==proof\.value\)\)/);
+});
+
+test("Staged archive verifies exact source and safely resumes interrupted storage/DB operations",async()=>{
+  const source=backend.slice(backend.indexOf("async function archiveStagedIntake("),backend.indexOf("async function uploadOriginal("));
+  const bytes=Uint8Array.from([255,216,1]),hash=crypto.createHash("sha256").update(bytes).digest("hex");
+  const key="team-a/"+ID+"/original.jpg";
+  function fixture({approved=true,corrupt=false,existing=null,patchFails=false,committed=false,denied=false}={}){
+    const job={id:ID,created_by:A.user_id,status:"ready",filename:"receipt.jpg",source_bytes:3,source_mime:"image/jpeg",source_sha256:hash,source_b64:corrupt?"AAAA":"/9gB"};
+    const record={state:approved?"approved":"extracted",source_sha256:hash};
+    let stored=existing,done=0,posts=0,patches=0;
+    const run=vm.runInNewContext(source+"\n;archiveStagedIntake",{
+      intakeReviewAccess:async()=>denied?null:{job,record},
+      error:(detail,status)=>Response.json({detail},{status}),json:data=>Response.json(data),
+      ORIGINAL_MIME_EXT:{"image/jpeg":"jpg"},MAX_BYTES:1024,Uint8Array,atob,mimeOf,AbortSignal,Date,
+      sha256:async b=>crypto.createHash("sha256").update(b).digest("hex"),
+      storageAddress:(p,k)=>{assert.equal(k,key);return "https://private/"+k;},serviceHeaders:()=>({}),
+      fetch:async(url,opts)=>{if(opts.method==="POST"){posts++;if(stored)return new Response(null,{status:409});stored=opts.body;return new Response(null,{status:200});}assert.equal(opts.method,"GET");return stored?new Response(stored):new Response(null,{status:404});},
+      database:async(p,m,t,q,data)=>{patches++;assert.equal(q.state,"eq.approved");assert.equal(q.source_sha256,"eq."+hash);assert.equal(q.created_by,"eq."+A.user_id);assert.equal(q.organization_id,"eq.team-a");assert.equal(q.original_storage_key,"is.null");if(!patchFails||committed)Object.assign(record,data);if(patchFails)throw Error("uncertain commit");return [{id:ID}];},
+      finishIntakeArchive:async(p,j)=>{assert.equal(record.original_storage_key,key);done++;j.status="done";j.source_b64=null;}
+    });
+    return {run:()=>run(HQ,ID),state:()=>({done,posts,patches,stored,job,record})};
+  }
+  const fresh=fixture();assert.equal((await fresh.run()).status,200);assert.equal(fresh.state().done,1);
+  assert.equal((await fresh.run()).status,200);assert.equal(fresh.state().posts,1);assert.equal(fresh.state().done,1);
+  const retry=fixture({existing:bytes});assert.equal((await retry.run()).status,200);assert.equal(retry.state().done,1);
+  const wrong=fixture({existing:Uint8Array.from([255,216,2])});assert.equal((await wrong.run()).status,409);assert.equal(wrong.state().patches,0);
+  const bad=fixture({corrupt:true});assert.equal((await bad.run()).status,409);assert.equal(bad.state().posts,0);
+  const unapproved=fixture({approved:false});assert.equal((await unapproved.run()).status,409);assert.equal(unapproved.state().posts,0);
+  const denied=fixture({denied:true});assert.equal((await denied.run()).status,404);assert.equal(denied.state().posts,0);
+  const uncertain=fixture({patchFails:true});assert.equal((await uncertain.run()).status,503);assert.equal(uncertain.state().done,0);assert.ok(uncertain.state().stored);assert.ok(uncertain.state().job.source_b64);
+  const committed=fixture({patchFails:true,committed:true});assert.equal((await committed.run()).status,200);assert.equal(committed.state().done,1);
+});
+test("Approved intake archive pending is not counted as awaiting review",()=>{
+  const script=fs.readFileSync(path.join(__dirname,"../site/hq-pending.js"),"utf8");
+  const source=script.slice(script.indexOf("  function queueSummary("),script.indexOf("  function render(jobs,more)"));
+  const summarize=vm.runInNewContext(source+"\n;queueSummary",{});
+  const result=summarize([{status:"ready"},{status:"ready",archive_pending:true}]);
+  assert.equal(result.active.length,2);assert.equal(result.review,1);assert.equal(result.archive,1);
+  assert.match(script,/&staged=1/);
+  assert.match(backend,/original_archive:originalArchive/);
 });

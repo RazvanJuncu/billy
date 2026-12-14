@@ -5446,7 +5446,16 @@ async function approve(req,principal){
     console.warn("Billy financial reconciliation deferred",String(e?.message||"unavailable").slice(0,100));
     financialLinking="pending";
   }
+  // Approval is committed independently. Archive the already-staged bytes on the server;
+  // a storage outage must never turn a committed approval into a failed approval.
+  let originalArchive=null;
+  if(intakeAccess){
+    originalArchive="pending";
+    try{if((await archiveStagedIntake(principal,source.id)).ok)originalArchive="stored";}
+    catch{console.warn("Billy staged original archival deferred (approval saved).");}
+  }
   return json({status:"approved",approval_id:source.id,document_type:data.document_type,
+    original_archive:originalArchive,
     vendor_registration:vendorRegistration,financial_linking:financialLinking,
     correction_count:corrections,validation_warnings:warnings,
     normalized_data:approvedNormalized,review_metadata:reviewMetadata,
@@ -7271,8 +7280,73 @@ async function removeOriginalObject(principal,key){
   });
   return response.ok||response.status===404;
 }
+// Retryable server-to-server copy. Never trust a client-supplied original for an
+// intake record, and never delete a storage object after an uncertain DB commit.
+async function archiveStagedIntake(principal,id){
+  const access=await intakeReviewAccess(principal,id,{includeSource:true,allowDone:true});
+  if(!access)return error("Approved intake document unavailable.",404);
+  const {job,record}=access;
+  if(record.state!=="approved")return error("Approve the document before archiving its original.",409);
+  const mime=job.source_mime,ext=ORIGINAL_MIME_EXT[mime];
+  if(!ext||!Number.isSafeInteger(job.source_bytes)||job.source_bytes<1||job.source_bytes>MAX_BYTES)
+    return error("Invalid staged original metadata.",409);
+  const key=principal.organization_id+"/"+id+"/original."+ext;
+  const linked=r=>r?.state==="approved"&&r.source_sha256===job.source_sha256&&
+    r.original_storage_key===key&&r.original_mime===mime&&r.original_bytes===job.source_bytes;
+  const complete=async current=>{
+    if(current.status!=="done")await finishIntakeArchive(principal,current);
+    return json({stored:true,record_id:id,original_mime:mime,original_bytes:job.source_bytes});
+  };
+  if(record.original_storage_key){
+    if(!linked(record))return error("Archived original metadata does not match intake.",409);
+    return await complete(job);
+  }
+  let bytes;
+  try{
+    bytes=Uint8Array.from(atob(job.source_b64||""),c=>c.charCodeAt(0));
+    if(bytes.length!==job.source_bytes||mimeOf(job.filename,bytes)!==mime||
+       await sha256(bytes)!==job.source_sha256)throw Error("integrity");
+  }catch{return error("Staged original integrity check failed.",409);}
+  // A prior interrupted attempt may have uploaded the exact object. Verify its
+  // content instead of overwriting it, including when another reviewer races us.
+  let stored=false;
+  try{
+    const response=await fetch(storageAddress(principal,key),{
+      method:"POST",headers:serviceHeaders(principal,{"Content-Type":mime,"x-upsert":"false","cache-control":"private, max-age=0"}),
+      body:bytes,signal:AbortSignal.timeout(30000)});
+    stored=response.ok;
+  }catch{/* Retry by checking the exact existing object. */}
+  if(!stored){
+    try{
+      const response=await fetch(storageAddress(principal,key,true),{
+        method:"GET",headers:serviceHeaders(principal),signal:AbortSignal.timeout(30000)});
+      if(!response.ok)return error("Could not store original securely. Retry archive.",503);
+      const existing=new Uint8Array(await response.arrayBuffer());
+      if(existing.length!==job.source_bytes||await sha256(existing)!==job.source_sha256)
+        return error("Existing archive differs from the staged original.",409);
+    }catch{return error("Could not verify existing archive. Retry.",503);}
+  }
+  let updated=[];
+  try{
+    updated=await database(principal,"PATCH","document_records",{
+      select:"id",id:"eq."+id,organization_id:"eq."+principal.organization_id,
+      created_by:"eq."+job.created_by,state:"eq.approved",source_sha256:"eq."+job.source_sha256,
+      original_storage_key:"is.null"
+    },{original_storage_key:key,original_mime:mime,original_bytes:bytes.byteLength,original_saved_at:new Date().toISOString()});
+  }catch{/* An uncertain response is not a reason to delete the original. */}
+  if(!Array.isArray(updated)||updated.length!==1){
+    const current=await intakeReviewAccess(principal,id,{includeSource:false,allowDone:true});
+    if(!current||!linked(current.record))return error("Could not link original. Retry archive.",503);
+    return await complete(current.job);
+  }
+  return await complete(job);
+}
 async function uploadOriginal(req,principal){
   const id=archiveId(req);
+  if(new URL(req.url).searchParams.get("staged")==="1"){
+    if(!canReviewIntake(principal)||!await intakeEnabled(principal))return error("HQ reviewer access required.",403);
+    return await archiveStagedIntake(principal,id);
+  }
   let record=await archiveRecord(principal,id,true),intakeAccess=null;
   if(["owner","reviewer"].includes(principal.role)&&await intakeEnabled(principal)){
     intakeAccess=await intakeReviewAccess(principal,id,{includeSource:false,allowDone:true});
@@ -7281,14 +7355,10 @@ async function uploadOriginal(req,principal){
   if(!record)return error("Document not found or not owned by your account.",404);
   if(record.review_metadata?.intake_submission_id&&!intakeAccess)
     return error("HQ reviewer access required to archive intake.",403);
+  // Older clients may still send bytes. Ignore them for authorized intake.
+  if(intakeAccess)return await archiveStagedIntake(principal,id);
   if(record.state!=="approved")return error("Approve the document before archiving its original.",409);
-  if(record.original_storage_key){
-    if(intakeAccess){
-      if(intakeAccess.job.status!=="done")await finishIntakeArchive(principal,intakeAccess.job);
-      return json({stored:true,record_id:id,original_mime:record.original_mime,original_bytes:record.original_bytes});
-    }
-    return error("An original is already archived for this document.",409);
-  }
+  if(record.original_storage_key)return error("An original is already archived for this document.",409);
   const mime=(req.headers.get("content-type")||"").toLowerCase().split(";")[0].trim();
   const ext=ORIGINAL_MIME_EXT[mime];
   if(!ext)return error("Only PDF, JPEG, PNG and WebP originals can be archived.",415);
@@ -7310,7 +7380,7 @@ async function uploadOriginal(req,principal){
   try{
     updated=await database(principal,"PATCH","document_records",{
       select:"id",id:"eq."+id,organization_id:"eq."+principal.organization_id,
-      created_by:"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),state:"eq.approved",original_storage_key:"is.null"
+      created_by:"eq."+principal.user_id,state:"eq.approved",original_storage_key:"is.null"
     },{
       original_storage_key:path,original_mime:mime,original_bytes:bytes.byteLength,
       original_saved_at:new Date().toISOString()
@@ -7323,8 +7393,7 @@ async function uploadOriginal(req,principal){
     await removeOriginalObject(principal,path);
     return error("Original already linked or document changed. Refresh your archive.",409);
   }
-  if(intakeAccess)await finishIntakeArchive(principal,intakeAccess.job);
-  else await completeBackgroundAttachment(principal,id);
+  await completeBackgroundAttachment(principal,id);
   return json({stored:true,record_id:id,original_mime:mime,original_bytes:bytes.byteLength});
 }
 async function downloadOriginal(req,principal){
@@ -8178,6 +8247,16 @@ function createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes,j
       const listScope=canReviewIntake(principal)?{organization_id:scope.organization_id}:scope;
       const jobs=await database(principal,"GET",INTAKE_TABLE,{select:INTAKE_PUBLIC_FIELDS,...listScope,
         status:"not.in.(done,split)",order:"created_at.asc,id.asc",limit:"100"});
+      // One bounded metadata lookup, only for ready jobs visible to HQ.
+      const ready=canReviewIntake(principal)?jobs.filter(j=>j.status==="ready"&&INTAKE_UUID.test(j.id)):[];
+      if(ready.length){
+        const approved=await database(principal,"GET","document_records",{
+          select:"id,created_by,source_sha256,parent_document_id",organization_id:scope.organization_id,
+          id:"in.("+ready.map(j=>j.id).join(",")+")",state:"eq.approved"
+        });
+        for(const job of ready)if(approved.some(r=>r.id===job.id&&r.created_by===job.created_by&&
+          r.source_sha256===job.source_sha256&&(r.parent_document_id||null)===(job.nested_parent_id||null)))job.archive_pending=true;
+      }
       return json({jobs,can_review:canReviewIntake(principal),has_more:jobs.length===100});
     }
     if(req.method!=="POST")return error("Method not allowed.",405);
@@ -8716,7 +8795,7 @@ async function intakeReviewAccess(principal,id,options){
 }
 async function finishIntakeArchive(principal,job){
   await database(principal,"PATCH",INTAKE_TABLE,{id:"eq."+job.id,organization_id:"eq."+principal.organization_id,
-    created_by:"eq."+job.created_by,status:"eq.ready",select:"id"},
+    created_by:"eq."+job.created_by,source_sha256:"eq."+job.source_sha256,status:"eq.ready",select:"id"},
     {status:"done",source_b64:null,updated_at:new Date().toISOString()});
 }
 // Preview candidates using extracted data only. This function never creates
