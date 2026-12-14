@@ -142,3 +142,24 @@ test("Airport is always available in compact aviation review even when no extrac
   assert.ok(!sandbox.paths({},"invoice","taxi_receipt").includes("airport_icao"));
   assert.match(s,/supplierAirportCandidate\?\.\(doc\)/);
 });
+
+
+test("Printed litre punctuation and digit-by-digit meter words normalize without guessing",()=>{
+  const helper={};
+  vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+"\nthis.unit=canonicalUnit;this.words=fuelWords;this.normalize=normalizeDocument;",helper);
+  for(const s of ["lt.","LT.","l.","ltr.","L"])assert.equal(helper.unit(s).value,"L");
+  assert.equal(helper.unit("gal.").value,null);
+  assert.equal(helper.words("one one seven eight").value,1178);
+  assert.equal(helper.words("one one seven eight litres").unit,"L");
+  assert.equal(helper.words("one thousand one hundred seventy eight").value,1178);
+  for(const s of ["one one seventy eight","zero one one seven eight","one one seven unknown","one one seven eight kilograms litres"])assert.equal(helper.words(s),null,s);
+  const d={quantity_unit:"lt.",delivered_quantity:"1178",fuel_quantity_words:"one one seven eight",meter_start:"93498902",meter_finish:"93500080",fueling_requested_time:"05:46",fueling_start_time:"06:03",fueling_end_time:"06:10"};
+  const n=helper.normalize(d,"fuel_release","fuel_release");
+  assert.equal(n.values.quantity_unit,"L");
+  assert.equal(n.fuel.litres,1178);
+  assert.equal(n.values.fueling_requested_time,"05:46");
+  assert.equal(n.values.fueling_arrival_time,undefined);
+  assert.equal(n.fields.fuel_quantity_words.value,1178);
+  assert.ok(read("site/ramp-review.js").includes("fueling_requested_time"));
+  assert.ok(read("site/vision-review.js").includes("fueling_requested_time"));
+});
