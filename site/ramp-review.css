@@ -219,3 +219,15 @@
 .ramp-attachment-attention{color:#ebc66a}
 .ramp-attachment-conflict{color:#e67872}
 .ramp-attachment-proposed{color:#75c79b}
+
+/* Compact source comparisons; evidence remains available on demand. */
+.ramp-operational-summary{display:grid;gap:4px;margin-top:8px;padding-top:7px;border-top:1px solid #ffffff0b}
+.ramp-operational-line{display:flex;align-items:baseline;justify-content:space-between;gap:6px 12px;font-size:11px;line-height:1.45}
+.ramp-operational-label{color:#aaaeb3;flex:0 0 auto}
+.ramp-operational-value{text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0}
+.ramp-attachment-neutral{color:#b6bcc2}
+.ramp-operational-details{margin-top:7px;color:#aab1b7;font-size:11px;line-height:1.45}
+.ramp-operational-details>summary{cursor:pointer;width:fit-content;padding:3px 0}
+.ramp-operational-details>summary:focus-visible{outline:2px solid #75c79b;outline-offset:3px;border-radius:2px}
+.ramp-operational-explanations{display:grid;gap:5px;margin-top:6px}
+.ramp-operational-explanations p{margin:0;overflow-wrap:anywhere}
