@@ -215,3 +215,26 @@ test("A clear explicit paid sentence supports its date but not contradictory or 
  assert.equal(ctx.sharePaid(d,r,[{x1:700,x2:950,y1:700,y2:720}]).length,0);
  assert.equal(ctx.sharePaid({...d,transaction_status:"DEBIT"},r).length,0);
 });
+
+test("French postal qualifiers are separated only with localized corroborating issuer evidence",()=>{
+ const doc={merchant_city:"LYON CEDEX 02",merchant_postcode:"69288",merchant_country:"FRANCE",currency:"EUR"};
+ const regions=["merchant_city","merchant_postcode","merchant_country"].map((k,i)=>vatRegion(k,doc[k],[100+i*20,50,112+i*20,180]));
+ const n=ctx.normalize(doc,"invoice","handling_invoice",regions);
+ assert.equal(n.values.merchant_city,"Lyon");assert.equal(n.values.merchant_postal_locality,"LYON CEDEX 02");assert.equal(n.values.merchant_postal_qualifier,"CEDEX 02");
+ assert.equal(doc.merchant_city,"LYON CEDEX 02");
+ assert.equal(ctx.normalize(doc,"invoice","handling_invoice",regions.slice(0,2)).values.merchant_city,doc.merchant_city);
+ assert.equal(ctx.normalize({...doc,merchant_country:"US"},"invoice","handling_invoice",regions).values.merchant_city,doc.merchant_city);
+});
+test("Whole excluded base resolves aligned generic VAT cells without inventing a rate",()=>{
+ const d={vat_column_heading:"VAT",currency:"EUR",subtotal:"125.00",vat_total:"0.00",grand_total:"125.00",vat_summary_treatment:"Excluded",vat_excluded_base:"125.00",lines:[{net_amount:"100.00",vat_rate:"0"},{net_amount:"25.00",vat_rate:"0"}]};
+ const r=[vatRegion("vat_column_heading","VAT",[400,800,412,830]),...d.lines.map((l,i)=>vatRegion("lines["+i+"].vat_rate","0",[425+i*20,840,435+i*20,849])),...["subtotal","vat_total","grand_total","vat_summary_treatment","vat_excluded_base"].map((k,i)=>vatRegion(k,d[k],[600+i*15,400,610+i*15,490]))];
+ const n=ctx.normalize(d,"invoice","handling_invoice",r);
+ assert.equal(n.issues.filter(i=>i.code==="rate_unit_missing").length,0);
+ assert.ok(n.line_items.every(l=>l.values.vat_treatment==="excluded"&&l.values.vat_rate===undefined&&l.derived.vat_amount.value===0));
+ assert.equal(n.fields["lines[0].vat_rate"].raw,"0");
+ const incomplete=r.filter(x=>x.field_path!=="vat_summary_treatment");
+ assert.equal(ctx.normalize(d,"invoice","handling_invoice",incomplete).issues.filter(i=>i.code==="rate_unit_missing").length,2);
+ const contradictory={...d,lines:[{...d.lines[0],vat_amount:"10"},d.lines[1]]};
+ assert.equal(ctx.normalize(contradictory,"invoice","handling_invoice",r).issues.filter(i=>i.code==="rate_unit_missing").length,2);
+ assert.equal(ctx.normalize({...d,vat_excluded_base:"100"},"invoice","handling_invoice",r).issues.filter(i=>i.code==="rate_unit_missing").length,2);
+});
