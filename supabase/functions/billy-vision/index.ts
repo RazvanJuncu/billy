@@ -861,10 +861,22 @@ function fuelWordsTokenized(raw){
 // A labelled sequence is not an invoice number or meter reading. Preserve
 // its exact digits and expose it as a fallback document reference only.
 function fuelNumericReconciliation(doc,regions=[]){
-  const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish),amount=interpretedFuelQuantity(doc,regions);
+  // Use strict normalized measurements, never the permissive legacy amount parser.
+  const meter=v=>{
+    const raw=String(v??"").normalize("NFKC").trim();
+    if(!/^\d+$/.test(raw)&&!/^\d{1,3}(?:[., ]\d{3})+$/.test(raw))return null;
+    const n=Number(raw.replace(/[., ]/g,""));
+    return Number.isSafeInteger(n)&&n>=0?n:null;
+  };
+  const quantity=v=>{
+    const proof=contextualFuelQuantity({...doc,delivered_quantity:v},regions);
+    const raw=String(v??"").trim().replace(/\s*(?:LT|LTR|litres?|liters?|litri|litru|L)\s*$/i,"");
+    return proof?.value??canonicalNumber(raw).value;
+  };
+  const start=meter(doc.meter_start),finish=meter(doc.meter_finish),amount=quantity(doc.delivered_quantity);
   if(canonicalUnit(doc.quantity_unit).value!=="L"||start===null||finish===null||amount===null||amount<=0||finish-start!==amount)return false;
-  const checks=[["meter_start",parseMeter,start],["meter_finish",parseMeter,finish],
-    ["delivered_quantity",v=>interpretedFuelQuantity({...doc,delivered_quantity:v},[]),amount]];
+  const checks=[["meter_start",meter,start],["meter_finish",meter,finish],
+    ["delivered_quantity",quantity,amount]];
   if(doc.meter_difference){
     const d=printedMeterDifference(doc,regions);
     if(d.value!==amount||(d.unit&&d.unit!=="L"))return false;
@@ -876,11 +888,11 @@ function fuelNumericReconciliation(doc,regions=[]){
     if(!rows.length||!rows.every(r=>Number.isInteger(r.page)&&r.page>0&&dateLayoutBox(r.box_2d)&&r.visual_clarity==="clear"&&["printed","handwritten","mixed"].includes(r.script_type)&&Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&evidenceValueMatches(path,r.transcription,parse,value)))return false;
     groups.push(rows);
   }
-  return groups.every((a,i)=>groups.slice(i+1).every(b=>!a.some(x=>b.some(y=>x.page===y.page&&Math.min(x.box_2d[2],y.box_2d[2])>Math.max(x.box_2d[0],y.box_2d[0])&&Math.min(x.box_2d[3],y.box_2d[3])>Math.max(x.box_2d[1],y.box_2d[1])))));
+  return groups.every((a,i)=>groups.slice(i+1).every(b=>!a.some(x=>b.some(y=>x.page===y.page&&Math.min(x.box_2d[2],y.box_2d[2])>Math.max(x.box_2d[0],y.box_2d[0])&&Math.min(x.box_2d[3],y.box_2d[3])>Math.max(x.box_2d[1],y.box_2d[1])))))?amount:false;
 }
 function fuelWordsOptional(doc,regions=[]){
-  if(!fuelNumericReconciliation(doc,regions))return false;
-  const amount=interpretedFuelQuantity(doc,regions);
+  const amount=fuelNumericReconciliation(doc,regions);
+  if(!amount)return false;
   const agrees=raw=>{const p=fuelWords(raw);return !p||p.value===amount&&(!p.unit||p.unit==="L");};
   return agrees(doc.fuel_quantity_words)&&regions.filter(r=>r.field_path==="fuel_quantity_words").every(r=>agrees(r.transcription)&&(r.alternate_readings||[]).every(agrees))&&
     (doc.handwritten_entries||[]).filter(r=>r.interpreted_as==="fuel_quantity_words").every(r=>agrees(r.transcription));
@@ -3902,6 +3914,7 @@ function mergeCompletenessReadings(doc,regions,type,profile,targets,rows){
     if(key==="transaction_reference"&&(value===doc.authorization_code||
       /(?:\bno\.?\s*auto\b|\bauth(?:orization|orisation)?\b)/i.test(source)))continue;
     if(key==="authorization_code"&&value===doc.transaction_reference)continue;
+    const compact=v=>v.normalize("NFKC").toLowerCase().replace(/\s+/g,"");
     if(type==="fuel_release"){
       // A labelled supplier VAT or refuelling airport is not independent
       // evidence of another role. Require explicit role-specific wording.
@@ -3914,7 +3927,6 @@ function mergeCompletenessReadings(doc,regions,type,profile,targets,rows){
       }
       if(key==="delivery_station_code"&&!/\b(?:station(?: code)?|cod statie|statie|station de livraison)\b/.test(label))continue;
     }
-    const compact=v=>v.normalize("NFKC").toLowerCase().replace(/\s+/g,"");
     // Completeness must not duplicate a deliberately classified flight reference.
     if(key==="flight_number"&&type==="fuel_release"&&doc.flight_reference&&
        compact(value)===compact(String(doc.flight_reference))&&canonicalFlight(value).status!=="ok")continue;
