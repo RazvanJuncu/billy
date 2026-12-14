@@ -504,3 +504,19 @@ test("Both consecutive POS date confirmations update the submitted draft even wi
   assert.match(ramp,/estimate\.date_suggestions\.service_date\|\|estimate\.date_suggestions\.issue_date/);
   assert.match(ramp,/before reconciliation; not a separate expense/);
  });
+
+test("Operational summaries preserve uncertainty and keep full explanations collapsed",()=>{
+ const start=ramp.indexOf("  function operationalCheckSummary("),end=ramp.indexOf("  const invoiceFields=",start);
+ const summarize=vm.runInNewContext(ramp.slice(start,end)+"\n;operationalCheckSummary");
+ const a={clock:"09:51",zone:"UTC",localized:true},b={clock:"09:55",zone:null,localized:false};
+ const arrival=summarize({id:"family_arrival_clock",invoice:a,estimate:b,difference_minutes:4,status:"advisory"});
+ assert.equal(arrival.value,"09:51 / 09:55 · Δ4 min");assert.equal(arrival.tone,"attention");
+ const departure=summarize({id:"family_departure_clock",invoice:a,estimate:{...b,clock:a.clock},difference_minutes:0});
+ assert.equal(departure.tone,"neutral");assert.match(departure.value,/Same clock/);
+ assert.equal(summarize({id:"family_weight_missing_comparator"}).value,"Insufficient data");
+ assert.equal(summarize({id:"unknown_check"}),null);
+ assert.match(ramp,/create\("details","ramp-operational-details"\)/);
+ assert.match(ramp,/explanations.append\(create\("p","",check.message\)\)/);
+ assert.doesNotMatch(ramp,/row.append\(create\("p","ramp-attachment-context",check.message\)\)/);
+ assert.match(css,/\.ramp-operational-line\{/);
+});
