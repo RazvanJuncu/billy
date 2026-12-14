@@ -74,3 +74,18 @@ test("New weekday evidence survives extraction and cannot become an unverified f
   assert.match(edge,/payment\.date_suggestion_only=true/);
   assert.match(edge,/if\(preview\?\.payment\?\.date_suggestion_only\|\|!date/);
 });
+
+test("VAT arithmetic proof is shared with cross-check engine without pretending missing VAT is printed",()=>{
+  const helper={};
+  vm.runInNewContext(read("site/airport-intelligence.js")+edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+"\nthis.check=documentCrossChecks;",helper);
+  const doc={currency:"EUR",subtotal:"363,60",grand_total:"363,60",notes:["10% discount"],lines:[{description:"Item A",net_amount:"90,00"},{description:"Item B",net_amount:"273,60"}]};
+  const rows=[region("subtotal",doc.subtotal,[450,800,465,900]),region("grand_total",doc.grand_total,[475,800,490,900])];
+  const checks=helper.check(doc,"invoice","catering_bill",[],rows).checks;
+  assert.equal(checks.find(x=>x.id==="invoice_net_gross_difference").status,"consistent");
+  assert.equal(checks.find(x=>x.id==="invoice_subtotal_plus_vat").status,"inconclusive");
+  assert.equal(checks.find(x=>x.id==="invoice_discount_already_reconciled").status,"consistent");
+  assert.equal(helper.check(doc,"invoice","catering_bill",[],[]).checks.some(x=>x.id==="invoice_net_gross_difference"),false);
+  assert.equal(helper.check({...doc,grand_total:"363,60 USD"},"invoice","catering_bill",[],[rows[0],{...rows[1],transcription:"363,60 USD"}]).checks.some(x=>x.id==="invoice_net_gross_difference"),false);
+  assert.equal(helper.check({...doc,subtotal:"327,24"},"invoice","catering_bill",[],rows).checks.some(x=>x.id==="invoice_discount_already_reconciled"),false);
+  assert.equal(helper.check({...doc,notes:["10% discount: 36.36"]},"invoice","catering_bill",[],rows).checks.some(x=>x.id==="invoice_discount_already_reconciled"),false);
+});

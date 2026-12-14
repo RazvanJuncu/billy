@@ -96,3 +96,27 @@ test("Semantic migrations require the same localized printed ticket evidence and
   const newer={...old,extracted_data:payload.extracted_data,regions_data:payload.regions_data,review_metadata:payload.review_metadata};
   assert.ok(helper.plan({ticket_reference:null},[newer],"invoice").some(x=>x.field_path==="ticket_reference"&&x.kind==="missing"));
 });
+
+
+test("Equivalent monetary formats are not regressions, but changed values or currencies are",()=>{
+  const original=prior("payment_amount","363,60");
+  original.extracted_data.currency="EUR";
+  for(const payment_amount of ["363,60 EUR","€363.60","363.60"])
+    assert.equal(ctx.plan({payment_amount,currency:"EUR"},[original],"invoice").length,0,payment_amount);
+  for(const payment_amount of ["363,61 EUR","363,60 USD","USD 363,60 EUR","363,600",""])
+    assert.equal(ctx.plan({payment_amount,currency:"EUR"},[original],"invoice").length,1,payment_amount);
+  assert.ok(ctx.plan({payment_amount:"363,60",currency:"USD"},[original],"invoice").some(x=>x.field_path==="payment_amount"));
+  assert.equal(ctx.plan({invoice_number:"123 EUR",currency:"EUR"},[prior("invoice_number","123")],"invoice").length,1);
+});
+test("Stored equivalent monetary regression can be retired without editing history or bypassing other review",()=>{
+  const helpers={};
+  vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+"\nthis.equivalent=equivalentRecordedMoneyRegression;",helpers);
+  const old=prior("payment_amount","363,60");old.extracted_data.currency="EUR";
+  const item={field_path:"payment_amount",kind:"changed",previous_value:"363,60",current_value:"363,60 EUR",page:1,box_2d:[100,200,130,300]};
+  const record={extracted_data:{payment_amount:item.current_value,currency:"EUR"},review_metadata:{reprocess_history:[{previous:old}]}};
+  assert.equal(helpers.equivalent(record,item),true);
+  assert.equal(helpers.equivalent(record,{...item,page:2}),false);
+  assert.equal(helpers.equivalent(record,{...item,current_value:"363,61 EUR"}),false);
+  assert.equal(helpers.equivalent({...record,extracted_data:{...record.extracted_data,currency:"USD"}},item),false);
+  assert.equal(helpers.equivalent({...record,review_metadata:{}},item),false);
+});

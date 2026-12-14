@@ -1971,6 +1971,39 @@ function semanticRegressionMigration(item,payload,previousVersions){
   return {status:"semantic_migration",migration_target:target,migration_value:raw,
     migration_rule:rule.kind,migration_evidence:{page:matches[0].page,box_2d:matches[0].box_2d,transcription:matches[0].transcription}};
 }
+// Compare exact numeric values only in monetary fields, with a matching
+// independently recorded document currency. Never normalize identifiers or
+// silently discard an explicit conflicting currency token.
+function equivalentRegressionMoney(a,b,currentCurrency,previousCurrency){
+  const cur=canonicalCurrency(currentCurrency),prev=canonicalCurrency(previousCurrency);
+  if(cur.status!=="ok"||prev.status!=="ok"||cur.value!==prev.value)return false;
+  const parse=raw=>{
+    const s=String(raw??"").normalize("NFKC").trim();
+    const prefix=s.match(/^([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})\s*(?=[+\-\d])/iu);
+    const suffix=s.match(/\s*([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})$/iu);
+    if(prefix&&suffix)return null;
+    const token=prefix?.[1]||suffix?.[1];
+    if(token&&canonicalCurrency(token).value!==cur.value)return null;
+    const n=canonicalNumber(s);
+    return n.status==="ok"&&Number.isFinite(n.value)?n.value:null;
+  };
+  const x=parse(a),y=parse(b);
+  return x!==null&&y!==null&&x===y;
+}
+const REGRESSION_MONEY_FIELDS=new Set(["grand_total","subtotal","vat_total","payment_amount","outstanding_balance"]);
+function equivalentRecordedMoneyRegression(record,item){
+  if(item?.kind!=="changed"||!REGRESSION_MONEY_FIELDS.has(item.field_path))return false;
+  const doc=record.extracted_data||{},path=item.field_path;
+  if(doc[path]!==item.current_value)return false;
+  return (record.review_metadata?.reprocess_history||[]).some(h=>{
+    const old=h.previous;
+    return old?.extracted_data?.[path]===item.previous_value&&
+      (old.regions_data||[]).some(r=>r.field_path===path&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&
+        r.page===item.page&&JSON.stringify(r.box_2d)===JSON.stringify(item.box_2d)&&
+        String(r.transcription??"").trim()===String(item.previous_value).trim())&&
+      equivalentRegressionMoney(doc[path],item.previous_value,doc.currency,old.extracted_data.currency);
+  });
+}
 function extractionRegressionPlan(current,previousVersions,type){
   const paths=type==="fuel_release"?["release_number","supplier_name","supplier_tax_id","fuel_service_operator","fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_date","aircraft_registration","delivered_quantity","quantity_unit","fuel_density","fuel_temperature","meter_start","meter_finish","fueler_name","fuel_type","truck_identifier","batch_number","parking_stand","fueling_arrival_time","fueling_start_time","fueling_end_time","destination","flight_reference"]:["invoice_number","supplier_name","supplier_tax_id","issuer_tax_id","issue_date","service_date","currency","grand_total","subtotal","vat_total","payment_amount","payment_method","aircraft_registration","airport_icao","route_from","pickup_city","ticket_reference","ticket_valid_from","ticket_valid_until","route_to","route_via","travel_class","fare_type"];
   const equivalent=(a,b)=>String(a??"").normalize("NFKC").trim().toUpperCase().replace(/\s+/g,"")===String(b??"").normalize("NFKC").trim().toUpperCase().replace(/\s+/g,"");
@@ -1984,9 +2017,10 @@ function extractionRegressionPlan(current,previousVersions,type){
       if(!present(value))continue;
       if(Object.hasOwn(TAX_ID_ROLES,path)&&["invalid_format","invalid_checksum"].includes(taxIdAssessment(value).status))continue;
       const region=(version.regions_data||[]).find(r=>r.field_path===path&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&equivalent(r.transcription,value));
-      if(region){prior={value,region};break;}
+      if(region){prior={value,region,currency:version.extracted_data?.currency};break;}
     }
-    if(!prior||equivalent(current[path],prior.value))continue;
+    if(!prior||equivalent(current[path],prior.value)&&(!REGRESSION_MONEY_FIELDS.has(path)||!prior.currency||!current.currency||canonicalCurrency(prior.currency).value===canonicalCurrency(current.currency).value))continue;
+    if(type==="invoice"&&REGRESSION_MONEY_FIELDS.has(path)&&equivalentRegressionMoney(current[path],prior.value,current.currency,prior.currency))continue;
     result.push({field_path:path,previous_value:prior.value,current_value:current[path]??null,kind:present(current[path])?"changed":"missing",page:prior.region.page,box_2d:prior.region.box_2d});
   }
   return type==="invoice"?[...lineRegressionPlan(current,previousVersions),...result]:result;
@@ -2022,6 +2056,21 @@ function merchantCityNormalization(document,regions=[]){
   const printed=match[1].trim();
   const value=printed===printed.toUpperCase()?printed.toLocaleLowerCase("fr").replace(/(^|[\s\-’'])(\p{L})/gu,(_,p,c)=>p+c.toLocaleUpperCase("fr")):printed;
   return {value,status:"ok",resolution:"french_postal_locality",postal_locality:raw,postal_qualifier:match[2].toUpperCase()};
+}
+// Shared arithmetic proof: a zero difference is not a printed VAT amount,
+// a legal exemption or an independent validation of tax treatment.
+function equalNetGrossProof(document,type,profile,regions=[]){
+  if(type!=="invoice"||!["generic_invoice","fuel_invoice","handling_invoice","catering_bill","aircraft_supplies_invoice"].includes(profile)||
+    String(document.vat_total??"").trim())return null;
+  const currency=canonicalCurrency(document.currency).value;
+  const net=canonicalNumber(document.subtotal),gross=canonicalNumber(document.grand_total);
+  if(!currency||net.status!=="ok"||gross.status!=="ok"||!(net.value>0)||net.value!==gross.value||
+    !equivalentRegressionMoney(document.subtotal,document.grand_total,currency,currency)||
+    !dateEvidenceClear(regions,"subtotal",document.subtotal)||!dateEvidenceClear(regions,"grand_total",document.grand_total))return null;
+  const a=regions.filter(r=>r.field_path==="subtotal"),b=regions.filter(r=>r.field_path==="grand_total");
+  if(a.length!==1||b.length!==1||!dateLayoutBox(a[0].box_2d)||!dateLayoutBox(b[0].box_2d)||
+     a[0].page!==b[0].page||!(a[0].box_2d[2]<=b[0].box_2d[0]||b[0].box_2d[2]<=a[0].box_2d[0]))return null;
+  return {value:0,currency,basis:"equal_printed_net_and_gross",source_fields:["subtotal","grand_total"],page:a[0].page};
 }
 function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null){
   const fields={},values={},issues=[],line_items=[];
@@ -2295,21 +2344,13 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   const amounts={};
   // This is a calculation, not an OCR value, VAT rate, or fiscal exemption.
   // Distinct clear net and gross totals must independently support the result.
-  let tax_arithmetic=null;
-  if(type==="invoice"&&["generic_invoice","fuel_invoice","handling_invoice","catering_bill","aircraft_supplies_invoice"].includes(profile)&&
-    !String(document.vat_total??"").trim()&&currency&&typeof values.subtotal==="number"&&values.subtotal>0&&
-    typeof values.grand_total==="number"&&values.subtotal===values.grand_total&&
-    dateEvidenceClear(regions,"subtotal",document.subtotal)&&dateEvidenceClear(regions,"grand_total",document.grand_total)){
-    const a=regions.find(r=>r.field_path==="subtotal"),b=regions.find(r=>r.field_path==="grand_total");
-    if(a&&b&&dateLayoutBox(a.box_2d)&&dateLayoutBox(b.box_2d)&&a.page===b.page&&
-      (a.box_2d[2]<=b.box_2d[0]||b.box_2d[2]<=a.box_2d[0])){
-      const reason="Net and gross totals are equal; their arithmetic VAT difference is zero. No VAT amount, rate or exemption is asserted as printed.";
-      tax_arithmetic={value:0,currency,basis:"equal_printed_net_and_gross",source_fields:["subtotal","grand_total"]};
-      fields.vat_total={raw:"",value:null,status:"ambiguous",suggested_value:"0.00",requires_review:false,reason};
-      issue("vat_total","arithmetic_candidate",reason);
-      const advisory=issues.find(i=>i.field_path==="vat_total"&&i.code==="arithmetic_candidate");
-      if(advisory){advisory.requires_review=false;advisory.suggested_value="0.00";}
-    }
+  const tax_arithmetic=equalNetGrossProof(document,type,profile,regions);
+  if(tax_arithmetic){
+    const reason="Net and gross totals are equal; their arithmetic VAT difference is zero. No VAT amount, rate or exemption is asserted as printed.";
+    fields.vat_total={raw:"",value:null,status:"ambiguous",suggested_value:"0.00",requires_review:false,reason};
+    issue("vat_total","arithmetic_candidate",reason);
+    const advisory=issues.find(i=>i.field_path==="vat_total"&&i.code==="arithmetic_candidate");
+    if(advisory){advisory.requires_review=false;advisory.suggested_value="0.00";}
   }
   for(const name of ["subtotal","vat_total","grand_total","outstanding_balance","payment_amount"]){
     if(!(name in values))continue;
@@ -2948,11 +2989,25 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   // conservative typed parser, and never manufacture a check from missing data.
   const subtotal=number(doc.subtotal),vat=number(doc.vat_total),total=number(doc.grand_total);
   money("invoice_subtotal_plus_vat",total,sum([subtotal,vat]),["subtotal","vat_total","grand_total"],.05,[],currency);
+  const arithmetic=equalNetGrossProof(doc,type,profile,regions);
+  if(arithmetic){
+    // Separate check: do not promote the missing printed VAT field.
+    money("invoice_net_gross_difference",total-subtotal,0,["subtotal","grand_total"],0,[arithmetic.page],currency);
+    checks[checks.length-1].basis=arithmetic.basis;
+    checks[checks.length-1].limitation="Arithmetic difference only; printed VAT amount and fiscal treatment remain unverified.";
+  }
   if(doc.payment_amount!=null&&String(doc.payment_amount).trim()){
     const stated=printedAmountCurrency(doc.payment_amount),totalCurrency=printedAmountCurrency(doc.grand_total);
     money("invoice_full_payment_total",number(doc.payment_amount),currency&&(!stated||stated===currency)&&(!totalCurrency||totalCurrency===currency)?total:null,["payment_amount","grand_total"],.01,[],currency);
   }
   money("invoice_line_net_sum",subtotal,sum(rows.map(r=>number(r.net_amount))),["subtotal",...rows.map((_,i)=>"lines["+i+"].net_amount")],.05,[],currency);
+  const discountNotes=(Array.isArray(doc.notes)?doc.notes:[]).filter(n=>typeof n==="string"&&/^\s*(?:\d+(?:[.,]\d+)?\s*%\s*(?:discount|remise|rabais|descuento|sconto|rabatt|reducere)|(?:discount|remise|rabais|descuento|sconto|rabatt|reducere)\s*:?\s*\d+(?:[.,]\d+)?\s*%)\s*$/iu.test(n));
+  const lineSum=sum(rows.map(r=>number(r.net_amount)));
+  if(discountNotes.length===1&&currency&&valid(subtotal)&&valid(lineSum)&&lineSum>0&&round(lineSum)===round(subtotal)&&
+     rows.every(r=>number(r.net_amount)>=0&&(!printedAmountCurrency(r.net_amount)||printedAmountCurrency(r.net_amount)===currency)&&!/\b(?:discount|remise|rabais|descuento|sconto|rabatt|reducere)\b/i.test(String(r.description??"")))){
+    checks.push({id:"invoice_discount_already_reconciled",status:"consistent",paths:["subtotal",...rows.map((_,i)=>"lines["+i+"].net_amount")],pages:[],actual:subtotal,expected:lineSum,difference:0,currency,
+      limitation:"Percentage note has no separate amount in extraction; line sum already equals subtotal. Do not deduct the percentage again or infer whether it was applied."});
+  }
   if(rows.some(r=>r.gross_amount!=null&&String(r.gross_amount).trim())){
     money("invoice_line_gross_sum",total,sum(rows.map(r=>number(r.gross_amount))),["grand_total",...rows.map((_,i)=>"lines["+i+"].gross_amount")],.05,[],currency);
     rows.forEach((r,i)=>money("line_net_plus_vat",number(r.gross_amount),sum([number(r.net_amount),number(r.vat_amount)]),["lines["+i+"].gross_amount","lines["+i+"].net_amount","lines["+i+"].vat_amount"],.05,[],currency));
@@ -5421,7 +5476,7 @@ async function approve(req,principal){
   }
   const missingLineReview=(source.review_metadata?.normalization?.extracted?.issues||[]).find(i=>i.code==="line_amount_missing"&&!operatorVerified.has(i.field_path));
   if(missingLineReview)return error("Verify missing line amount or confirm its absence: "+missingLineReview.field_path+".",409);
-  const unresolvedRegression=(source.review_metadata?.regression_audit?.changes||[]).find(c=>c.status==="needs_review"&&!operatorVerified.has(c.field_path));
+  const unresolvedRegression=(source.review_metadata?.regression_audit?.changes||[]).find(c=>c.status==="needs_review"&&!operatorVerified.has(c.field_path)&&!equivalentRecordedMoneyRegression(source,c));
   if(unresolvedRegression)return error("Verify changed or missing reading before approval: "+unresolvedRegression.field_path+".",409);
   const unresolvedRecovery=(source.review_metadata?.semantic_corrections||[]).find(c=>c.reason==="labelled_note_candidate"&&!operatorVerified.has(c.field_path));
   if(unresolvedRecovery)return error("Verify note-recovered field before approval: "+unresolvedRecovery.field_path+".",409);
@@ -9085,6 +9140,22 @@ function intakeGroupPreview(parent,child){
       payment.suggested_date_basis="Attached receipt has the same printed date digits, merchant, amount and currency as the weekday-verified invoice. Confirm the actual POS date; payment outcome remains unverified.";
     }
   }
+  // Reviewer-facing corroboration, not an outcome or a financial link.
+  if(invoice&&payment&&payment.profile==="payment_slip"&&parent?.id&&child?.parent_document_id===parent.id&&
+    ["proposed","needs_review"].includes(candidate)){
+    const parentDoc=parent.reviewed_data||parent.extracted_data||{},childDoc=child.reviewed_data||child.extracted_data||{};
+    const pr=parent.regions_data||[],cr=child.regions_data||[];
+    const sameMerchant=attachedMerchantCorroboration(parent,child).status==="supporting_token_overlap";
+    const sameAmount=invoice.amount>0&&invoice.amount===payment.amount&&invoice.currency===payment.currency&&
+      dateEvidenceClear(pr,"grand_total",parentDoc.grand_total)&&dateEvidenceClear(cr,"grand_total",childDoc.grand_total)&&
+      equivalentRegressionMoney(parentDoc.grand_total,childDoc.grand_total,parentDoc.currency,childDoc.currency);
+    const dateCompatible=Boolean(invoice.issue_date&&(invoice.issue_date===payment.issue_date||invoice.issue_date===payment.suggested_date));
+    const authorization=Boolean(/^[A-Z0-9]{4,12}$/i.test(String(childDoc.authorization_code||""))&&dateEvidenceClear(cr,"authorization_code",childDoc.authorization_code));
+    if(sameMerchant&&sameAmount&&dateCompatible){
+      payment.match_evidence={merchant:true,amount_and_currency:true,date:payment.issue_date?"matching":"suggested",authorization,
+        outcome_inferred:false};
+    }
+  }
   return {invoice,payment,candidate};
 }
 async function intakeGroupContext(principal,job,record){
@@ -9246,6 +9317,12 @@ function pendingSemanticNormalization(record,base){
   if(!base||!record.extracted_data)return base;
   const doc=record.extracted_data,regions=record.regions_data||[];
   const result=structuredClone(base);
+  for(const item of record.review_metadata?.regression_audit?.changes||[]){
+    if(item.status!=="needs_review"||!equivalentRecordedMoneyRegression(record,item))continue;
+    const field=result.fields?.[item.field_path];
+    if(field){delete field.regression_previous_value;delete field.regression_visual_candidate;}
+    result.issues=(result.issues||[]).filter(i=>!(i.field_path===item.field_path&&i.code==="reprocess_regression"));
+  }
   const city=merchantCityNormalization(doc,regions);
   if(city&&!(result.issues||[]).some(i=>i.field_path==="merchant_city")){
     result.fields.merchant_city={raw:doc.merchant_city,value:city.value,status:"normalized",resolution:city.resolution,
@@ -9537,9 +9614,22 @@ async function intakeReviewDetail(principal,id){
     intakeSupportingEstimates(principal,job,record).catch(()=>[])
   ]);
   const intelligence_snapshot=pendingIntelligenceSnapshot(record,crossAudit.report);
+  // Rebuild only the new arithmetic checks for pending records. The original
+  // extraction report, confidence promotions and accounting data stay intact.
+  let effectiveArithmeticChecks=[];
+  try{
+    effectiveArithmeticChecks=documentCrossChecks(record.extracted_data,record.document_type,meta.classification?.profile,
+      crossAudit.evidence,record.regions_data||[]).checks.filter(check=>["invoice_net_gross_difference","invoice_discount_already_reconciled"].includes(check.id));
+  }catch{/* Advisory read-only checks must never block review. */}
+  if(intelligence_snapshot&&effectiveArithmeticChecks.length)intelligence_snapshot.arithmetic_checks=effectiveArithmeticChecks;
   // Re-evaluate the exact stored extraction, not any in-progress client edits.
   // Read only: a pending document's persisted warnings and fields remain intact.
   let effectiveWarnings=record.validation_warnings;
+  if(Array.isArray(effectiveWarnings)){
+    const equivalent=(record.review_metadata?.regression_audit?.changes||[]).filter(c=>c.status==="needs_review"&&equivalentRecordedMoneyRegression(record,c));
+    effectiveWarnings=effectiveWarnings.filter(w=>!equivalent.some(c=>w==="Needs verification: "+c.field_path+" — Reprocessing changed a previously localized reading; confirm from original source."));
+    effectiveWarnings=[...new Set(effectiveWarnings)];
+  }
   if(intelligence_snapshot?.status==="consistent_candidate"&&Array.isArray(effectiveWarnings)){
     try{
       const current=attachHierarchicalIntelligence(record.extracted_data,record.document_type,meta.classification?.profile,
