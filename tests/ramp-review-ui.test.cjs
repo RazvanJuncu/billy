@@ -340,6 +340,20 @@ test("Independent completeness audit handles expense and fuel profiles without o
   assert.equal(audit.merge({},[],"invoice","payment_slip",["transaction_reference"],[{...row,box_2d:[0,0,0,0]}]).length,0);
   assert.ok(audit.targets({supplier_name:"Example"},"invoice","handling_invoice").includes("invoice_number"));
   assert.ok(audit.targets({supplier_name:"Example"},"fuel_release","fuel_release").includes("delivery_date"));
+  const fuel={supplier_tax_id:"RO 13069275",airport:"BBU"};
+  const fuelTargets=["fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_station_code"];
+  const recovery=(field_path,value,transcription)=>({...row,field_path,value,transcription,role:"labelled"});
+  assert.equal(audit.merge(fuel,[],"fuel_release","fuel_release",fuelTargets,[
+    recovery(fuelTargets[0],"RO 13069275","CUI/CIF: RO 13069275"),
+    recovery(fuelTargets[1],"RO 13069275","RO 13069275"),
+    recovery(fuelTargets[2],"BBU","Airport: BBU")
+  ]).length,0);
+  assert.equal(audit.merge(fuel,[],"fuel_release","fuel_release",fuelTargets,[
+    recovery(fuelTargets[0],"RO 12345678","Into-plane service operator VAT: RO 12345678"),
+    recovery(fuelTargets[2],"LHR2","Station code: LHR2")
+  ]).length,2);
+  assert.equal(fuel.fuel_service_operator_tax_id,"RO 12345678");
+  assert.equal(fuel.delivery_station_code,"LHR2");
 });
 test("Calendar confirmation uses the normalized suggestion only for the unchanged source reading",()=>{
   const a=ramp.indexOf("    const isFuelDate=path");
