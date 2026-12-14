@@ -13,6 +13,23 @@
     if(value!==undefined)el.textContent=value;
     return el;
   };
+  // Concise operational readings in the default view; retain the complete
+  // server explanations in native, keyboard-accessible disclosure details.
+  function operationalCheckSummary(check){
+    const id=String(check?.id||""),a=check?.invoice,b=check?.estimate;
+    if(id==="family_arrival_clock"||id==="family_departure_clock"){
+      const label=id==="family_arrival_clock"?"Arrival":"Departure";
+      const clocks=[a?.clock,b?.clock].filter(Boolean).join(" / ");
+      const delta=check.difference_minutes;
+      return {label,value:clocks+(Number.isFinite(delta)&&delta!==0?" · Δ"+delta+" min":Number.isFinite(delta)&&delta===0?" · Same clock":""),
+        tone:delta!==0?"attention":a?.zone&&a.zone===b?.zone&&a.localized&&b.localized?"proposed":"neutral"};
+    }
+    if(id==="family_aircraft_type")return {label:"Aircraft type",value:a===b?String(a||"")+" · Match":[a,b].filter(Boolean).join(" / "),tone:check.status==="consistent_reading"?"proposed":"attention"};
+    if(id==="family_weight_missing_comparator")return {label:"Weight",value:"Insufficient data",tone:"neutral"};
+    if(id.startsWith("family_weight_"))return {label:"Weight",value:[a?.raw,b?.raw].filter(Boolean).join(" / ")+(Number.isFinite(check.difference_kg)&&check.difference_kg!==0?" · Δ"+check.difference_kg+" kg":""),tone:check.status==="consistent_reading"?"proposed":"attention"};
+    if(id==="family_operator_prefix")return {label:"Operator prefix",value:String(b||"")+(check.status==="consistent_reading"?" · Agrees":""),tone:check.status==="consistent_reading"?"neutral":"attention"};
+    return null;
+  }
   const invoiceFields={
     supplier_name:"Supplier",supplier_tax_id:"Supplier tax ID",invoice_issuer:"Invoice issuer",issuer_tax_id:"Issuer tax ID",commercial_brand:"Brand",
     customer_name:"Customer",customer_tax_id:"Customer tax ID",supplier_email:"Supplier email",invoice_number:"Invoice number",
@@ -470,9 +487,23 @@
         estimate.date_suggestions&&estimate.line_description?"Matches "+estimate.line_description+" in amount and context. Confirm date "+(estimate.date_suggestions.service_date||estimate.date_suggestions.issue_date)+" before reconciliation; not a separate expense.":
         "Same uploaded PDF. Reconciliation needs review; estimate is not a separate expense."));
       if(estimate.operational_checks?.length){
-        row.append(create("p","ramp-attachment-context","Operational checks · saved source evidence"));
-        for(const check of estimate.operational_checks)
-          row.append(create("p","ramp-attachment-context",check.message));
+        const checks=estimate.operational_checks;
+        const summary=create("div","ramp-operational-summary");
+        summary.setAttribute("aria-label","Operational checks");
+        for(const check of checks){
+          const item=operationalCheckSummary(check);
+          if(!item||check.id==="family_operator_prefix"&&check.status==="consistent_reading")continue;
+          const line=create("div","ramp-operational-line");
+          line.append(create("span","ramp-operational-label",item.label),
+            create("span","ramp-operational-value ramp-attachment-"+item.tone,item.value));
+          summary.append(line);
+        }
+        if(summary.childElementCount)row.append(summary);
+        const details=create("details","ramp-operational-details");
+        details.append(create("summary","","Verification details · "+checks.length+" checks"));
+        const explanations=create("div","ramp-operational-explanations");
+        for(const check of checks)if(check.message)explanations.append(create("p","",check.message));
+        details.append(explanations);row.append(details);
       }
       section.append(row);compact.append(section);
     }
