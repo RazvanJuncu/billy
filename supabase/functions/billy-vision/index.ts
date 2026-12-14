@@ -878,6 +878,13 @@ function fuelNumericReconciliation(doc,regions=[]){
   }
   return groups.every((a,i)=>groups.slice(i+1).every(b=>!a.some(x=>b.some(y=>x.page===y.page&&Math.min(x.box_2d[2],y.box_2d[2])>Math.max(x.box_2d[0],y.box_2d[0])&&Math.min(x.box_2d[3],y.box_2d[3])>Math.max(x.box_2d[1],y.box_2d[1])))));
 }
+function fuelWordsOptional(doc,regions=[]){
+  if(!fuelNumericReconciliation(doc,regions))return false;
+  const amount=interpretedFuelQuantity(doc,regions);
+  const agrees=raw=>{const p=fuelWords(raw);return !p||p.value===amount&&(!p.unit||p.unit==="L");};
+  return agrees(doc.fuel_quantity_words)&&regions.filter(r=>r.field_path==="fuel_quantity_words").every(r=>agrees(r.transcription)&&(r.alternate_readings||[]).every(agrees))&&
+    (doc.handwritten_entries||[]).filter(r=>r.interpreted_as==="fuel_quantity_words").every(r=>agrees(r.transcription));
+}
 function fuelSerialReference(doc,regions=[]){
   const raw=String(doc.release_number??"").trim();
   const printed=regions.filter(r=>r.field_path==="release_number"&&r.script_type==="printed"&&r.visual_clarity==="clear"&&!(r.alternate_readings||[]).length&&dateLayoutBox(r.box_2d)&&Number.isInteger(r.page)&&r.page>0)
@@ -1843,6 +1850,12 @@ function lineRegressionPlan(current,previousVersions){
 // Same-document, same-page, same printed location and a clean normalized target
 // are required. The old interpretation remains in the reprocessing history.
 function semanticRegressionMigration(item,payload,previousVersions){
+  if(item.field_path==="release_number"&&item.kind==="changed"&&payload?.document_type==="fuel_release"){
+    const current=payload.extracted_data||{},serial=fuelSerialReference(current,payload.regions_data||[]);
+    const prior=String(item.previous_value??"").trim();
+    if(serial?.status==="ok"&&/^\d+$/.test(prior)&&prior.replace(/^0+(?=\d)/,"")===serial.value.replace(/^0+(?=\d)/,""))
+      return {status:"semantic_migration",migration_target:"release_number",migration_value:serial.value,migration_rule:"verified_printed_serial"};
+  }
   if(item.kind!=="missing"||payload?.review_metadata?.classification?.profile!=="public_transport_ticket")return null;
   const rules={invoice_number:{target:"ticket_reference",kind:"exact_identifier"},service_date:{target:"ticket_valid_from",kind:"validity_start_date"}};
   const rule=rules[item.field_path];
@@ -2294,8 +2307,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       (proof.words.value===proof.volume?"consistent":"conflict"):"inconclusive";
     // An unparseable auxiliary transcription is not a measurement conflict.
     // Keep it auditable, but don't block a separately proven numeric quantity.
-    if(!proof.words&&fuelNumericReconciliation(document,regions)){
-      fuel.written_quantity_status="optional_meter_reconciled";
+    if(fuelWordsOptional(document,regions)){
+      fuel.written_quantity_review_optional=true;
+      if(!proof.words)fuel.written_quantity_status="optional_meter_reconciled";
       for(const i of issues)if(i.field_path==="fuel_quantity_words"&&i.code==="ambiguous")i.requires_review=false;
       if(fields.fuel_quantity_words)fields.fuel_quantity_words.requires_review=false;
     }
@@ -3039,7 +3053,8 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
     for(const [key,label] of [["aircraft_registration","Aircraft registration"],["delivered_quantity","Delivered fuel quantity"],["quantity_unit","Fuel quantity unit"],["delivery_date","Fuel delivery date"]]){
       if(!doc[key])warnings.push(label+" missing or unreadable.");
     }
-    for(const row of doc.handwritten_entries){if(row.legibility!=="clear")warnings.push("Needs verification: handwriting in '"+row.label+"' ("+row.legibility+").");}
+    const optionalWords=fuelWordsOptional(doc,regions);
+    for(const row of doc.handwritten_entries){if(row.legibility!=="clear"&&!(optionalWords&&row.interpreted_as==="fuel_quantity_words"))warnings.push("Needs verification: handwriting in '"+row.label+"' ("+row.legibility+").");}
     const start=parseMeter(doc.meter_start),finish=parseMeter(doc.meter_finish);
     const amount=interpretedFuelQuantity(doc,regions);
     if(doc.meter_start && start===null)warnings.push("Needs verification: meter start reading has invalid or ambiguous digits.");
@@ -3083,6 +3098,7 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
   for(const region of Array.isArray(regions)?regions:[]){
     if(!region||region.visual_clarity==="clear")continue;
     const field=typeof region.field_path==="string"?region.field_path.slice(0,90):"unknown field";
+    if(type==="fuel_release"&&field==="fuel_quantity_words"&&fuelWordsOptional(doc,regions))continue;
     // The flight box is retained as source evidence, but an identical aircraft
     // registration (including formatting variants) is not an unresolved flight.
     if(field==="flight_number"&&!doc.flight_number&&region.visual_clarity==="slight_uncertainty"){
@@ -3894,7 +3910,7 @@ function mergeCompletenessReadings(doc,regions,type,profile,targets,rows){
       if(["fuel_service_operator_tax_id","delivery_document_issuer_tax_id"].includes(key)){
         const role=key==="fuel_service_operator_tax_id"?/\b(?:into[- ]plane|fuel(?:ling|ing)? service operator|fuel service provider|operator alimentare)\b/:/\b(?:prepared by|document issuer|issued by|intocmit de|emitent)\b/;
         if(!role.test(label))continue;
-        if(taxIdAssessment(value).value===taxIdAssessment(doc.supplier_tax_id).value&&!roleName)continue;
+        if(!roleName&&compact(value)===compact(String(doc.supplier_tax_id??"")))continue;
       }
       if(key==="delivery_station_code"&&!/\b(?:station(?: code)?|cod statie|statie|station de livraison)\b/.test(label))continue;
     }
@@ -4719,6 +4735,11 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   if(type==="fuel_release"){
     semanticCorrections.push(...reconcileFuelFlightReference(fields,regions));
     semanticCorrections.push(...reconcileFuelReadings(fields,regions));
+    const serial=fuelSerialReference(fields,regions);
+    if(serial?.status==="ok"&&serial.value!==fields.release_number){
+      semanticCorrections.push({field_path:"release_number",original:fields.release_number,value:serial.value,reason:"printed_serial_reference"});
+      fields.release_number=serial.value;
+    }
     const noteTemp=fuelNoteTemperature(fields);
     if(noteTemp&&!regions.some(r=>r.field_path==="fuel_temperature")){
       fields.fuel_temperature=noteTemp;
@@ -5190,9 +5211,14 @@ async function approve(req,principal){
     if(!proof||proof.value!==checked[correction.field_path])
       return error("Recovered source reading changed. Verify "+correction.field_path+" before approval.",409);
   }
+  const serialCorrection=(source.review_metadata?.semantic_corrections||[]).find(c=>c.reason==="printed_serial_reference");
+  if(serialCorrection&&!operatorVerified.has("release_number")){
+    const serial=fuelSerialReference({...checked,release_number:serialCorrection.original},source.regions_data||[]);
+    if(serial?.status!=="ok"||serial.value!==checked.release_number)return error("Verify printed release serial before approval.",409);
+  }
   const originalFuelUnit=(source.review_metadata?.semantic_corrections||[]).find(c=>c.reason==="fuel_unit_corroboration");
   if(data.document_type==="fuel_release"){
-    const unresolvedFuelIssue=approvedNormalized.issues.find(i=>i.requires_review!==false&&["reported_quantity_unit","fuel_density","fuel_quantity_words","reported_quantity","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(i.field_path)&&!operatorVerified.has(i.field_path));
+    const unresolvedFuelIssue=approvedNormalized.issues.find(i=>i.requires_review!==false&&["release_number","reported_quantity_unit","fuel_density","fuel_quantity_words","reported_quantity","density_temperature","fuel_temperature","delivered_volume_temperature","reported_quantity_temperature"].includes(i.field_path)&&!operatorVerified.has(i.field_path));
     if(unresolvedFuelIssue)return error("Verify fuel measurement before approval: "+unresolvedFuelIssue.field_path+".",409);
   }
   if(originalFuelUnit&&!operatorVerified.has("reported_quantity_unit")){
@@ -8345,7 +8371,14 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
                   }
                   payload.validation_warnings.push("Needs verification: "+item.field_path+" — Reprocessing "+(item.kind==="missing"?"omitted":"changed")+" a previously localized reading; confirm from original source.");
                 }
-                payload.review_metadata.regression_audit={version:"1.0",status:regressionPlan.length?regressionRead.status:"not_needed",changes:regressionPlan};
+                // A lost normalized meaning is distinct from changed raw OCR.
+                // Keep auxiliary text loss visible even when numeric fuel proof makes it optional.
+                if(existing.document_type==="fuel_release"){
+                  const priorWords=priorVersions.map(v=>fuelWords(v.extracted_data?.fuel_quantity_words)).find(Boolean);
+                  const nextWords=fuelWords(payload.extracted_data?.fuel_quantity_words);
+                  if(priorWords&&!nextWords)regressionPlan.push({field_path:"fuel_quantity_words",kind:"semantic_loss",previous_value:String(priorWords.value),current_value:payload.extracted_data?.fuel_quantity_words??null,status:payload.review_metadata.normalization?.extracted?.fuel?.written_quantity_review_optional?"informational":"needs_review"});
+                }
+                payload.review_metadata.regression_audit={version:"1.0",status:regressionPlan.length?(regressionRead.status==="not_needed"?"semantic_audit":regressionRead.status):"not_needed",changes:regressionPlan};
                 staged={request,evidence,report};
                 meta={...payload.review_metadata,classification:job.profile_override?payload.review_metadata.classification:{...oldMeta.classification,integrated_payment_sections:payload.review_metadata.classification?.integrated_payment_sections||null},reprocess_request:request,
                   reprocess_history:[...(Array.isArray(history)?history:[]),snapshot],
