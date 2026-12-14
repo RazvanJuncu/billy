@@ -539,13 +539,15 @@
     };
     const saveValue=(path,value)=>{
       const el=localInput(path);
-      if(!el)throw Error("The editable source field is unavailable: "+path);
-      syncing=true;
-      try{
-        el.value=value??"";
-        el.dispatchEvent(new Event(el.tagName==="SELECT"?"change":"input",{bubbles:true}));
-      }finally{syncing=false;}
+      // The approval draft is authoritative, not the presence of a hidden input.
+      // Keep the expanded form synchronized where a matching control exists.
+      if(window.BillyReview.setReviewDraftField?.(path,value)!==true){
+        reason.hidden=false;reason.textContent="Unable to save this field. Reopen the review and try again.";
+        return false;
+      }
+      if(el)el.value=value??"";
       markChanged(path,value);
+      return true;
     };
     const syncFromEvidence=event=>{
       if(syncing)return;
@@ -690,8 +692,8 @@
       if(enabled&&isCalendarDate(selected)){
         const raw=valueAt(doc,selected);
         const canonical=normalizedData?.fields?.[selected];
-        dateEditorMode(false,isoDate(raw)||suggestedCalendarDate(selected)||(String(raw??"").trim()===canonical?.raw?isoDate(canonical.value):""));
-        reason.hidden=false;reason.textContent="Original reading: "+(raw||"not available")+". Enter the actual date as DD.MM.YYYY or YYYY-MM-DD.";
+        dateEditorMode(true,isoDate(raw)||suggestedCalendarDate(selected)||(String(raw??"").trim()===canonical?.raw?isoDate(canonical.value):""));
+        reason.hidden=false;reason.textContent="Original reading: "+(raw||"not available")+". Select the actual calendar date shown on the document.";
       }else if(!enabled){fieldInput.type="text";fieldInput.min="";fieldInput.max="";fieldInput.placeholder="";fieldInput.value=valueAt(doc,selected)??"";fieldInput.setAttribute("aria-label","Field value");}
       else if(selected===airportPath){fieldInput.type="text";fieldInput.value=valueAt(doc,selected)||suggestedAirport(selected)?.icao||"";fieldInput.setAttribute("aria-label","Airport ICAO or IATA code");}
       
@@ -754,7 +756,8 @@
           picker.addEventListener("change",()=>{selectButton.disabled=!picker.value;});
           selectButton.addEventListener("click",()=>{
             if(selected!==path||!picker.value)return;
-            saveValue(path,picker.value);humanReviewed.add(path);
+            if(!saveValue(path,picker.value))return;
+            humanReviewed.add(path);
             state.set(path,{level:"blue",reason:"Aircraft selected and verified by operator."});nextAttention(path);
           });
           onlinePanel.append(picker,selectButton);
@@ -895,7 +898,7 @@
       if(isCalendarDate(path)&&substantive(valueAt(doc,path))&&
         !window.confirm("A date was read on this document. Only mark it absent if no date actually appears. Remove the date?"))return;
       // "Absent" is an operator assertion, never an AI reading or a guessed empty value.
-      saveValue(path,null);
+      if(!saveValue(path,null))return;
       notOnDocument.add(path);
       humanReviewed.add(path);
       state.set(path,{level:"blue",reason:"Operator confirmed absent on the source document. AI did not read a value."});
@@ -945,7 +948,7 @@
       const before=valueAt(doc,path);
       const current=state.get(path);
       const changed=value!==String(before??"");
-      if(changed)saveValue(path,value);
+      if(changed&&!saveValue(path,value))return;
       humanReviewed.add(path);
       state.set(path,{level:"blue",reason:changed?
         "Corrected and verified by operator.":"Confirmed by operator; visual AI agreement is not claimed."});
