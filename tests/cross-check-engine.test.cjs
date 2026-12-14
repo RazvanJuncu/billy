@@ -439,9 +439,67 @@ test("Unknown, contradictory, taxed, signed, and mixed-currency hierarchies abst
   const noRate=hierarchyFixture();noRate.lines[11].description="Card payment fee";
   assert.equal(shadowRun(noRate).legacy_candidates.length,0);
 });
-test("Shadow integration is private audit metadata and never a source of approval warnings or promotions",()=>{
-  assert.match(edge,/cross\.hierarchical_shadow=hierarchicalFinancialShadow\(doc,type,profile\)/);
-  assert.match(edge,/catch\{cross\.hierarchical_shadow=\{version:"2\.0-alpha\.1",mode:"shadow",status:"unavailable"/);
+test("Hierarchical integration preserves the original arithmetic check for audit and only replaces its exact warning",()=>{
+  assert.match(edge,/legacy\.hierarchical_shadow=hierarchicalFinancialShadow\(doc,type,profile\)/);
+  assert.match(edge,/legacy\.checks=legacy\.checks\.map\(c=>c\.id===decision\.check_id\?\{\.\.\.c,status:"superseded",legacy_status:c\.status\}/);
   assert.match(edge,/return \[\.\.\.new Set\(\[\.\.\.cross\.warnings,\.\.\.warnings\]\)\]\.slice\(0,60\)/);
-  assert.doesNotMatch(edge,/cross\.warnings\s*=\s*.*hierarchical_shadow/);
+});
+const arbCtx={};
+vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
+  "\nthis.attach=attachHierarchicalIntelligence;this.legacy=documentCrossChecks;this.apply=applyHierarchicalWarning;",arbCtx);
+const hRegion=(field_path,transcription,box_2d)=>({field_path,transcription,box_2d,page:1,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+const checkpoints=()=>[hRegion("subtotal","1641.82 EUR",[684,839,694,921]),hRegion("grand_total","1691.07 EUR",[721,837,732,922])];
+const localized=()=>[...checkpoints(),hRegion("lines[11].description","Credit Card Fee (3%)",[702,530,713,800]),hRegion("lines[11].net_amount","49.25 EUR",[702,840,713,923])];
+const arun=(doc,regions=checkpoints())=>arbCtx.attach(doc,"invoice","handling_invoice",arbCtx.legacy(doc,"invoice","handling_invoice",[],regions),regions);
+test("Missing fee layout reduces the false subtotal cascade to one explicit human confirmation",()=>{
+  const doc=hierarchyFixture(),before=JSON.stringify(doc),report=arun(doc);
+  assert.equal(report.hierarchical_arbitration.status,"operator_layout_confirmation_required");
+  assert.equal(report.hierarchical_arbitration.review_path,"lines[11].description");
+  assert.equal(report.warnings.length,1);
+  assert.match(report.warnings[0],/^Needs verification: lines\[11\]\.description —/);
+  assert.equal(byId(report,"invoice_line_net_sum").status,"superseded");
+  assert.equal(byId(report,"invoice_line_net_sum").legacy_status,"conflict");
+  assert.equal(JSON.stringify(doc),before);
+  const old=arbCtx.legacy(doc,"invoice","handling_invoice").warnings;
+  assert.equal(JSON.stringify(arbCtx.apply([...old,"Independent date uncertainty"],report.hierarchical_arbitration)),JSON.stringify([...report.warnings,"Independent date uncertainty"]));
+  assert.equal(JSON.stringify(arbCtx.apply(["Independent date uncertainty"],report.hierarchical_arbitration)),JSON.stringify(["Independent date uncertainty"]));
+});
+test("Explicit non-overlapping fee label and amount between printed checkpoints can resolve the semantic discrepancy",()=>{
+  const report=arun(hierarchyFixture(),localized());
+  assert.equal(report.hierarchical_arbitration.status,"source_layout_corroborated");
+  assert.equal(report.warnings.length,0);
+  for(const change of [
+    r=>r[2].box_2d=[660,530,673,800],
+    r=>r[3].transcription="49.26 EUR",
+    r=>r[2].visual_clarity="slight_uncertainty",
+    r=>r[3].box_2d=[702,530,713,800],
+    r=>r[3].page=2
+  ]){
+    const regions=localized();change(regions);
+    assert.equal(arun(hierarchyFixture(),regions).hierarchical_arbitration.status,"operator_layout_confirmation_required");
+  }
+});
+test("Insufficient checkpoints or real arithmetic conflicts never suppress the legacy warning",()=>{
+  for(const regions of [[],[checkpoints()[0]],checkpoints().map(r=>({...r,visual_clarity:"slight_uncertainty"})),[...checkpoints(),{...checkpoints()[0]}]]){
+    const report=arun(hierarchyFixture(),regions);
+    assert.equal(report.hierarchical_arbitration,undefined);
+    assert.equal(byId(report,"invoice_line_net_sum").status,"conflict");
+  }
+  for(const change of [
+    d=>d.lines[11].net_amount="49.26",
+    d=>d.grand_total="1690.00",
+    d=>d.lines[10].description="Disbursement fee (13%)",
+    d=>d.lines[0].net_amount="901.00"
+  ]){
+    const doc=hierarchyFixture();change(doc);
+    const report=arun(doc,localized());
+    assert.equal(report.hierarchical_arbitration,undefined);
+    assert.equal(byId(report,"invoice_line_net_sum").status,"conflict");
+  }
+});
+test("Approval recomputes financial proof using original source regions and requires explicit fee confirmation",()=>{
+  assert.match(edge,/const crossContext=\{evidence:approvalEvidence,originalRegions:source\.regions_data\|\|\[\]\}/);
+  assert.match(edge,/if\(originalDecision&&!finalDecision&&\(/);
+  assert.match(edge,/if\(!operatorVerified\.has\(finalDecision\.review_path\)\)return error/);
+  assert.match(edge,/operator_verified:true,operator_verified_path:path/);
 });

@@ -508,7 +508,9 @@ test("Pending intelligence refresh fails safely and does not change legacy revie
   assert.equal(snapshot({state:"extracted",extracted_data:{}},null).status,"unavailable");
   const detail=backend.slice(backend.indexOf("async function intakeReviewDetail("),backend.indexOf("async function intakeAttention("));
   assert.match(detail,/const intelligence_snapshot=pendingIntelligenceSnapshot\(record,crossAudit.report\)/);
-  assert.match(detail,/validation_warnings:record.validation_warnings/);
+  assert.match(detail,/let effectiveWarnings=record.validation_warnings/);
+  assert.match(detail,/effectiveWarnings=applyHierarchicalWarning\(effectiveWarnings,decision\)/);
+  assert.match(detail,/validation_warnings:effectiveWarnings/);
   assert.match(detail,/confidence_promotions:promotionPaths\(crossAudit.report,record.document_type\)/);
   assert.doesNotMatch(detail,/database\([^)]*"PATCH","document_records"/);
   assert.doesNotMatch(detail,/visuallyRecheckDates|providerKey|generateContent/);
