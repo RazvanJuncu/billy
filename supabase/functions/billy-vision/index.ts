@@ -7512,7 +7512,7 @@ async function listRecords(principal,req) {
   // original parent_document_id and all deletion semantics unchanged.
   const financialParents=new Map(),sharedGroups=new Map(),sharedParents=new Map();
   // An absent display parent is not proof of an unmatched payment if lookup fails.
-  const checkedPaymentIds=new Set<string>(),activePaymentIds=new Set<string>();
+  const checkedPaymentIds=new Set(),activePaymentIds=new Set();
   if(page.length){
     try{
       const ids=page.map(r=>r.id).filter(id=>UUID_FORMAT.test(id)).join(",");
