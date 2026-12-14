@@ -8744,7 +8744,8 @@ function supportingEstimateCandidate(invoice,estimate){
     amount:Number.isFinite(amount)?amount:null,currency:currency||null,status:"needs_review"};
   if(!Number.isFinite(amount)||amount<=0||!currency||av.currency!==currency)return result;
   const context=["aircraft_registration","airport_icao"].every(k=>av[k]&&av[k]===bv[k]);
-  const dateA=av.service_date||av.issue_date,dateB=bv.service_date||bv.issue_date;
+  const dateA=id.service_date?av.service_date:av.service_date||av.issue_date;
+  const dateB=ed.service_date?bv.service_date:bv.service_date||bv.issue_date;
   if(!context||!dateA||(dateB&&dateA!==dateB))return result;
   const money=(row)=>[row?.values?.net_amount,row?.values?.gross_amount].filter(x=>x?.currency===currency&&Number.isFinite(x.value)).map(x=>Math.round(x.value*100));
   const cents=Math.round(amount*100);
