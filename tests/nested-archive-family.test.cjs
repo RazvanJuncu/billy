@@ -136,7 +136,7 @@ test("Piggy marker only decorates duplicate root families and links to their ori
   assert.match(css,/--billy-duplicate-tone:#656565/);
   assert.match(css,/pointer-events:none/);
   assert.match(css,/#simpleUploaded \.billy-duplicate-wrap\{/);
-  assert.match(html,/documents-index\.js\?v=2\.3\.8/);
+  assert.match(html,/documents-index\.js\?v=2\.3\.9/);
   assert.match(html,/document-preview\.js\?v=1\.5\.6/);
   assert.match(preview,/Duplicate document/);
   assert.match(preview,/Open original/);
@@ -198,4 +198,17 @@ test("Group headers have no exceptional totals or destructive selection actions"
   assert.match(css,/\.billy-family-header\{[^}]*width:100%/);
   assert.doesNotMatch(index,/header\.append\(.*simple-document-delete/);
   assert.match(index,/const chosen=selectionCandidates\(\)/);
+});
+
+
+test("Archive labels only confirmed unmatched approved payment slips",()=>{
+  const awaiting=ctx.window.BillyDocumentsIndex.awaitingInvoice;
+  const slip={state:"approved",payment_matching_state:"unmatched",review_metadata:{classification:{profile:"payment_slip"}}};
+  assert.equal(awaiting(slip),true);
+  for(const record of [{...slip,state:"extracted"},{...slip,payment_matching_state:undefined},{...slip,parent_document_id:"p"},{...slip,financial_parent_id:"p"},{...slip,financial_group_parent_id:"p"},{...slip,is_duplicate:true},{...slip,review_metadata:{classification:{profile:"handling_invoice"}}}])assert.equal(awaiting(record),false);
+  assert.match(index,/if\(awaitingInvoice\(record\)\)/);
+  assert.match(index,/billy-doc-payment-warning","Awaiting invoice"/);
+  assert.match(backend,/if\(ids&&links\.length<501\)/);
+  assert.match(backend,/checkedPaymentIds\.has\(record\.id\)&&!activePaymentIds\.has\(record\.id\)/);
+  assert.match(backend,/payment_matching_state:"unmatched"/);
 });
