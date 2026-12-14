@@ -8564,7 +8564,8 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
           const staged=await photoPlanner(owner,job,bytes,result.classification);
           if(staged)return json({processed:true,updated:staged.updated});
         }
-        if(nestedPlanner&&result.classification?.multiple_documents_visible){
+        if(nestedPlanner&&result.classification?.multiple_documents_visible&&
+          (job.source_mime!=="application/pdf"||result.classification_input==="rendered_page")){
           const staged=await nestedPlanner(owner,job,bytes,result.classification);
           if(staged)return json({processed:true,updated:staged.updated});
         }
@@ -8586,10 +8587,10 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
 function createIntakeReviewAccess({database}){
   return async function lookup(principal,id){
     if(!canReviewIntake(principal)||!INTAKE_UUID.test(id||""))return null;
-    const job=(await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,status,nested_parent_id",
+    const job=(await database(principal,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,filename,source_mime,source_sha256,source_bytes,source_b64,status,nested_parent_id,batch_id",
       id:"eq."+id,organization_id:"eq."+principal.organization_id,status:"eq.ready",limit:"1"}))[0];
     if(!job||job.status!=="ready"||job.organization_id!==principal.organization_id||job.id!==id)return null;
-    const record=(await database(principal,"GET","document_records",{select:"id,organization_id,created_by,state,parent_document_id,document_type,source_sha256,extracted_data,regions_data,validation_warnings,translation_metadata,review_metadata,model_name,original_storage_key,original_mime,original_bytes",
+    const record=(await database(principal,"GET","document_records",{select:"id,organization_id,created_by,state,parent_document_id,document_type,source_sha256,extracted_data,reviewed_data,regions_data,validation_warnings,translation_metadata,review_metadata,model_name,original_storage_key,original_mime,original_bytes",
       id:"eq."+id,organization_id:"eq."+principal.organization_id,created_by:"eq."+job.created_by,limit:"1"}))[0];
     if(!record||record.organization_id!==principal.organization_id||record.created_by!==job.created_by||
        record.id!==id||record.source_sha256!==job.source_sha256||(record.parent_document_id||null)!==(job.nested_parent_id||null)||
@@ -8714,6 +8715,56 @@ async function intakeGroupContext(principal,job,record){
   return {parent_id:parentId,parent_approved:parent.state==="approved"&&Boolean(parent.original_storage_key),children,
     ready:children.length>0&&children.every(c=>["ready","done"].includes(c.status)&&c.payment!==null)};
 }
+// Advisory only: related airport estimates must never contribute a second
+// charge or payment. Do not equate equal amounts alone with an invoice link.
+function supportingEstimateCandidate(invoice,estimate){
+  if(invoice?.review_metadata?.classification?.profile!=="handling_invoice"||
+    estimate?.review_metadata?.classification?.profile!=="generic_document")return null;
+  const ed=estimate.state==="approved"?estimate.reviewed_data:estimate.extracted_data;
+  const id=invoice.state==="approved"?invoice.reviewed_data:invoice.extracted_data;
+  if(!ed||!id||!explicitNonFinalEstimate(ed.fiscal_disclaimer,estimate.regions_data||[]))return null;
+  const norm=r=>r.review_metadata?.normalization?.[r.state==="approved"?"approved":"extracted"];
+  const a=norm(invoice),b=norm(estimate),av=a?.values||{},bv=b?.values||{};
+  const amount=bv.grand_total,currency=bv.currency;
+  const result={invoice_id:invoice.id,estimate_id:estimate.id,reference:ed.service_reference||null,
+    amount:Number.isFinite(amount)?amount:null,currency:currency||null,status:"needs_review"};
+  if(!Number.isFinite(amount)||amount<=0||!currency||av.currency!==currency)return result;
+  const context=["aircraft_registration","airport_icao"].every(k=>av[k]&&av[k]===bv[k]);
+  const dateA=av.service_date||av.issue_date,dateB=bv.service_date||bv.issue_date;
+  if(!context||!dateA||dateA!==dateB)return result;
+  const money=(row)=>[row?.values?.net_amount,row?.values?.gross_amount].filter(x=>x?.currency===currency&&Number.isFinite(x.value)).map(x=>Math.round(x.value*100));
+  const cents=Math.round(amount*100);
+  const items=Array.isArray(b.line_items)?b.line_items:[];
+  const parts=items.map(row=>[...new Set(money(row))]);
+  if(!parts.length||parts.some(x=>x.length!==1)||parts.reduce((sum,x)=>sum+x[0],0)!==cents)return result;
+  const matches=(a.line_items||[]).filter(row=>{
+    const label=String(id.lines?.[row.index]?.description||"");
+    return /\bairport\s+(?:fees?|charges?)\b/i.test(label)&&money(row).includes(cents);
+  });
+  if(matches.length!==1)return result;
+  return {...result,status:"proposed",line_index:matches[0].index,
+    line_description:String(id.lines[matches[0].index].description).slice(0,160)};
+}
+async function intakeSupportingEstimates(principal,job,record){
+  if(!job.batch_id||!["handling_invoice","generic_document"].includes(record.review_metadata?.classification?.profile))return [];
+  const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
+  const siblings=await database(principal,"GET",INTAKE_TABLE,{select:"id,source_sha256,status",...scope,
+    batch_id:"eq."+job.batch_id,id:"neq."+job.id,status:"in.(ready,done)",limit:"29"});
+  if(!siblings.length)return [];
+  const ids=siblings.filter(s=>INTAKE_UUID.test(s.id)).map(s=>s.id);
+  if(!ids.length)return [];
+  const records=await database(principal,"GET","document_records",{select:"id,state,source_sha256,review_metadata,reviewed_data,extracted_data,regions_data",...scope,id:"in.("+ids.join(",")+")"});
+  const candidates=[];
+  for(const other of records){
+    if(!siblings.some(s=>s.id===other.id&&s.source_sha256===other.source_sha256)||
+      other.review_metadata?.intake_submission_id!==other.id||!["approved","extracted"].includes(other.state))continue;
+    const candidate=supportingEstimateCandidate(record,other)||supportingEstimateCandidate(other,record);
+    if(candidate)candidates.push(candidate);
+  }
+  if(candidates.filter(c=>c.status==="proposed").length>1)
+    for(const c of candidates)if(c.status==="proposed")c.status="needs_review";
+  return candidates;
+}
 // Automatic read-time validation of the pending extraction. Never write a
 // document, mutate saved evidence, run a provider, or touch an approved record.
 // Recompute the cheap deterministic shadow on every open: the stored version
@@ -8758,6 +8809,8 @@ async function intakeReviewDetail(principal,id){
     }catch{/* Keep the original warnings if any proof cannot be rebuilt. */}
   }
   const related_group=await intakeGroupContext(principal,job,record);
+  let supporting_estimates=[];
+  try{supporting_estimates=await intakeSupportingEstimates(principal,job,record);}catch{/* Advisory only; do not interrupt review. */}
   // Only a review suggestion: no persistence or automatic financial approval.
   const normalized=structuredClone(meta.normalization?.extracted||null);
   const relatedPayment=related_group?.children?.find(c=>c.id===id)?.payment;
@@ -8771,7 +8824,7 @@ async function intakeReviewDetail(principal,id){
       if(issue){issue.suggested_value=relatedPayment.suggested_date;issue.message=relatedPayment.suggested_date_basis;}
     }
   }
-  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,
+  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,supporting_estimates,
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
     invoice:record.document_type==="invoice"?record.extracted_data:null,
