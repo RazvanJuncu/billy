@@ -87,6 +87,8 @@
     invoice_request_candidate:"Invoice requirement review",
     payment_evidence_review:"Review payment evidence",
     final_invoice_review:"Review final invoice",
+    fuel_invoice_review:"Review fuel invoice",
+    fuel_invoice_candidate:"Potential fuel invoice in archive",
     invoice_receipt_review:"Matching invoice available · verify receipt"
   };
   const createButton=(name,className,fn)=>{
