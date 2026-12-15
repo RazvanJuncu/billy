@@ -255,7 +255,7 @@ test("Billy Payments presents inline pair evidence, source previews and explicit
   assert.match(finance,/\/api\/vision\/financial-link/);
   assert.match(finance,/await refresh\(\)/);
   assert.match(css,/\.billy-financial-proposal\{/);
-  assert.match(read("site/index.html"),/financial\.js\?v=2\.3\.1/);
+  assert.match(read("site/index.html"),/financial\.js\?v=2\.3\.2/);
 });
 
 test("Independent papers match only a unique same-date, same-amount, same-merchant payment; expense is counted once",()=>{
