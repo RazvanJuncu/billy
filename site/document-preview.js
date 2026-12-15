@@ -219,6 +219,10 @@
             const copy=node("div","billy-preview-financial-copy");
             const labels={unassessed:"Not assessed",to_request:"Invoice to request",requested:"Requested · awaiting invoice",received:"Invoice received",not_required:"No invoice required"};
             copy.append(node("strong","","Invoice collection"),node("small","",labels[request.state]||"Not assessed"));
+            const roles={payment_evidence:"Payment evidence",delivery_evidence:"Delivery evidence",statement:"Supplier statement",non_final:"Non-final document",invoice_heading:"Invoice heading observed",receipt_heading:"Receipt heading observed",transport_ticket:"Transport ticket",unverified:"Fiscal purpose not verified"};
+            const fiscal=request.fiscal_assessment;
+            if(fiscal)copy.append(node("small","",roles[fiscal.role]||"Fiscal purpose not verified"));
+            if(fiscal?.heading)copy.append(node("small","","Printed heading: "+fiscal.heading));
             copy.append(node("small","","Independent of payment status. Marking requested records your follow-up; Billy does not send an email."));
             strip.append(copy);
             if(request.can_update){
