@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.8/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.9/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -359,7 +359,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
   assert.match(css,/body\[data-billy-screen\] \.studio-header\{[\s\S]*?padding:0 max\(24px,5vw\)!important/);
   assert.match(css,/body\[data-billy-screen="home"\] \.billy-artonomy-credit\{[\s\S]*?left:max\(24px,5vw\)/);
   assert.doesNotMatch(css,/\.billy-artonomy-credit\{[\s\S]*?position:static/);
-  assert.match(html,/simple\.css\?v=2\.5\.10/);
+  assert.match(html,/simple\.css\?v=2\.5\.11/);
 });
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
@@ -378,7 +378,7 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="3"\],[\s\S]*?\.billy-hub-grid\[data-count="6"\]\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
-  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.10/);
+  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.11/);
 });
 
 

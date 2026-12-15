@@ -135,6 +135,10 @@
   function attachedPayment(record){
     return Boolean(record.parent_document_id||record.financial_parent_id||record.financial_group_parent_id);
   }
+  function awaitingInvoice(record){
+    return record.state==="approved"&&record.payment_matching_state==="unmatched"&&
+      record.review_metadata?.classification?.profile==="payment_slip"&&!attachedPayment(record)&&!record.is_duplicate;
+  }
   function paymentService(record,service){
     return record.state==="approved"&&!attachedPayment(record)&&!["Unassigned","Other"].includes(service)&&
       Object.values(categories).includes(service)?service:"";
@@ -297,6 +301,14 @@
     const profile=record.review_metadata?.classification?.profile;
     const icon=node.__billyDocument.icon;
     if(button)button.prepend(serviceIcon(icon));
+    if(awaitingInvoice(record)){
+      const name=button?.querySelector(".simple-document-name");
+      if(name){
+        const copy=el("span","billy-doc-payment-copy");
+        name.replaceWith(copy);
+        copy.append(name,el("span","billy-doc-payment-warning","Awaiting invoice"));
+      }
+    }
     bindSelection(node,button);
     if(profile==="public_transport_ticket"&&record.state==="approved"){
       const norm=record.review_metadata?.normalization?.approved;
@@ -676,5 +688,5 @@
     refresh();
   }
   window.BillyDocumentsIndex={tag,session,label,end,info,registration,navigate,back,start,serviceIcon,
-    groupFamilies,groupMonths,archiveDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,rememberVendorAlias};
+    groupFamilies,groupMonths,archiveDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,rememberVendorAlias,awaitingInvoice};
 })();
