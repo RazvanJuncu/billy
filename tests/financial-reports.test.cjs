@@ -118,5 +118,5 @@ test("Integrity checks uses the same clean stroke chevron as Payments",()=>{
  assert.match(paymentsCss,/\.billy-financial-payment-shelf \.billy-financial-proof-summary::after/);
  assert.match(read("site/financial.js"),/action===1\?"needs":"need"/);
  assert.match(page,/financial\.css\?v=2\.0\.0/);
- assert.match(page,/financial\.js\?v=2\.3\.1/);
+ assert.match(page,/financial\.js\?v=2\.3\.2/);
 });
