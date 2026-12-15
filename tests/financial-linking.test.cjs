@@ -378,7 +378,7 @@ test("Invoice requests are audited independently from payment links and remain e
       if(table==="billy_invoice_request_current"){
         assert.equal(q.organization_id,"eq.team-1");
         const latest=[...new Map(rows.map(r=>[r.document_id,r])).values()];
-        return q.document_id?latest.filter(r=>r.document_id===q.document_id.slice(3)):latest.filter(r=>["to_request","requested"].includes(r.state));
+        return q.document_id?latest.filter(r=>r.document_id===q.document_id.slice(3)):latest;
       }
       if(table==="billy_invoice_request_events"&&method==="POST"){
         assert.equal(body.organization_id,"team-1");
@@ -400,7 +400,9 @@ test("Invoice requests are audited independently from payment links and remain e
   assert.equal((await fn.invoiceRequestUpdate(request(INVOICE,"requested"),reviewer)).saved,true);
   assert.equal((await fn.invoiceRequestAttention(reviewer,[invoice],[other])).items[0].issues[0],"invoice_requested");
   assert.equal((await fn.invoiceRequestUpdate(request(INVOICE,"received"),reviewer)).saved,true);
-  assert.equal((await fn.invoiceRequestAttention(reviewer,[invoice],[other])).items.length,0);
+  const closed=await fn.invoiceRequestAttention(reviewer,[invoice],[other]);
+  assert.equal(closed.items.length,0);
+  assert.equal(closed.states.get(INVOICE),"received");
   assert.equal(rows.length,3);
   assert.equal((await fn.invoiceRequestUpdate(request(INVOICE,"invented"),reviewer)).status,400);
   other.parent_document_id=INVOICE;
@@ -415,4 +417,50 @@ test("Invoice request state does not change original accounting or write from th
   assert.match(preview,/Billy does not send an email/);
   assert.match(finance,/invoice_to_request:"Invoice to request"/);
   assert.match(source,/suffix==="\/api\/vision\/invoice-request"/);
+});
+
+test("Relationship intelligence flags incomplete evidence without silently requesting invoices",()=>{
+  const x=mount(),invoice=record(INVOICE,"handling_invoice"),slip=record(PAYMENT,"payment_slip");
+  const fn=vm.runInNewContext("financialRelationshipIntelligence",vm.createContext(x));
+  slip.source_sha256="b".repeat(64);slip.reviewed_data.payment_method="Visa Debit";
+  slip.reviewed_data.transaction_status="Approved";
+  invoice.reviewed_data.payment_method="Visa";
+  const issue={id:PAYMENT,kind:"unmatched_payment",issues:["unmatched_payment"]};
+  const req={partial:false,states:new Map(),items:[]};
+  const run=(roots,proofs,links=[],allocations=[],request=req,partial=false,reviewer=true)=>fn(roots,proofs,links,allocations,{canonical:roots.filter(r=>r.review_metadata.classification.profile!=="payment_slip"),attention:proofs.length?[issue]:[]},request,partial,reviewer);
+  let result=run([slip],[slip]);
+  assert.ok(result.attention[0].issues.includes("invoice_request_candidate"));
+  assert.equal(result.attention[0].collection_candidate,true);
+  assert.equal(run([slip],[slip],[],[],req,false,false).attention[0].collection_candidate,false);
+  assert.equal(run([slip],[slip],[],[],req,true).attention[0].issues.length,1);
+  assert.equal(run([slip],[slip],[],[],{...req,partial:true}).attention[0].issues.length,1);
+  assert.equal(run([slip],[slip],[],[],{...req,states:new Map([[PAYMENT,"not_required"]])}).attention[0].issues.length,1);
+  assert.equal(run([slip],[{...slip,parent_document_id:INVOICE}]).attention[0].issues.length,1);
+  result=run([invoice,slip],[slip]);
+  assert.ok(result.attention[0].issues.includes("invoice_match_candidate"));
+  assert.equal(result.attention[0].collection_candidate,undefined);
+  assert.equal(result.attention.some(r=>r.issues.includes("payment_evidence_review")),false);
+  assert.ok(run([invoice],[]).attention[0].issues.includes("payment_evidence_review"));
+  assert.equal(run([invoice],[{...slip,parent_document_id:INVOICE}]).attention.some(r=>r.issues.includes("payment_evidence_review")),false);
+  assert.equal(run([invoice],[],[],[{expense_document_id:INVOICE,state:"active",method:"on_account"}]).attention.length,0);
+  invoice.reviewed_data.transaction_status="Paid";
+  assert.equal(run([invoice],[]).attention.length,0);
+  delete invoice.reviewed_data.transaction_status;
+  const refund={...slip,reviewed_data:{...slip.reviewed_data,transaction_type:"refund"}};
+  assert.equal(run([refund],[refund]).attention[0].issues.length,1);
+  const request={partial:false,states:new Map([[PAYMENT,"requested"]]),items:[{id:PAYMENT,state:"requested",issues:["invoice_requested"]}]};
+  const link={expense_document_id:INVOICE,payment_document_id:PAYMENT,payment_result:"confirmed"};
+  result=run([invoice,slip],[slip],[link],[],request);
+  assert.equal(result.requests[0].issues[0],"invoice_receipt_review");
+  assert.equal(result.requests[0].state,"requested");
+  assert.equal(result.requests[0].related_invoice_id,INVOICE);
+  const nonfiscal=record(INVOICE,"generic_document");nonfiscal.reviewed_data.fiscal_disclaimer="This is not a final invoice.";
+  assert.ok(run([nonfiscal],[]).attention[0].issues.includes("final_invoice_review"));
+});
+test("Relationship suggestions remain advisory; explicit HQ confirmation uses existing audited endpoint",()=>{
+  assert.match(source,/automatic_collection:false/);
+  assert.match(source,/if\(incomplete\|\|requests\.partial\)return/);
+  assert.match(finance,/Mark invoice to request/);
+  assert.match(finance,/Confirm that this invoice is required/);
+  assert.match(finance,/api\/vision\/invoice-request/);
 });
