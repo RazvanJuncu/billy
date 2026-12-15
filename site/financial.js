@@ -82,7 +82,12 @@
     missing_date:"Document date",
     unmatched_payment:"Payment needs matching",
     invoice_to_request:"Invoice to request",
-    invoice_requested:"Invoice requested · awaiting receipt"
+    invoice_requested:"Invoice requested · awaiting receipt",
+    invoice_match_candidate:"Potential invoice in archive",
+    invoice_request_candidate:"Invoice requirement review",
+    payment_evidence_review:"Review payment evidence",
+    final_invoice_review:"Review final invoice",
+    invoice_receipt_review:"Matching invoice available · verify receipt"
   };
   const createButton=(name,className,fn)=>{
     const button=make("button",className,name);
@@ -120,6 +125,7 @@
         (issue.kind==="unmatched_payment"?"Payment slip":"Expense")));
       const details=issue.issues.map(x=>issueNames[x]||x).join(" · ");
       left.append(make("small","",details));
+      if(issue.relationship_reason)left.append(make("small","",issue.relationship_reason));
       const actions=make("div","billy-financial-row-actions");
       actions.append(createButton("View","billy-financial-subtle",
         event=>void openDocument(issue.id,event.currentTarget)));
@@ -132,9 +138,34 @@
         actions.append(createButton("Review match","billy-financial-subtle",
           ()=>enterSection("payments")));
       }
+      if(issue.collection_candidate){
+        actions.append(createButton("Mark invoice to request","billy-financial-subtle",event=>
+          void updateCollection(issue,"to_request",event.currentTarget)));
+      }
+      if(issue.related_invoice_id){
+        actions.append(createButton("Review invoice","billy-financial-subtle",event=>
+          void openDocument(issue.related_invoice_id,event.currentTarget)));
+        if(issue.can_review)actions.append(createButton("Confirm received","billy-financial-subtle",event=>
+          void updateCollection(issue,"received",event.currentTarget)));
+      }
       item.append(left,actions);container.append(item);
     }
     renderReviewEditor();
+  }
+  async function updateCollection(issue,next,button){
+    const message=next==="received"?"Confirm that the required final invoice has been received and verified?":"Confirm that this invoice is required, is not already available in the source records, and needs to be requested?";
+    if(!window.confirm(message))return;
+    button.disabled=true;
+    try{
+      const headers=await window.BillyAccounts.sessionHeaders();
+      const api=window.BILLY_AUTH_CONFIG?.apiUrl;
+      if(!api)throw Error("Financial service unavailable");
+      const response=await fetch(api+"/api/vision/invoice-request",{method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify({document_id:issue.id,state:next})});
+      const result=await response.json();
+      if(!response.ok||result.saved!==true)throw Error(result.detail||"Invoice request update failed");
+      await refresh();
+    }catch(e){button.title=e.message||"Unable to save";button.textContent="Retry";}
+    finally{button.disabled=false;}
   }
   function renderReviewEditor(){
     const host=$("billyFinancialReviewEditor");
