@@ -81,7 +81,7 @@ test("Collapsed controls have matching thin CSS chevrons and retain keyboard foc
  assert.match(paymentsCss,/\.billy-financial-proof-summary:focus-visible/);
 });
 test("PWA includes latest copy cleanup assets",()=>{
- assert.match(page,/financial\.js\?v=2\.3\.1/);
+ assert.match(page,/financial\.js\?v=2\.3\.2/);
  assert.match(page,/financial-reports\.js\?v=1\.1\.0/);
  assert.match(page,/financial-reconciliation\.js\?v=2\.1\.0/);
  assert.match(page,/financial-cards\.js\?v=1\.1\.0/);

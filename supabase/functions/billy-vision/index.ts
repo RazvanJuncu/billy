@@ -7220,17 +7220,132 @@ async function invoiceRequestAttention(principal,roots,proofs){
   try{
     const rows=await database(principal,"GET","billy_invoice_request_current",{
       select:"document_id,state,created_at",organization_id:"eq."+principal.organization_id,
-      state:"in.(to_request,requested)",order:"created_at.asc",limit:"500"
+      order:"created_at.asc",limit:"500"
     });
     const byId=new Map([...roots,...proofs].map(r=>[r.id,r]));
-    return {partial:rows.length>=500,items:rows.flatMap(r=>{
+    return {partial:rows.length>=500,states:new Map(rows.map(r=>[r.document_id,r.state])),items:rows.flatMap(r=>{
+      if(!["to_request","requested"].includes(r.state))return [];
       const record=byId.get(r.document_id);
       if(!record||record.state!=="approved"||record.parent_document_id)return [];
       return [{id:r.document_id,kind:"invoice_request",vendor:assistantValue(record,"vendor")||"Unassigned",
         issues:[r.state==="requested"?"invoice_requested":"invoice_to_request"],state:r.state,
         can_review:canReviewIntake(principal),updated_at:r.created_at}];
     })};
-  }catch{return {partial:true,items:[]};}
+  }catch{return {partial:true,items:[],states:new Map()};}
+}
+// Relationship Intelligence 1.0: derive advisory expectations from reviewed
+// evidence, not from upload order, model guesses or a calendar deadline.
+// The snapshot must be complete before deriving absence. Explicit HQ states
+// remain authoritative. No writes, AI requests, new expense totals or emails.
+function financialRelationshipIntelligence(roots,proofs,links,allocations,ops,requests,incomplete,reviewer){
+  const original=ops.attention;
+  if(incomplete||requests.partial)return {attention:original,requests:requests.items,partial:true};
+  const byId=new Map([...roots,...proofs].map(r=>[r.id,r]));
+  const states=requests.states||new Map();
+  const linkedProofs=new Set(links.map(l=>l.payment_document_id));
+  const linkedExpenses=new Set(links.map(l=>l.expense_document_id));
+  const allocated=new Set(allocations.filter(a=>a.state==="active").map(a=>a.expense_document_id));
+  const physicalParents=new Set(proofs.filter(p=>p.state==="approved"&&p.parent_document_id).map(p=>p.parent_document_id));
+  const fingerprints=new Set(proofs.filter(p=>linkedProofs.has(p.id)).map(financialFingerprint).filter(Boolean));
+  const eligible=p=>p?.state==="approved"&&!p.parent_document_id&&
+    financialProfile(p)==="payment_slip"&&!linkedProofs.has(p.id)&&
+    !fingerprints.has(financialFingerprint(p))&&financialTransactionStatus(p)!=="failed";
+  const amountKey=r=>{const m=assistantMoney(r);return m&&m.minor>0?m.currency+":"+m.minor:"";};
+  const expenseBuckets=new Map();
+  for(const expense of ops.canonical){
+    const key=amountKey(expense);if(!key)continue;
+    if(!expenseBuckets.has(key))expenseBuckets.set(key,[]);
+    expenseBuckets.get(key).push(expense);
+  }
+  // Inspect even ambiguous / owner-ineligible candidates. They are enough
+  // to make absence uncertain, never enough to create a financial link.
+  const possibleParents=new Set(),possibleChildren=new Set();
+  for(const slip of proofs){
+    if(!eligible(slip))continue;
+    for(const expense of expenseBuckets.get(amountKey(slip))||[]){
+      if(crossPhotoCandidate(expense,slip)){
+        possibleParents.add(slip.id);possibleChildren.add(expense.id);
+      }
+    }
+  }
+  const doc=r=>r.reviewed_data||{};
+  const finalInvoice=r=>r?.state==="approved"&&
+    ["fuel_invoice","handling_invoice","aircraft_supplies_invoice","generic_invoice"].includes(financialProfile(r))&&
+    Boolean(String(doc(r).invoice_number||"").trim())&&!nonFiscal(r);
+  const nonFiscal=r=>{
+    const value=String(doc(r).fiscal_disclaimer||"").normalize("NFKC").toLowerCase().replace(/\s+/g," ").trim();
+    return /\bnon[- ]fiscal receipt\b|\bno financial value\b|\bnot (?:a |an )?(?:final |tax |fiscal )?invoice\b|\b(?:cannot|can not|must not|does not constitute|should not)\b.{0,60}\b(?:final|fiscal|tax)?\s*invoice\b/.test(value);
+  };
+  const entry=(r,issues,extra={})=>{
+    const m=assistantMoney(r);
+    return {id:r.id,kind:"relationship_review",profile:financialProfile(r),
+      vendor:assistantValue(r,"vendor")||"Unassigned",date:assistantRecordDate(r).date,
+      amount_minor:m?.minor??null,currency:m?.currency??null,issues,can_review:false,...extra};
+  };
+  // Do not turn a duplicate or already assessed slip into another request.
+  const collectionSeen=new Set();
+  const attention=original.map(issue=>{
+    if(issue.kind!=="unmatched_payment")return issue;
+    const slip=byId.get(issue.id);
+    if(!eligible(slip))return issue;
+    if(possibleParents.has(slip.id))return {...issue,issues:[...issue.issues,"invoice_match_candidate"]};
+    if(states.has(slip.id)||!amountKey(slip)||!financialDay(slip)||
+       !assistantValue(slip,"vendor"))return issue;
+    const key=financialFingerprint(slip)||slip.id;
+    if(collectionSeen.has(key))return issue;
+    collectionSeen.add(key);
+    return {...issue,issues:[...issue.issues,"invoice_request_candidate"],
+      collection_candidate:Boolean(reviewer)&&invoiceRequestEligible(slip),
+      relationship_reason:"Payment-only document; no exact invoice candidate found. Confirm the invoice requirement and import coverage before requesting it."};
+  });
+  const mergeIssue=item=>{
+    const i=attention.findIndex(x=>x.id===item.id);
+    if(i<0){attention.push(item);return;}
+    attention[i]={...attention[i],issues:[...new Set([...attention[i].issues,...item.issues])],
+      ...(item.relationship_reason?{relationship_reason:item.relationship_reason}:{}),
+      ...(item.collection_candidate?{collection_candidate:true}:{})};
+  };
+  for(const r of ops.canonical){
+    if(r.state!=="approved"||r.parent_document_id)continue;
+    const d=doc(r);
+    // A card method may indicate intention rather than settlement. This is
+    // a review prompt, not a declaration that money was paid or a POS exists.
+    if(cardPaymentMethod(d.payment_method)&&!printedCardPayment(d)&&
+       !d.payment_evidence&&financialTransactionStatus(r)!=="failed"&&
+       !linkedExpenses.has(r.id)&&!allocated.has(r.id)&&!physicalParents.has(r.id)&&
+       !possibleChildren.has(r.id)&&amountKey(r)){
+      mergeIssue(entry(r,["payment_evidence_review"],{
+        relationship_reason:"Card method recorded, but no linked or self-contained payment confirmation. Review whether separate payment evidence is expected."}));
+    }
+  }
+  const supportSeen=new Set();
+  for(const r of roots){
+    if(r.state!=="approved"||r.parent_document_id||states.has(r.id))continue;
+    const profile=financialProfile(r);
+    if(!["payment_slip","fuel_release","supplier_statement"].includes(profile)&&nonFiscal(r)){
+      const anchor=approvedEstimateAnchor(r);
+      if(anchor&&byId.get(anchor)?.state==="approved")continue;
+      const key=financialFingerprint(r)||r.id;
+      if(supportSeen.has(key))continue;supportSeen.add(key);
+      // A printed non-fiscal disclaimer is a reason to assess the final
+      // invoice, not proof it is absent from the source system.
+      mergeIssue(entry(r,["final_invoice_review"],{
+        collection_candidate:Boolean(reviewer)&&invoiceRequestEligible(r),
+        relationship_reason:"The reviewed document explicitly says it is not a fiscal/final invoice. Check whether a final invoice is already available."}));
+    }
+  }
+  // A verified, specifically linked final invoice is evidence that a
+  // collection case may be resolved. Do not silently change its audit state.
+  const requestItems=requests.items.map(item=>{
+    const slip=byId.get(item.id);
+    if(financialProfile(slip)!=="payment_slip")return item;
+    const candidates=links.filter(l=>l.payment_document_id===item.id&&
+      l.payment_result==="confirmed"&&finalInvoice(byId.get(l.expense_document_id)));
+    if(candidates.length!==1)return item;
+    return {...item,issues:["invoice_receipt_review"],related_invoice_id:candidates[0].expense_document_id,
+      relationship_reason:"A confirmed payment link points to a reviewed final invoice. Verify receipt before closing the collection case."};
+  });
+  return {attention,requests:requestItems,partial:false};
 }
 async function financialGet(principal,req){
   const id=new URL(req.url).searchParams.get("record_id");
@@ -7300,7 +7415,10 @@ async function financialGet(principal,req){
   const integrity=financialIntegrityReport(ops,proofs.rows,links,audit,
     incomplete||allocationsPartial);
   const requestQueue=await invoiceRequestAttention(principal,rows,proofs.rows);
-  return json({trend:ops.trend,ledger:ops.ledger,attention:[...requestQueue.items,...ops.attention],
+  const relationship=financialRelationshipIntelligence(rows,proofs.rows,links,allocations,ops,requestQueue,
+    incomplete||allocationsPartial||revoked.length>=500,canReviewIntake(principal));
+  return json({trend:ops.trend,ledger:ops.ledger,attention:[...relationship.requests,...relationship.attention],
+    relationship_intelligence:{version:"1.0",partial:relationship.partial,automatic_collection:false},
     invoice_requests:{count:requestQueue.items.length,partial:requestQueue.partial},
     operational_counts:ops.counts,integrity,match_suggestions:safeSuggestions,
     reconciliation,linked_payments:links,counts:{
