@@ -139,6 +139,18 @@
     return record.state==="approved"&&record.payment_matching_state==="unmatched"&&
       record.review_metadata?.classification?.profile==="payment_slip"&&!attachedPayment(record)&&!record.is_duplicate;
   }
+  function collectionLabel(record){
+    if(record?.state!=="approved"||record.is_duplicate||record.parent_document_id)return "";
+    const state=record.invoice_collection_state;
+    if(state==="to_request")return "Invoice to request";
+    if(state==="requested")return "Invoice requested";
+    if(awaitingInvoice(record))return ["received","not_required"].includes(state)?"Payment needs matching":"Awaiting invoice";
+    if(state!=="unassessed"||record.supporting_parent_id)return "";
+    const role=record.fiscal_assessment?.role;
+    if(role==="delivery_evidence")return "Review fuel invoice";
+    if(role==="non_final")return "Review final invoice";
+    return "";
+  }
   function paymentService(record,service){
     return record.state==="approved"&&!attachedPayment(record)&&!["Unassigned","Other"].includes(service)&&
       Object.values(categories).includes(service)?service:"";
@@ -301,12 +313,13 @@
     const profile=record.review_metadata?.classification?.profile;
     const icon=node.__billyDocument.icon;
     if(button)button.prepend(serviceIcon(icon));
-    if(awaitingInvoice(record)){
+    const collection=collectionLabel(record);
+    if(collection){
       const name=button?.querySelector(".simple-document-name");
       if(name){
         const copy=el("span","billy-doc-payment-copy");
         name.replaceWith(copy);
-        copy.append(name,el("span","billy-doc-payment-warning","Awaiting invoice"));
+        copy.append(name,el("span","billy-doc-payment-warning",collection));
       }
     }
     bindSelection(node,button);
@@ -435,6 +448,8 @@
     const header=el("button","billy-family-header");header.type="button";
     const copy=el("span","billy-family-copy");
     copy.append(el("span","billy-family-title",summary.title),el("span","billy-family-meta",summary.subtitle));
+    const collection=collectionLabel(root.__billyRecord);
+    if(collection)copy.append(el("span","billy-doc-payment-warning",collection));
     header.append(serviceIcon(summary.service),copy);
     const chevron=el("span","billy-family-chevron","›");chevron.setAttribute("aria-hidden","true");header.append(chevron);
     const nested=el("div","billy-doc-family-children billy-family-members");
@@ -688,5 +703,5 @@
     refresh();
   }
   window.BillyDocumentsIndex={tag,session,label,end,info,registration,navigate,back,start,serviceIcon,
-    groupFamilies,groupMonths,archiveDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,rememberVendorAlias,awaitingInvoice};
+    groupFamilies,groupMonths,archiveDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,rememberVendorAlias,awaitingInvoice,collectionLabel};
 })();

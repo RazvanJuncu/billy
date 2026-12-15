@@ -206,9 +206,22 @@ test("Archive labels only confirmed unmatched approved payment slips",()=>{
   const slip={state:"approved",payment_matching_state:"unmatched",review_metadata:{classification:{profile:"payment_slip"}}};
   assert.equal(awaiting(slip),true);
   for(const record of [{...slip,state:"extracted"},{...slip,payment_matching_state:undefined},{...slip,parent_document_id:"p"},{...slip,financial_parent_id:"p"},{...slip,financial_group_parent_id:"p"},{...slip,is_duplicate:true},{...slip,review_metadata:{classification:{profile:"handling_invoice"}}}])assert.equal(awaiting(record),false);
-  assert.match(index,/if\(awaitingInvoice\(record\)\)/);
-  assert.match(index,/billy-doc-payment-warning","Awaiting invoice"/);
+  assert.match(index,/const collection=collectionLabel\(record\)/);
+  assert.match(index,/billy-doc-payment-warning",collection/);
   assert.match(backend,/if\(ids&&links\.length<501\)/);
   assert.match(backend,/checkedPaymentIds\.has\(record\.id\)&&!activePaymentIds\.has\(record\.id\)/);
   assert.match(backend,/payment_matching_state:"unmatched"/);
+});
+
+test("Archive displays explicit collection state on documents and family roots, not inferred requests",()=>{
+  const label=ctx.window.BillyDocumentsIndex.collectionLabel;
+  const release={state:"approved",invoice_collection_state:"unassessed",fiscal_assessment:{role:"delivery_evidence"}};
+  assert.equal(label(release),"Review fuel invoice");
+  assert.equal(label({...release,invoice_collection_state:"to_request"}),"Invoice to request");
+  assert.equal(label({...release,invoice_collection_state:"requested"}),"Invoice requested");
+  assert.equal(label({...release,invoice_collection_state:"received"}),"");
+  assert.equal(label({...release,invoice_collection_state:undefined}),"");
+  assert.equal(label({...release,is_duplicate:true}),"");
+  assert.equal(label({...release,fiscal_assessment:{role:"unverified"}}),"");
+  assert.match(index,/collectionLabel\(root\.__billyRecord\)/);
 });

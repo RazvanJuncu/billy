@@ -450,6 +450,7 @@ test("Relationship intelligence flags incomplete evidence without silently reque
   assert.equal(run([refund],[refund]).attention[0].issues.length,1);
   const request={partial:false,states:new Map([[PAYMENT,"requested"]]),items:[{id:PAYMENT,state:"requested",issues:["invoice_requested"]}]};
   const link={expense_document_id:INVOICE,payment_document_id:PAYMENT,payment_result:"confirmed"};
+  invoice.reviewed_data.notes=["Document heading: Invoice"];
   result=run([invoice,slip],[slip],[link],[],request);
   assert.equal(result.requests[0].issues[0],"invoice_receipt_review");
   assert.equal(result.requests[0].state,"requested");
@@ -463,4 +464,44 @@ test("Relationship suggestions remain advisory; explicit HQ confirmation uses ex
   assert.match(finance,/Mark invoice to request/);
   assert.match(finance,/Confirm that this invoice is required/);
   assert.match(finance,/api\/vision\/invoice-request/);
+});
+
+test("Fiscal purpose requires source evidence rather than expense profile, VAT or POS",()=>{
+  const x=mount(),ctx=vm.createContext(x);
+  const fiscal=vm.runInNewContext("fiscalDocumentAssessment",ctx);
+  const eligible=vm.runInNewContext("invoiceRequestEligible",ctx);
+  const fuel=record(PAYMENT,"fuel_release");fuel.document_type="fuel_release";
+  assert.equal(fiscal(fuel).role,"delivery_evidence");
+  assert.equal(eligible(fuel),true);
+  const catering=record(INVOICE,"catering_bill");catering.reviewed_data.vat_total=null;
+  assert.equal(fiscal(catering).role,"unverified");
+  catering.reviewed_data.notes=["Document heading: Order confirmation"];
+  assert.equal(fiscal(catering).role,"non_final");
+  catering.reviewed_data.notes=["Document heading: Facture"];
+  assert.equal(fiscal(catering).role,"invoice_heading");
+  catering.reviewed_data.fiscal_disclaimer="NO FINANCIAL VALUE";
+  assert.equal(fiscal(catering).role,"non_final");
+  const ticket=record(PAYMENT2,"public_transport_ticket");
+  assert.equal(fiscal(ticket).role,"transport_ticket");
+});
+test("Several releases can propose the same consolidated invoice only with explicit references",()=>{
+  const x=mount(),ctx=vm.createContext(x);
+  const match=vm.runInNewContext("fuelInvoiceCandidates",ctx);
+  const intel=vm.runInNewContext("financialRelationshipIntelligence",ctx);
+  const a=record(PAYMENT,"fuel_release"),b=record(PAYMENT2,"fuel_release"),invoice=record(INVOICE,"fuel_invoice");
+  a.document_type=b.document_type="fuel_release";
+  a.reviewed_data.release_number="0118700";b.reviewed_data.release_number="0118617";
+  a.source_sha256="b".repeat(64);b.source_sha256="c".repeat(64);
+  invoice.reviewed_data.notes=["Document heading: Invoice","Fuel delivery reference: 0118700","Fuel delivery reference: 0118617"];
+  assert.equal(match(a,[invoice])[0].id,INVOICE);
+  assert.equal(match(b,[invoice])[0].id,INVOICE);
+  assert.equal(match({...a,reviewed_data:{...a.reviewed_data,release_number:"118700"}},[invoice]).length,0);
+  assert.equal(match(a,[{...invoice,reviewed_data:{...invoice.reviewed_data,supplier_name:"Another vendor"}}]).length,0);
+  const noRef={...invoice,reviewed_data:{...invoice.reviewed_data,notes:["Document heading: Invoice"],lines:[{description:"Total 0118700"}]}};
+  assert.equal(match(a,[noRef]).length,0);
+  const req={partial:false,states:new Map(),items:[]};
+  const run=roots=>intel(roots,[],[],[],{canonical:roots.filter(r=>r.id===INVOICE),attention:[]},req,false,true);
+  assert.equal(run([a,b]).attention.filter(i=>i.issues.includes("fuel_invoice_review")).length,2);
+  assert.equal(run([a,b,invoice]).attention.filter(i=>i.issues.includes("fuel_invoice_candidate")).length,2);
+  assert.equal(run([a,b,invoice]).attention.some(i=>i.collection_candidate),false);
 });

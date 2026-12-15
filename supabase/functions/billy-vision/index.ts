@@ -219,6 +219,7 @@ const INSTRUCTIONS =
   "dates, meter readings, currency codes, numeric values, quantities, brands or fuel grades. " +
   "For invoices issued on behalf of another party, supplier_name and supplier_tax_id belong to the legal supplier, not the intermediary or buyer. Capture the distinct invoice_issuer and issuer_tax_id only if explicitly identified, and commercial_brand only when visibly printed; never guess a brand or combine tax IDs. The merchant address belongs to the legal supplier, not the intermediary. "+
   "For all tax identifiers read the exact printed country prefix and digits from the specific entity block, with a separate tight evidence region per identifier. Do not repair digits to make a checksum pass, infer a country prefix, or borrow a number from another entity. "+
+  "In notes, preserve the exact printed PRIMARY document heading as one entry prefixed Document heading: (for example Pro forma invoice, Facture, Order confirmation, Delivery note). Do not infer a heading from the selected expense profile. Omit if absent or unreadable. On fuel invoices, preserve each explicitly labelled delivery ticket/release reference as a separate notes entry prefixed Fuel delivery reference: followed by the exact printed identifier; do not infer references. "+
   "For every invoice or receipt, inspect only the PRIMARY document for printed payment evidence. Capture an explicit estimate-not-final-invoice disclaimer verbatim in fiscal_disclaimer with a tight printed evidence region; do not treat an estimate as a fiscal invoice. "+
   "For an explicitly printed card payment fee or percentage surcharge after a subtotal, preserve the original row order and literal description including percentage. Provide separate tight source regions for the fee row description and amount and the printed subtotal and grand total. Do not invent an amount, percentage or source region. Distinguish fee rows from tax and discounts. "+
   "For every populated line VAT rate, include a tight localized region with its exact printed transcription. Do not omit repeated identical zeros. For a printed paid sentence localize the full payment_evidence and the individual date, method and amount where visible. " +
@@ -7168,11 +7169,50 @@ async function sharedTicketPaymentFor(principal,id){
 // a payment outcome or authorization to email a vendor.
 function invoiceRequestEligible(record){
   return record?.state==="approved"&&!record.parent_document_id&&
-    record.document_type==="invoice"&&financialProfile(record)!=="fuel_release";
+    ["invoice","fuel_release"].includes(record.document_type);
+}
+// Fiscal purpose is independent of expense category, VAT and payment proof.
+function fiscalDocumentAssessment(record){
+  const d=record?.reviewed_data||{},profile=financialProfile(record);
+  const fold=v=>String(v||"").normalize("NFKC").toLowerCase().replace(/\s+/g," ").trim();
+  const headings=[...new Set((Array.isArray(d.notes)?d.notes:[]).filter(n=>typeof n==="string"&&/^Document heading:\s*\S/i.test(n)).map(n=>n.replace(/^Document heading:\s*/i,"").trim()))];
+  const heading=headings.length===1?headings[0]:null,h=fold(heading),disclaimer=fold(d.fiscal_disclaimer);
+  const nonFinal=/\bnon[- ]fiscal receipt\b|\bno financial value\b|\bnot (?:a |an )?(?:final |tax |fiscal )?invoice\b|\b(?:cannot|can not|must not|does not constitute|should not)\b.{0,60}\b(?:final|fiscal|tax)?\s*invoice\b/.test(disclaimer);
+  if(profile==="payment_slip")return {role:"payment_evidence",heading,source:"profile"};
+  if(profile==="fuel_release")return {role:"delivery_evidence",heading,source:"profile"};
+  if(profile==="supplier_statement")return {role:"statement",heading,source:"profile"};
+  if(nonFinal)return {role:"non_final",heading,source:"printed_disclaimer"};
+  if(/\bpro[ -]?forma\b|\b(?:devis|kostenvoranschlag|offerta|preventivo)\b|\b(?:order confirmation|booking confirmation|confirmation de commande|bestellbestätigung|delivery note|bon de livraison|lieferschein|aviz de însoțire|charge estimate|handling estimate|quotation)\b/.test(h))return {role:"non_final",heading,source:"heading"};
+  if(/^(?:(?:tax |commercial |final |fuel |handling )?invoice|facture(?: fiscale)?|rechnung|fattura|factur[ăa](?: fiscal[ăa])?|factura)(?:\s*(?:no\.?|n[°º]|nr\.?|#|:).*)?$/.test(h))return {role:"invoice_heading",heading,source:"heading"};
+  if(/^(?:fiscal receipt|bon fiscal|tax receipt|kassenbon|quittung)(?:\s*(?:no\.?|nr\.?|#|:).*)?$/.test(h))return {role:"receipt_heading",heading,source:"heading"};
+  if(profile==="public_transport_ticket")return {role:"transport_ticket",heading,source:"profile"};
+  return {role:"unverified",heading,source:heading?"heading":"insufficient_evidence"};
+}
+// Consolidated fuel invoices may mention several delivery serials. Propose
+// each explicitly referenced release independently; never create a link.
+function fuelInvoiceCandidates(release,invoices){
+  if(release?.state!=="approved"||financialProfile(release)!=="fuel_release")return [];
+  const d=release.reviewed_data||{};
+  const canon=v=>String(v||"").normalize("NFKC").trim().toUpperCase();
+  const tax=v=>canon(v).replace(/[^A-Z0-9]/g,"");
+  const ref=canon(d.release_number);
+  if(ref.length<4||ref.length>80||!/[0-9]/.test(ref))return [];
+  const vendor=canon(assistantValue(release,"vendor")),supplierTax=tax(d.supplier_tax_id);
+  const reg=assistantValue(release,"registration");
+  return invoices.filter(invoice=>{
+    if(invoice.state!=="approved"||invoice.parent_document_id||financialProfile(invoice)!=="fuel_invoice"||fiscalDocumentAssessment(invoice).role==="non_final")return false;
+    const i=invoice.reviewed_data||{},otherTax=tax(i.supplier_tax_id);
+    if(!(supplierTax&&otherTax?supplierTax===otherTax:vendor&&vendor===canon(assistantValue(invoice,"vendor"))))return false;
+    const otherReg=assistantValue(invoice,"registration");if(reg&&otherReg&&reg!==otherReg)return false;
+    const notes=Array.isArray(i.notes)?i.notes:[];
+    const lines=Array.isArray(i.lines)?i.lines:[];
+    const labels=[...notes.filter(n=>typeof n==="string"&&/^Fuel delivery reference:\s*/i.test(n)).map(n=>n.replace(/^Fuel delivery reference:\s*/i,"")),...lines.flatMap(l=>[...String(l.description||"").matchAll(/\b(?:fuel delivery (?:note|ticket|reference)|delivery (?:note|ticket|reference)|release (?:no\.?|number|reference)|lieferschein|bon de livraison)\s*(?:no\.?|nr\.?|n[°º]|#|:)?\s*([A-Z0-9][A-Z0-9/-]*)/gi)].map(m=>m[1]))];
+    return labels.some(v=>canon(v)===ref);
+  });
 }
 async function invoiceRequestStatus(principal,id){
   const record=(await database(principal,"GET","document_records",{
-    select:"id,state,parent_document_id,document_type,created_by,review_metadata",
+    select:"id,state,parent_document_id,document_type,created_by,review_metadata,reviewed_data",
     organization_id:"eq."+principal.organization_id,id:"eq."+id,limit:"1"
   }))[0];
   if(!invoiceRequestEligible(record))return null;
@@ -7182,7 +7222,7 @@ async function invoiceRequestStatus(principal,id){
       document_id:"eq."+id,limit:"1"
     });
     return {state:rows[0]?.state||"unassessed",updated_at:rows[0]?.created_at||null,
-      can_update:canReviewIntake(principal)};
+      fiscal_assessment:fiscalDocumentAssessment(record),can_update:canReviewIntake(principal)};
   }catch{return {state:"unavailable",can_update:false};}
 }
 async function invoiceRequestUpdate(req,principal){
@@ -7271,11 +7311,8 @@ function financialRelationshipIntelligence(roots,proofs,links,allocations,ops,re
   const doc=r=>r.reviewed_data||{};
   const finalInvoice=r=>r?.state==="approved"&&
     ["fuel_invoice","handling_invoice","aircraft_supplies_invoice","generic_invoice"].includes(financialProfile(r))&&
-    Boolean(String(doc(r).invoice_number||"").trim())&&!nonFiscal(r);
-  const nonFiscal=r=>{
-    const value=String(doc(r).fiscal_disclaimer||"").normalize("NFKC").toLowerCase().replace(/\s+/g," ").trim();
-    return /\bnon[- ]fiscal receipt\b|\bno financial value\b|\bnot (?:a |an )?(?:final |tax |fiscal )?invoice\b|\b(?:cannot|can not|must not|does not constitute|should not)\b.{0,60}\b(?:final|fiscal|tax)?\s*invoice\b/.test(value);
-  };
+    Boolean(String(doc(r).invoice_number||"").trim())&&fiscalDocumentAssessment(r).role==="invoice_heading";
+  const nonFiscal=r=>fiscalDocumentAssessment(r).role==="non_final";
   const entry=(r,issues,extra={})=>{
     const m=assistantMoney(r);
     return {id:r.id,kind:"relationship_review",profile:financialProfile(r),
@@ -7318,10 +7355,25 @@ function financialRelationshipIntelligence(roots,proofs,links,allocations,ops,re
         relationship_reason:"Card method recorded, but no linked or self-contained payment confirmation. Review whether separate payment evidence is expected."}));
     }
   }
+  const fuelInvoices=roots.filter(r=>financialProfile(r)==="fuel_invoice");
+  const fuelMatches=new Map();
   const supportSeen=new Set();
   for(const r of roots){
+    if(r.state==="approved"&&!r.parent_document_id&&financialProfile(r)==="fuel_release")fuelMatches.set(r.id,fuelInvoiceCandidates(r,fuelInvoices));
     if(r.state!=="approved"||r.parent_document_id||states.has(r.id))continue;
     const profile=financialProfile(r);
+    if(profile==="fuel_release"){
+      const key=financialFingerprint(r)||r.id;
+      if(supportSeen.has(key))continue;supportSeen.add(key);
+      const candidates=fuelMatches.get(r.id)||[];
+      mergeIssue(entry(r,[candidates.length?"fuel_invoice_candidate":"fuel_invoice_review"],{
+        collection_candidate:candidates.length===0&&Boolean(reviewer)&&invoiceRequestEligible(r),
+        ...(candidates.length===1?{related_invoice_id:candidates[0].id}:{}),
+        relationship_reason:candidates.length?
+          "An approved fuel invoice explicitly references this delivery. Verify the reference and billing scope.":
+          "Fuel delivery evidence is not a supplier invoice. Check billing cycle, source archive and supplier before requesting an invoice."}));
+      continue;
+    }
     if(!["payment_slip","fuel_release","supplier_statement"].includes(profile)&&nonFiscal(r)){
       const anchor=approvedEstimateAnchor(r);
       if(anchor&&byId.get(anchor)?.state==="approved")continue;
@@ -7331,13 +7383,19 @@ function financialRelationshipIntelligence(roots,proofs,links,allocations,ops,re
       // invoice, not proof it is absent from the source system.
       mergeIssue(entry(r,["final_invoice_review"],{
         collection_candidate:Boolean(reviewer)&&invoiceRequestEligible(r),
-        relationship_reason:"The reviewed document explicitly says it is not a fiscal/final invoice. Check whether a final invoice is already available."}));
+        relationship_reason:"Reviewed heading or disclaimer indicates a non-final document. Check whether a final invoice is already available."}));
     }
   }
   // A verified, specifically linked final invoice is evidence that a
   // collection case may be resolved. Do not silently change its audit state.
   const requestItems=requests.items.map(item=>{
     const slip=byId.get(item.id);
+    if(financialProfile(slip)==="fuel_release"){
+      const candidates=fuelMatches.get(item.id)||[];
+      if(candidates.length!==1)return item;
+      return {...item,issues:["invoice_receipt_review"],related_invoice_id:candidates[0].id,
+        relationship_reason:"An approved fuel invoice explicitly references this delivery. Verify it before closing the collection case."};
+    }
     if(financialProfile(slip)!=="payment_slip")return item;
     const candidates=links.filter(l=>l.payment_document_id===item.id&&
       l.payment_result==="confirmed"&&finalInvoice(byId.get(l.expense_document_id)));
@@ -7693,11 +7751,21 @@ async function listRecords(principal,req) {
     for(const id of [p,...g.expenses.filter(id=>id!==g.anchor)])sharedParents.set(id,g.anchor);
     g.summary={payment_document_id:p,expense_count:g.expenses.length,amount_minor:money.minor,currency:money.currency};
   }
+  let collectionStates=null;
+  try{
+    const ids=[...familyRecords.keys()].filter(id=>UUID_FORMAT.test(id)).join(",");
+    const requests=ids?await database(principal,"GET","billy_invoice_request_current",{
+      select:"document_id,state",organization_id:"eq."+principal.organization_id,
+      document_id:"in.("+ids+")",limit:"101"}):[];
+    if(requests.length<101)collectionStates=new Map(requests.map(r=>[r.document_id,r.state]));
+  }catch{/* Collection lookup failure must not hide archive records or assert a missing invoice. */}
   const visible=record=>{
     const supportParent=approvedEstimateDisplayParent(record,familyRecords.get(approvedEstimateAnchor(record)));
     const effective=withResolvedAirport(withResolvedVendor(record,directory));
     const {original_storage_key,...rest}=effective;
     return {...rest,has_original:Boolean(original_storage_key),
+      ...(record.state==="approved"?{fiscal_assessment:fiscalDocumentAssessment(record)}:{}),
+      ...(collectionStates&&invoiceRequestEligible(record)?{invoice_collection_state:collectionStates.get(record.id)||"unassessed"}:{}),
       ...(supportParent?{supporting_parent_id:supportParent}:{}),
       ...(financialParents.has(record.id)?{financial_parent_id:financialParents.get(record.id)}:{}),
       ...(record.state==="approved"&&financialProfile(record)==="payment_slip"&&!record.parent_document_id&&
