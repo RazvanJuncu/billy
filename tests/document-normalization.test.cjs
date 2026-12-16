@@ -670,6 +670,9 @@ test("Regional date order requires matching issuer, clear city and postcode and 
   assert.equal(convert(doc,evidence,{...context,country:"US"}).fields.issue_date.status,"ambiguous");
   assert.equal(convert(doc,evidence.filter(r=>r.field_path!=="supplier_tax_id")).fields.issue_date.status,"ambiguous");
   assert.equal(convert({...doc,notes:[]}).fields.issue_date.status,"ambiguous");
+  const translated={...doc,notes:["Document heading: COMMERCIAL DOCUMENT of sale or service","Fiscal heading visibility: clear","Document reference label: DOCUMENTO N."]};
+  assert.equal(convert(translated).values.issue_date,"2026-12-02");
+  assert.equal(convert({...translated,notes:translated.notes.slice(0,2)}).fields.issue_date.status,"ambiguous");
   const invalid="03005160994";
   assert.equal(convert({...doc,supplier_tax_id:invalid},evidence.map(r=>r.field_path==="supplier_tax_id"?{...r,transcription:invalid}:r)).fields.issue_date.status,"ambiguous");
   assert.equal(convert(doc,evidence,context,"en").fields.issue_date.status,"ambiguous");

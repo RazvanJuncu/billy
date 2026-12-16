@@ -219,7 +219,7 @@ const INSTRUCTIONS =
   "dates, meter readings, currency codes, numeric values, quantities, brands or fuel grades. " +
   "For invoices issued on behalf of another party, supplier_name and supplier_tax_id belong to the legal supplier, not the intermediary or buyer. Capture the distinct invoice_issuer and issuer_tax_id only if explicitly identified, and commercial_brand only when visibly printed; never guess a brand or combine tax IDs. The merchant address belongs to the legal supplier, not the intermediary. "+
   "For all tax identifiers read the exact printed country prefix and digits from the specific entity block, with a separate tight evidence region per identifier. Do not repair digits to make a checksum pass, infer a country prefix, or borrow a number from another entity. "+
-  "In notes, preserve the exact printed PRIMARY document heading as one entry prefixed Document heading: (for example Pro forma invoice, Facture, Order confirmation, Delivery note). Do not infer a heading from the selected expense profile. Omit if absent or unreadable. Add exactly one notes entry Fiscal heading visibility: clear, obscured, illegible, or absent (use obscured if another document or crop covers the title; never guess). If a document identifier is visible, preserve its actual printed label separately as Document reference label: followed by the literal label (e.g. Ground Handling Charge Note No., Doc, Invoice No., Order No.); never invent an invoice label. Preserve the printed charge-note, order, estimate or delivery reference in service_reference where available, not as invoice_number; if the profile has no service_reference use a note Document reference: followed by the literal identifier. For a commercial sales receipt, including Italian Documento Commerciale, a printed receipt/document number (e.g. DOCUMENTO N.) belongs in invoice_number under the existing receipt-reference convention, with a tight printed evidence region; keep the literal label and identifier in notes too. Never treat a receipt reference as proof of a final invoice, nor copy a POS transaction, authorization, terminal, order or delivery reference into this field. Payment confirmation, a tax ID, an itemized total and the expense profile do not establish that a document is a final invoice. Keep fiscal evidence within the existing notes limit and never include payment secrets. On fuel invoices, preserve each explicitly labelled delivery ticket/release reference as a separate notes entry prefixed Fuel delivery reference: followed by the exact printed identifier; do not infer references. "+
+  "In notes, preserve the exact printed PRIMARY document heading as one entry prefixed Document heading: (for example Pro forma invoice, Facture, Order confirmation, Delivery note). Do not infer a heading from the selected expense profile. Copy the printed heading verbatim in its original language, including accents; never translate it inside the Document heading note. Omit if absent or unreadable. Add exactly one notes entry Fiscal heading visibility: clear, obscured, illegible, or absent (use obscured if another document or crop covers the title; never guess). If a document identifier is visible, preserve its actual printed label separately as Document reference label: followed by the literal label (e.g. Ground Handling Charge Note No., Doc, Invoice No., Order No.); never invent an invoice label. Preserve the printed charge-note, order, estimate or delivery reference in service_reference where available, not as invoice_number; if the profile has no service_reference use a note Document reference: followed by the literal identifier. For a commercial sales receipt, including Italian Documento Commerciale, a printed receipt/document number (e.g. DOCUMENTO N.) belongs in invoice_number under the existing receipt-reference convention, with a tight printed evidence region; keep the literal label and identifier in notes too. Never treat a receipt reference as proof of a final invoice, nor copy a POS transaction, authorization, terminal, order or delivery reference into this field. Payment confirmation, a tax ID, an itemized total and the expense profile do not establish that a document is a final invoice. Keep fiscal evidence within the existing notes limit and never include payment secrets. On fuel invoices, preserve each explicitly labelled delivery ticket/release reference as a separate notes entry prefixed Fuel delivery reference: followed by the exact printed identifier; do not infer references. "+
   "For every invoice or receipt, inspect only the PRIMARY document for printed payment evidence. Capture an explicit estimate-not-final-invoice disclaimer verbatim in fiscal_disclaimer with a tight printed evidence region; do not treat an estimate as a fiscal invoice. "+
   "For an explicitly printed card payment fee or percentage surcharge after a subtotal, preserve the original row order and literal description including percentage. Provide separate tight source regions for the fee row description and amount and the printed subtotal and grand total. Do not invent an amount, percentage or source region. Distinguish fee rows from tax and discounts. "+
   "For every populated line VAT rate, include a tight localized region with its exact printed transcription. Do not omit repeated identical zeros. For a printed paid sentence localize the full payment_evidence and the individual date, method and amount where visible. " +
@@ -1608,8 +1608,15 @@ function fiscalNoteValue(doc,prefix){
   const values=[...new Set((Array.isArray(doc?.notes)?doc.notes:[]).filter(n=>typeof n==="string"&&n.toLowerCase().startsWith(prefix.toLowerCase()+":")).map(n=>n.slice(prefix.length+1).trim()).filter(Boolean))];
   return values.length===1?values[0]:null;
 }
-function commercialReceiptHeading(value){
-  return /^documento commerciale(?: di vendita o prestazione(?: di servizi)?)?$/i.test(String(value??"").normalize("NFKC").replace(/\s+/g," ").trim());
+function commercialReceiptHeading(value,referenceLabel=null){
+  const fold=v=>String(v??"").normalize("NFKC").replace(/\s+/g," ").trim();
+  const heading=fold(value);
+  if(/^documento commerciale(?: di vendita o prestazione(?: di servizi)?)?$/i.test(heading))return true;
+  // A full translated statutory heading plus its independently retained
+  // Italian document-number label can identify the receipt form. The generic
+  // English phrase "commercial document" alone never establishes fiscal role.
+  return /^commercial document (?:of|for) (?:sale|sales) or (?:service|services|provision of services)$/i.test(heading)&&
+    /^documento\s*(?:n\.?|n[°º]|no\.?|numero)\s*[:.]?$/i.test(fold(referenceLabel));
 }
 function italianDomesticVatChecksum(value){
   if(!/^\d{11}$/.test(value)||/^0+$/.test(value))return false;
@@ -1631,7 +1638,7 @@ function regionalPostalInputs(doc,regions,language){
     // No synthetic tax prefix: the domestic checksum and explicit national
     // form only nominate Italy for independent postal verification.
     if(lang!=="it"||!italianDomesticVatChecksum(tax)||fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||
-       !commercialReceiptHeading(fiscalNoteValue(doc,"Document heading")))return null;
+       !commercialReceiptHeading(fiscalNoteValue(doc,"Document heading"),fiscalNoteValue(doc,"Document reference label")))return null;
     country="IT";
   }
   if(!supported[country]?.includes(lang))return null;
@@ -1943,7 +1950,7 @@ function receiptReferenceNoteCandidate(doc,profile){
   const heading=fiscalNoteValue(doc,"Document heading"),label=fiscalNoteValue(doc,"Document reference label"),value=fiscalNoteValue(doc,"Document reference");
   if(fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||!safeRecoveredText(value)||
      !/^[\p{L}\p{N}][\p{L}\p{N}./ -]{0,59}$/u.test(value)||!/[0-9]/.test(value))return [];
-  const receiptHeading=commercialReceiptHeading(heading)||/^(?:fiscal receipt|bon fiscal|tax receipt|kassenbon|quittung)$/i.test(String(heading??"").trim());
+  const receiptHeading=commercialReceiptHeading(heading,label)||/^(?:fiscal receipt|bon fiscal|tax receipt|kassenbon|quittung)$/i.test(String(heading??"").trim());
   const receiptLabel=/^(?:documento|document|receipt|scontrino|bon|beleg|quittung)\s*(?:n(?:o|r)?\.?|n[°º]|#|number|nummer)\s*[:.]?$/i.test(String(label??"").trim());
   if(!receiptHeading||!receiptLabel||[doc.transaction_reference,doc.authorization_code,doc.terminal_id,doc.pos_transaction_number,doc.service_reference].includes(value))return [];
   // A note is not a localized source region. Reuse the existing mandatory
@@ -7284,7 +7291,7 @@ function fiscalDocumentAssessment(record){
   if(["obscured","illegible"].includes(visibility))return result("unverified","heading_visibility","Fiscal title is "+visibility+". Obtain a clearer original before deciding whether a new invoice is required.",true);
   if(visibility==="clear"&&/^(?:(?:tax |commercial |final |fuel |handling )?invoice|facture(?: fiscale)?|rechnung|fattura|factur[ăa](?: fiscal[ăa])?|factura)(?:\s*(?:no\.?|n[°º]|nr\.?|#|:).*)?$/.test(h))
     return result("invoice_heading","heading","Invoice heading observed; this alone does not certify legal or tax validity.");
-  if(visibility==="clear"&&commercialReceiptHeading(h))
+  if(visibility==="clear"&&commercialReceiptHeading(h,referenceLabel))
     return result("receipt_heading","heading","Italian commercial sales receipt, not a supplier invoice; expense acceptance and invoice collection depend on company policy.");
   if(visibility==="clear"&&/^(?:fiscal receipt|bon fiscal|tax receipt|kassenbon|quittung)(?:\s*(?:no\.?|nr\.?|#|:).*)?$/.test(h))
     return result("receipt_heading","heading","Receipt heading observed; acceptance depends on company policy.");
