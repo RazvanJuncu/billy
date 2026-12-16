@@ -376,7 +376,14 @@ test("Tiny classifier edge overlaps are snapped to a nonintersecting seam withou
   assert.equal(split([original[0],{...original[1],x1:569}]),null);
   assert.equal(split([{x1:0,y1:0,x2:900,y2:900},{x1:899,y1:899,x2:1000,y2:1000}]),null);
   assert.equal(split([{x1:0,y1:0,x2:900,y2:900},{x1:200,y1:200,x2:800,y2:800}]),null);
-  assert.equal(split([{x1:0,y1:0,x2:80,y2:900},{x1:79,y1:10,x2:200,y2:800}]),null);
+  // Minimum paper extent must survive either rounding of a half-unit seam.
+  const minimum=[{x1:0,y1:0,x2:80,y2:900},{x1:79,y1:10,x2:200,y2:800}];
+  assert.equal(split(minimum),null);
+  assert.equal(split([...minimum].reverse()),null);
+  assert.equal(split([{x1:0,y1:0,x2:121,y2:900},{x1:120,y1:10,x2:200,y2:800}]),null);
+  assert.equal(split([{x1:0,y1:0,x2:900,y2:80},{x1:10,y1:79,x2:800,y2:200}]),null);
+  assert.ok(split([{x1:0,y1:0,x2:81,y2:900},{x1:80,y1:10,x2:200,y2:800}]));
+  assert.ok(split([{x1:0,y1:0,x2:80,y2:900},{x1:80,y1:10,x2:200,y2:800}]));
   const three=split([{x1:0,y1:10,x2:333,y2:900},{x1:332,y1:10,x2:666,y2:900},{x1:665,y1:10,x2:999,y2:900}]);
   assert.equal(three.length,3);
   assert.ok(three[0].x2<=three[1].x1&&three[1].x2<=three[2].x1);
