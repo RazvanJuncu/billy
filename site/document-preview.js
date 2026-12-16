@@ -62,31 +62,37 @@
   }
   function workspacePane(key,label){
     const pane=node("section","billy-preview-pane billy-preview-pane-"+key);
-    const toggle=node("button","billy-preview-pane-toggle");toggle.type="button";
-    const caption=node("span","billy-preview-pane-title",label);
-    const glyph=node("span","billy-preview-pane-glyph");glyph.setAttribute("aria-hidden","true");
-    toggle.append(caption,glyph);
     const content=node("div","billy-preview-pane-content");
     content.id="billy-preview-pane-"+key;
+    pane.append(content);
+    if(key==="data")return {pane,content};
+    const toggle=node("button","billy-preview-pane-toggle billy-preview-toggle-"+key);
+    toggle.type="button";
+    const glyph=node("span","billy-preview-pane-glyph");
+    glyph.setAttribute("aria-hidden","true");
+    toggle.append(glyph);
     toggle.setAttribute("aria-controls",content.id);
     const sync=()=>{
       const closed=collapsedPanes.has(key);
-      pane.classList.toggle("is-collapsed",closed);
+      pane.hidden=closed;
       content.hidden=closed;
       toggle.setAttribute("aria-expanded",String(!closed));
-      toggle.setAttribute("aria-label",(closed?"Expand ":"Collapse ")+label);
-      glyph.textContent=closed?"+":"−";
+      const action=(closed?"Show ":"Hide ")+label;
+      toggle.setAttribute("aria-label",action);
+      toggle.title=action;
     };
     toggle.addEventListener("click",()=>{
       if(collapsedPanes.has(key))collapsedPanes.delete(key);else collapsedPanes.add(key);
       sync();
     });
-    sync();pane.append(toggle,content);
-    return {pane,content};
+    sync();
+    return {pane,content,toggle};
   }
   function open(record){
     if(!record||!record.id)return;
     close();
+    collapsedPanes.clear();
+    collapsedPanes.add("source");collapsedPanes.add("settings");
     previousFocus=document.activeElement;
     const doc=record.reviewed_data||record.extracted_data||{};
     const classification=record.review_metadata?.classification||{};
@@ -113,7 +119,8 @@
     exit.addEventListener("click",close);header.append(heading,exit);
     const body=node("div","billy-preview-body billy-preview-workspace");
     const source=workspacePane("source","Original document"),data=workspacePane("data","Extracted data"),settings=workspacePane("settings","Operator settings");
-    body.append(source.pane,data.pane,settings.pane);
+    body.append(source.pane,source.toggle,data.pane,settings.toggle,settings.pane);
+    settings.content.append(node("h3","billy-preview-section-title","Operator settings"));
     if(record.is_duplicate&&record.duplicate_of&&!record.parent_document_id){
       const duplicate=node("div","billy-preview-duplicate");
       const mark=node("img","billy-preview-duplicate-piggy");
@@ -160,6 +167,7 @@
     if(record.state==="approved"){
       const viewer=node("section","billy-preview-original");
       const loading=node("p","billy-preview-original-loading","Loading original…");
+      source.content.append(node("h3","billy-preview-section-title","Original document"));
       viewer.append(loading);source.content.append(viewer);
       // Fetch bytes with team authorization. Never create public URLs for private documents.
       let busy=false;
