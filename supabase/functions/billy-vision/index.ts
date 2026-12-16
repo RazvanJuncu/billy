@@ -112,18 +112,18 @@ const CROSS_CHECK_EVIDENCE=arraySchema(["role","value","page","box_2d","currency
 const CROSS_CHECK_PROMPT=" For a handling invoice only, collect cross_check_evidence from the visible primary invoice and its clearly linked supporting pages. Return [] when not applicable or ambiguous. Transcribe each independently visible registration, flight number and service date for a single explicitly linked flight, and the explicit invoice billing period endpoints (shared month/year may be repeated only when printed). Capture printed exchange rates with explicit FROM currency and TO target_currency, separately printed foreign line net amounts with their zero-based matching primary invoice line_index ONLY when linkage is clear, and one clearly linked charge note's printed basic handling, additional handling TOTAL, handling total, airport landing/lighting/passenger/security/parking amounts, airport total, and grand total. For airport components explicitly printed as a dash use 0 only when the dash clearly means no charge; never invent missing components or a zero. For handling_total and each airport component, supply line_index only if it explicitly corresponds to the primary invoice line; otherwise null. Do not combine different flights, invoices or charge notes. For every observation provide its source page and bounding box; omit uncertain, inferred, calculated or illegible observations. Use explicit currencies for monetary amounts, null otherwise. Do not emit any unrelated identifiers or banking data. Never calculate a value to complete evidence.";
 // Semantic hints are deliberately separate from source transcription and editable fields.
 const SEMANTIC_CONTEXT_SCHEMA={type:"object",properties:{
-  issuer_country:{type:["string","null"]},country_basis:{type:"string",enum:["printed","inferred","unknown"]},
-  date_order:{type:"string",enum:["DMY","MDY","YMD","mixed","unknown"]},
-  decimal_separator:{type:"string",enum:[".",",","mixed","unknown"]},
-  thousands_separator:{type:"string",enum:[".",",","space","apostrophe","none","mixed","unknown"]},
-  evidence_paths:{type:"array",maxItems:8,items:{type:"string"}}
+  issuer_country:{type:["string","null"]},country_basis:{type:"string"},
+  date_order:{type:"string"},
+  decimal_separator:{type:"string"},
+  thousands_separator:{type:"string"},
+  evidence_paths:{type:"array",items:{type:"string"}}
 },required:["issuer_country","country_basis","date_order","decimal_separator","thousands_separator","evidence_paths"],additionalProperties:false};
-const SEMANTIC_INTERPRETATIONS_SCHEMA={type:"array",maxItems:24,items:{type:"object",properties:{
-  field_path:{type:"string"},kind:{type:"string",enum:["date","number","duration","vat_treatment"]},
-  raw:{type:"string"},value:{type:"string"},format:{type:"string",enum:["DMY","MDY","YMD","decimal_comma","decimal_dot","grouped_comma","grouped_dot","HH:MM","MM:SS","HH:MM:SS","explicit","unknown"]},
+const SEMANTIC_INTERPRETATIONS_SCHEMA={type:"array",items:{type:"object",properties:{
+  field_path:{type:"string"},kind:{type:"string"},
+  raw:{type:"string"},value:{type:"string"},format:{type:"string"},
   unit:{type:["string","null"]}
 },required:["field_path","kind","raw","value","format","unit"],additionalProperties:false}};
-const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates, ASCII decimal numeric strings without grouping, elapsed minutes for trip_duration_minutes and hours for hourly-billed waiting quantities; use field-specific format to distinguish HH:MM and MM:SS. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
+const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Context values: country_basis printed/inferred/unknown; date_order DMY/MDY/YMD/mixed/unknown; decimal_separator dot/comma/mixed/unknown (use literal . or ,); thousands_separator literal . or , or space/apostrophe/none/mixed/unknown. At most 8 evidence_paths. Candidate kind date/number/duration/vat_treatment; format DMY/MDY/YMD/decimal_comma/decimal_dot/grouped_comma/grouped_dot/HH:MM/MM:SS/HH:MM:SS/explicit/unknown. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates, ASCII decimal numeric strings without grouping, elapsed minutes for trip_duration_minutes and hours for hourly-billed waiting quantities; use field-specific format to distinguish HH:MM and MM:SS. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
     ...(PROFILE_FIELDS[profile]||[]),...CARD_EVIDENCE_FIELDS])];
@@ -5457,7 +5457,16 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   });
   if(!google.ok){
     timing.recordProvider("extraction",google);
-    console.error("Gemini error status",google.status);
+    // Provider error text may include document data; log only a fixed diagnostic category.
+    let diagnostic="unclassified";
+    try{
+      const payload=await google.json(),message=String(payload?.error?.message??"").toLowerCase();
+      if(/schema|too many states|nesting depth/.test(message))diagnostic=/complex|too many|limit|maximum|nesting/.test(message)?"schema_complexity":"schema_validation";
+      else if(/model|not supported/.test(message))diagnostic="model_or_feature";
+      else if(/token|quota|billing/.test(message))diagnostic="quota_or_tokens";
+      else if(/invalid argument/.test(message))diagnostic="invalid_argument";
+    }catch{}
+    console.error("Gemini error status",google.status,"category",diagnostic);
     return timedError("The AI engine returned HTTP "+google.status+(timing.serviceTier==="priority"?". Priority may be unavailable for this project; switch to Standard and retry.":". Check provider billing, quota and model access."),502);
   }
   const response=await google.json();
