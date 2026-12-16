@@ -218,7 +218,7 @@ test("Uploaded archive opens a saved-document preview instead of downloading JSO
   assert.match(preview,/addField\(brief,"Airport"/);
   assert.match(preview,/document\.createElement\(tag\)/);
   assert.match(index,/Fuel:\['path:M4 21V6/);
-  assert.match(html,/document-preview\.js\?v=1\.5\.6/);
+  assert.match(html,/document-preview\.js\?v=1\.5\.7-preview-arrows/);
   assert.match(read("site/sw.js"),/document-preview\.js/);
 });
 
@@ -359,7 +359,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
   assert.match(css,/body\[data-billy-screen\] \.studio-header\{[\s\S]*?padding:0 max\(24px,5vw\)!important/);
   assert.match(css,/body\[data-billy-screen="home"\] \.billy-artonomy-credit\{[\s\S]*?left:max\(24px,5vw\)/);
   assert.doesNotMatch(css,/\.billy-artonomy-credit\{[\s\S]*?position:static/);
-  assert.match(html,/simple\.css\?v=2\.5\.11/);
+  assert.match(html,/simple\.css\?v=2\.5\.12-preview-arrows/);
 });
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
@@ -378,7 +378,7 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="3"\],[\s\S]*?\.billy-hub-grid\[data-count="6"\]\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
-  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.11/);
+  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.12-preview-arrows/);
 });
 
 
@@ -630,10 +630,15 @@ test("Standalone approved payments show their service icon and category title wi
   assert.match(read("site/documents-index.js"),/const icon=node\.__billyDocument\.icon/);
 });
 
-test("Saved document review has independent collapsible source, data and settings panes",()=>{
+test("Saved document preview opens expanded with independent icon-only side controls",()=>{
   const preview=read("site/document-preview.js"),index=read("site/documents-index.js"),css=read("site/simple.css");
   assert.match(preview,/workspacePane\("source","Original document"\),data=workspacePane\("data","Extracted data"\),settings=workspacePane\("settings","Operator settings"\)/);
-  assert.match(preview,/body.append\(source.pane,data.pane,settings.pane\)/);
+  assert.match(preview,/body.append\(source.pane,source.toggle,data.pane,settings.toggle,settings.pane\)/);
+  assert.match(preview,/collapsedPanes.clear\(\)/);
+  assert.match(preview,/if\(key==="data"\)return \{pane,content\}/);
+  assert.match(preview,/pane.hidden=closed/);
+  assert.match(preview,/toggle.append\(glyph\)/);
+  assert.doesNotMatch(preview,/billy-preview-pane-title/);
   assert.match(preview,/content.hidden=closed/);
   assert.match(preview,/aria-expanded/);
   assert.match(preview,/source.content.append\(viewer\)/);
@@ -643,6 +648,8 @@ test("Saved document review has independent collapsible source, data and setting
   assert.match(preview,/refreshCollection\?\.\(record.id,request.state\)/);
   assert.match(index,/function refreshCollection\(id,collectionState\)/);
   assert.match(index,/applyCollectionLabel\(button,row.__billyRecord\)/);
-  assert.match(css,/\.billy-preview-pane.is-collapsed/);
+  assert.match(css,/\.billy-preview-pane\[hidden\]/);
+  assert.match(css,/\.billy-preview-pane-toggle\{display:grid;place-items:center;align-self:center/);
+  assert.doesNotMatch(css,/\.billy-preview-pane.is-collapsed/);
   assert.match(css,/@media\(max-width:900px\)/);
 });

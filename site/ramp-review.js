@@ -466,8 +466,7 @@
     toggleEvidence.setAttribute("aria-controls",evidence.id);
     const grip=create("span","ramp-source-grip");
     grip.setAttribute("aria-hidden","true");
-    const sourceLabel=create("span","ramp-source-label","Original");
-    toggleEvidence.append(grip,sourceLabel);
+    toggleEvidence.append(grip);
     let sourceOpen=false;
     const setSourceOpen=open=>{
       sourceOpen=Boolean(open);
@@ -509,7 +508,7 @@
       suppressClick=false;
       setSourceOpen(!sourceOpen);
     });
-    workspace.append(evidence,compact);
+    workspace.append(evidence,toggleEvidence,compact);
     root.append(workspace,advanced);
     const intro=create("div","ramp-header");
     intro.append(
@@ -704,23 +703,19 @@
     inspectOriginal.type="button";
     minorActions.append(fieldNotPresent,inspectOriginal,fieldCancel);
     fieldButtons.append(fieldConfirm,fieldEdit);
-    const fieldHeading=create("div","ramp-field-heading");
-    fieldHeading.append(fieldTitle,toggleEvidence);
-    detail.append(fieldHeading,sourceTitle,sourceCrop,currentCaption,
+    detail.append(fieldTitle,sourceTitle,sourceCrop,currentCaption,
       currentValue,fieldInput,calendarMode,reason,normalizedHint,onlinePanel,fieldButtons,minorActions);
     compact.append(detail);
-    // Keep the handle visually attached to the active card, outside the
-    // clipped result scroller. Narrow layouts use an inline header control.
+    // The closed handle follows the visible review viewport, not a field.
+    // In split view the CSS rail owns its position independently of scrolling.
     const resultScroller=root.closest?.(".result-body");
     let sourceFrame=null;
     function layoutSourceHandle(){
       sourceFrame=null;
-      if(!reviewActive||detail.hidden)return;
-      const rect=detail.getBoundingClientRect?.();
+      if(!reviewActive)return;
       const bounds=resultScroller?.getBoundingClientRect?.();
       const viewport=window.innerWidth||0;
-      const leftOffset=sourceOpen?59:80;
-      const gutter=Boolean(rect&&viewport>=901&&rect.left>=leftOffset+8);
+      const gutter=Boolean(!sourceOpen&&bounds&&viewport>=901);
       toggleEvidence.dataset.gutter=String(gutter);
       if(!gutter){
         toggleEvidence.dataset.inView="true";
@@ -728,11 +723,10 @@
         toggleEvidence.style.top="";
         return;
       }
-      const top=Math.max(rect.top+16,(bounds?.top??0)+6,6);
-      const bottom=Math.min(rect.bottom,bounds?.bottom??window.innerHeight,window.innerHeight);
-      toggleEvidence.dataset.inView=String(top+72<=bottom);
-      toggleEvidence.style.left=(rect.left-leftOffset)+"px";
-      toggleEvidence.style.top=top+"px";
+      const top=Math.max(bounds.top,0),bottom=Math.min(bounds.bottom,window.innerHeight);
+      toggleEvidence.dataset.inView=String(bottom-top>=44);
+      toggleEvidence.style.left=Math.max(4,bounds.left-30)+"px";
+      toggleEvidence.style.top=Math.max(top,(top+bottom-44)/2)+"px";
     }
     function scheduleSourceHandleLayout(){
       if(sourceFrame!==null)return;
@@ -740,7 +734,7 @@
       else layoutSourceHandle();
     }
     const sourceObserver=typeof ResizeObserver==="function"?new ResizeObserver(scheduleSourceHandleLayout):null;
-    sourceObserver?.observe(detail);
+    if(resultScroller)sourceObserver?.observe(resultScroller);
     sourceObserver?.observe(workspace);
     window.addEventListener("scroll",scheduleSourceHandleLayout,true);
     window.addEventListener("resize",scheduleSourceHandleLayout);
@@ -962,7 +956,7 @@
       onlinePanel.hidden=true;
       cropper?.cancel();
       sourceCrop.replaceChildren();
-      detail.hidden=true;setSourceOpen(false);paint();
+      detail.hidden=true;paint();
     }
     function nextAttention(afterPath){
       // Keep the user's place: next unresolved segment, wrapping if needed.
@@ -1129,7 +1123,6 @@
           create("p","ramp-crop-status","Source crop unavailable · inspect the original document."));
       }
       detail.hidden=false;
-      scheduleSourceHandleLayout();
       setEditMode(false);
       paint();
       detail.scrollIntoView?.({block:"nearest",behavior:"smooth"});
@@ -1137,7 +1130,7 @@
     fieldCancel.addEventListener("click",closeEditor);
     inspectOriginal.addEventListener("click",()=>{
       setSourceOpen(true);
-      evidence.scrollIntoView?.({block:"nearest",behavior:"smooth"});
+      if(window.matchMedia?.("(max-width: 900px)")?.matches)evidence.scrollIntoView?.({block:"nearest",behavior:"smooth"});
     });
     fieldEdit.addEventListener("click",()=>{
       if(!selected)return;

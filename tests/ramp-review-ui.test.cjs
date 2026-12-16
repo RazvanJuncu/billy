@@ -539,21 +539,21 @@ test("Relationship cards are closed native disclosures in one shared list, retai
  assert.match(css,/\.ramp-relationship-header:focus-visible\{/);
 });
 
+
 test("Collapsed source drawer does not consume Jar layout width or stretch the review card",()=>{
   assert.match(css,/\.ramp-source-handle\[data-gutter="true"\]\{position:fixed;/);
-  assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]\{display:flex;/);
   assert.match(css,/\.result-body:has\(\.ramp-review-workspace\)\{flex:0 1 auto;min-height:0!important\}/);
   assert.doesNotMatch(css,/writing-mode:vertical/);
-  assert.doesNotMatch(ramp,/ramp-source-handle-label/);
+  assert.doesNotMatch(ramp,/ramp-source-label/);
   assert.match(ramp,/toggleEvidence\.setAttribute\("aria-label",label\)/);
 });
-
-test("Original drawer control follows the active card rather than workspace height",()=>{
-  assert.match(ramp,/fieldHeading.append\(fieldTitle,toggleEvidence\)/);
-  assert.match(ramp,/rect=detail.getBoundingClientRect/);
-  assert.match(ramp,/rect.top\+16/);
-  assert.match(ramp,/addEventListener\("scroll",scheduleSourceHandleLayout,true\)/);
-  assert.match(ramp,/detail.hidden=true;setSourceOpen\(false\)/);
+test("Split review keeps the original centered and the Jar independently scrollable",()=>{
+  assert.match(ramp,/workspace.append\(evidence,toggleEvidence,compact\)/);
+  assert.match(ramp,/bounds=resultScroller\?\.getBoundingClientRect/);
+  assert.doesNotMatch(ramp,/detail.hidden=true;setSourceOpen\(false\)/);
+  assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]\{display:grid;[^}]*height:100%/);
+  assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]>\.ramp-ui\{[^}]*overflow-y:auto/);
+  assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]>\.ramp-evidence\{[^}]*justify-content:safe center/);
   assert.match(css,/\.review-visual\[data-viewer="compact"\] \.review-preview-scroll\{[^}]*overflow:auto/);
   assert.match(css,/\[data-highlights="false"\] \.review-sheet-markers\{display:none\}/);
 });
