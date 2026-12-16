@@ -547,3 +547,10 @@ test("Collapsed source drawer does not consume Jar layout width or stretch the r
   assert.doesNotMatch(ramp,/ramp-source-handle-label/);
   assert.match(ramp,/toggleEvidence\.setAttribute\("aria-label",label\)/);
 });
+
+test("Original drawer handle remains at a constant desktop height and viewer is independently scrollable",()=>{
+  assert.match(css,/\.ramp-source-handle\{[^}]*top:88px;transform:none;/);
+  assert.doesNotMatch(css,/\.ramp-source-handle\{[^}]*top:50%/);
+  assert.match(css,/\.review-visual\[data-viewer="compact"\] \.review-preview-scroll\{[^}]*overflow:auto/);
+  assert.match(css,/\[data-highlights="false"\] \.review-sheet-markers\{display:none\}/);
+});
