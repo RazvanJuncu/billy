@@ -400,8 +400,14 @@
     const controller=verificationPlan?new AbortController():null;
     let busy=false;
     let selected=null,editMode=false;
-    const cropper=window.BillyQuickVerifyCrop?.create(sourceFile)||null;
-    disposeActiveCrop=()=>{reviewActive=false;controller?.abort();cropper?.dispose();};
+    const cropper=window.BillyQuickVerifyCrop?.create(sourceFile,page=>window.BillyRegions?.rotationFor(page)||0)||null;
+    function refreshRotatedCrop(event){
+      if(!selected||!substantive(valueAt(doc,selected)))return;
+      const region=regions.find(item=>item.field_path===selected&&window.BillyQuickVerifyCrop?.validRegion(item));
+      if(region?.page===event.detail?.page&&cropper)void cropper.show(region,sourceCrop);
+    }
+    root.addEventListener?.("billy-preview-rotation",refreshRotatedCrop);
+    disposeActiveCrop=()=>{reviewActive=false;controller?.abort();cropper?.dispose();root.removeEventListener?.("billy-preview-rotation",refreshRotatedCrop);};
     // The original detailed UI remains functional, but is hidden by default.
     const advanced=create("section","ramp-advanced");
     advanced.hidden=true;
@@ -447,6 +453,8 @@
           scroller.scrollLeft=0;
         });
         tools.append(pages,zoom,highlights);
+        const rotate=visual.querySelector(".review-rotate-control");
+        if(rotate)tools.append(rotate);
         toolbar.append(title,tools);
         const diagnostics=create("details","ramp-viewer-diagnostics");
         diagnostics.open=false;

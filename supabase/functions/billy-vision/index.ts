@@ -124,6 +124,13 @@ const SEMANTIC_INTERPRETATIONS_SCHEMA={type:"array",items:{type:"object",propert
   unit:{type:["string","null"]}
 },required:["field_path","kind","raw","value","format","unit"],additionalProperties:false}};
 const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Context values: country_basis printed/inferred/unknown; date_order DMY/MDY/YMD/mixed/unknown; decimal_separator dot/comma/mixed/unknown (use literal . or ,); thousands_separator literal . or , or space/apostrophe/none/mixed/unknown. At most 8 evidence_paths. Candidate kind date/number/duration/vat_treatment; format DMY/MDY/YMD/decimal_comma/decimal_dot/grouped_comma/grouped_dot/HH:MM/MM:SS/HH:MM:SS/explicit/unknown. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates and ASCII decimal numeric strings without grouping. For elapsed times, use field-specific format HH:MM, MM:SS or HH:MM:SS according to the transaction context and plausibility. Copy the exact raw elapsed text into value as well as raw: Billy computes the exact conversion from the raw digits, with minutes for trip_duration_minutes and hours for hourly-billed waiting quantities. Do not calculate a decimal duration. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
+// Display-only orientation. All evidence coordinates remain in source space.
+const PREVIEW_ROTATIONS_SCHEMA={type:"array",items:{type:"string",enum:["0","90","180","270","unknown"]}};
+const PREVIEW_ROTATIONS_PROMPT=" Return preview_rotations: for each source page in order (one entry for an image; at most 30 pages for a PDF), the CLOCKWISE rotation in degrees needed to make the PRIMARY document on that page upright, relative to the original displayed page. Allowed strings: 0, 90, 180, 270, unknown. Use unknown if uncertain; never guess from aspect ratio or orientation of a different overlaid paper. For a foreground crop use ONLY that paper. Keep every evidence box in the original unrotated source page coordinates, not in the upright reading orientation. Do not rotate or reinterpret coordinates.";
+function cleanPreviewRotations(raw,mime){
+  if(!Array.isArray(raw))return [];
+  return raw.slice(0,mime==="application/pdf"?30:1).map(v=>["0","90","180","270"].includes(v)?Number(v):null);
+}
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
     ...(PROFILE_FIELDS[profile]||[]),...CARD_EVIDENCE_FIELDS])];
@@ -131,9 +138,9 @@ const invoiceSchemaFor = profile => {
     lines:arraySchema(LINE_FIELDS,props(LINE_FIELDS)),
     notes:{type:"array",items:{type:"string"}},regions:EVIDENCE,
     document_language:{type:"string"},english_translations:ENGLISH_TRANSLATIONS,entity_check_fields:ENTITY_HINTS,
-    document_context:SEMANTIC_CONTEXT_SCHEMA,semantic_interpretations:SEMANTIC_INTERPRETATIONS_SCHEMA,
+    document_context:SEMANTIC_CONTEXT_SCHEMA,semantic_interpretations:SEMANTIC_INTERPRETATIONS_SCHEMA,preview_rotations:PREVIEW_ROTATIONS_SCHEMA,
      ...(profile==="handling_invoice"?{cross_check_evidence:CROSS_CHECK_EVIDENCE}:{})},
-    required:[...fields,"lines","notes","regions","document_language","english_translations","entity_check_fields","document_context","semantic_interpretations",...(profile==="handling_invoice"?["cross_check_evidence"]:[])],additionalProperties:false};
+    required:[...fields,"lines","notes","regions","document_language","english_translations","entity_check_fields","document_context","semantic_interpretations","preview_rotations",...(profile==="handling_invoice"?["cross_check_evidence"]:[])],additionalProperties:false};
 };
 const CLASSIFIER_SCHEMA = {
   type:"object",properties:{
@@ -191,8 +198,8 @@ const FUEL_SCHEMA = {
       interpreted_as:textSchema
     }),notes:{type:"array",items:{type:"string"}},regions:EVIDENCE,
     document_language:{type:"string"},english_translations:ENGLISH_TRANSLATIONS,entity_check_fields:ENTITY_HINTS,
-    document_context:SEMANTIC_CONTEXT_SCHEMA,semantic_interpretations:SEMANTIC_INTERPRETATIONS_SCHEMA},
-  required:[...FUEL_FIELDS,"handwritten_entries","notes","regions","document_language","english_translations","entity_check_fields","document_context","semantic_interpretations"],additionalProperties:false
+    document_context:SEMANTIC_CONTEXT_SCHEMA,semantic_interpretations:SEMANTIC_INTERPRETATIONS_SCHEMA,preview_rotations:PREVIEW_ROTATIONS_SCHEMA},
+  required:[...FUEL_FIELDS,"handwritten_entries","notes","regions","document_language","english_translations","entity_check_fields","document_context","semantic_interpretations","preview_rotations"],additionalProperties:false
 };
 const RECHECK_SCHEMA = {
   type:"object",properties:{
@@ -5191,7 +5198,7 @@ async function backgroundJobs(req,principal){
       filename:"attachment.jpg",parent_document_id:job.parent_id,extraction_id:id,source_sha256:record.source_sha256,
       invoice:record.document_type==="invoice"?record.extracted_data:null,
       fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
-      validation_warnings:record.validation_warnings,regions:record.regions_data,
+      validation_warnings:record.validation_warnings,regions:record.regions_data,preview_rotations:record.review_metadata?.preview_rotations||[],
       confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
       external_checks:record.review_metadata?.external_checks,normalized_data:record.review_metadata?.normalization?.extracted,
       translation:record.translation_metadata,handwriting_training_capture_enabled:false};
@@ -5496,7 +5503,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       {text:INSTRUCTIONS+" Extraction profile: "+profile+". Expense category: "+
         classification.expense_category+". "+PROFILE_INSTRUCTIONS[profile]+
         (profile==="handling_invoice"&&!nestedPrimary?CROSS_CHECK_PROMPT:profile==="handling_invoice"?" Return cross_check_evidence=[].":"")+
-        fleetExtractionContext(profile)+SEMANTIC_PROMPT+
+        fleetExtractionContext(profile)+SEMANTIC_PROMPT+PREVIEW_ROTATIONS_PROMPT+
         " The classification name does not justify inferring text not present on the paper."+
         (nestedHint===profile?" IMPORTANT: This image is a server-generated crop of a specific physically attached paper. Extract ONLY the foreground "+profile+" paper inside the crop. Ignore the underlying parent paper, including any surrounding invoice totals, vendor, date, and identifiers not printed on the foreground. Read rotated text in its correct orientation; return region coordinates in the original encoded image orientation and read only actual foreground text. Do not copy parent flight or payment metadata into raw OCR fields.":"")+
         (nestedPrimary?" IMPORTANT: A separate document is physically attached/overlaid on this PRIMARY page. "+
@@ -5536,14 +5543,15 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   timing.recordProvider("extraction",google,response);
   timing.mark("extraction_ai_ms",extractionStarted);
   const parsingStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  let fields,sourceDoc,regions,translation,identityHints=[],crossEvidence=[],semanticContext=null,semanticCandidates=null;
+  let fields,sourceDoc,regions,translation,identityHints=[],crossEvidence=[],semanticContext=null,semanticCandidates=null,previewRotations=[];
   try{
     const message=(response.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
     const parsed=JSON.parse(message);
     regions=cleanRegions(parsed.regions,type);
-    const {regions: _evidence,document_language:_language,
+    const {preview_rotations:previewRotationInput,regions: _evidence,document_language:_language,
       english_translations:_translations,entity_check_fields:_identityHints,cross_check_evidence:_crossEvidence,
       document_context:semanticContextInput,semantic_interpretations:semanticCandidatesInput,...structured}=parsed;
+    previewRotations=cleanPreviewRotations(previewRotationInput,mime);
     semanticContext=semanticContextInput;semanticCandidates=semanticCandidatesInput;
      crossEvidence=profile==="handling_invoice"&&!nestedPrimary?cleanCrossEvidence(_crossEvidence):[];
     identityHints=Array.isArray(_identityHints)?
@@ -5735,7 +5743,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       semantic_shadow:semanticAudit,semantic_scope:semanticScope,
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
-      inference:timing.snapshot().inference,
+      inference:timing.snapshot().inference,preview_rotations:previewRotations,
       ...(nestedPrimary?{nested_primary:true}:{}),
       ...(intakeSubmissionId?{intake_submission_id:intakeSubmissionId}:{})},
     model_name:extractionModel,token_usage:usage
@@ -5761,7 +5769,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     source_sha256:hash,extraction_id:id,
     invoice:type==="invoice"?fields:null,
     fuel_release:type==="fuel_release"?fields:null,
-    validation_warnings:warnings,usage,regions,confidence:null,external_checks:externalChecks,
+    validation_warnings:warnings,usage,regions,preview_rotations:previewRotations,confidence:null,external_checks:externalChecks,
     confidence_promotions:auditSaved?promotionPaths(crossContext.report,type):[],
     review_verification:reviewPlan?{date_paths:reviewPlan.date_paths,entity_paths:reviewPlan.entity_paths}:null,
     normalized_data:normalized,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
@@ -10981,7 +10989,7 @@ async function intakeReviewDetail(principal,id){
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
     invoice:record.document_type==="invoice"?familyEffectiveDocument(record,familyResolution):null,
     fuel_release:record.document_type==="fuel_release"?record.extracted_data:null,
-    validation_warnings:effectiveWarnings,regions:[...(record.regions_data||[]),...sharedQuantityUnitRegions(record.extracted_data,record.regions_data||[],record.document_type)],
+    preview_rotations:meta.preview_rotations||[],validation_warnings:effectiveWarnings,regions:[...(record.regions_data||[]),...sharedQuantityUnitRegions(record.extracted_data,record.regions_data||[],record.document_type)],
     confidence_promotions:promotionPaths(crossAudit.report,record.document_type),
     // Recomputed audit sidecar; only evidence-gated warning replacement affects the Jar.
     intelligence_snapshot,

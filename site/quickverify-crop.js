@@ -27,7 +27,7 @@
     const sy=Math.max(0,Math.min(height-desiredHeight,centerY-desiredHeight/2));
     return {sx,sy,sw:desiredWidth,sh:desiredHeight};
   }
-  function create(file){
+  function create(file,rotationFor=()=>0){
     let disposed=false,ticket=0,sourceUrl=null,imagePromise=null,pdfPromise=null,loadingTask=null;
     const pdfInput=!!file&&(file.type==="application/pdf"||/\.pdf$/i.test(file.name||""));
     function info(text){
@@ -97,7 +97,11 @@
       try{
         const source=await sourceOnPage(region.page);
         if(disposed||current!==ticket)return;
-        const bounds=cropBounds(region,source.width,source.height);
+        const geometry=window.BillyRegions;
+        const rotation=geometry?.normalizeRotation(rotationFor(region.page))||0;
+        const size=rotation?geometry.rotatedSize(source.width,source.height,rotation):source;
+        const displayRegion=rotation?{...region,box_2d:geometry.rotateBox(region.box_2d,rotation)}:region;
+        const bounds=cropBounds(displayRegion,size.width,size.height);
         if(!bounds)throw Error("Region unavailable");
         const canvas=document.createElement("canvas");
         // Bounded canvas display: do not create multi-megapixel crop previews.
@@ -106,7 +110,10 @@
         canvas.height=Math.max(1,Math.round(bounds.sh*scale));
         const ctx=canvas.getContext("2d",{alpha:false});
         if(!ctx)throw Error("Canvas unavailable");
-        ctx.drawImage(source.drawable,
+        if(rotation){
+          const originalBounds=geometry.originalCrop(bounds,source.width,source.height,rotation);
+          geometry.drawRotated(ctx,source.drawable,originalBounds,canvas.width,canvas.height,rotation);
+        }else ctx.drawImage(source.drawable,
           bounds.sx,bounds.sy,bounds.sw,bounds.sh,
           0,0,canvas.width,canvas.height);
         canvas.setAttribute("role","img");

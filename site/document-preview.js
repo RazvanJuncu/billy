@@ -232,7 +232,21 @@
           media.src=mime==="application/pdf"?url+"#view=Fit&navpanes=0":url;
           const direct=node("a","billy-preview-source-note","Open original");
           direct.href=url;direct.target="_blank";direct.rel="noopener noreferrer";
-          viewer.replaceChildren(media,direct);
+          // The direct link always opens the untouched archived bytes. Only the image preview is oriented.
+          const geometry=window.BillyRegions;
+          const rotation=geometry?.normalizeRotation(record.review_metadata?.preview_rotations?.[0])||0;
+          let displayMedia=media;
+          if(mime!=="application/pdf"&&rotation){
+            try{
+              await media.decode();
+              if(overlay!==shade)return;
+              displayMedia=geometry.orientedDrawable(media,media.naturalWidth,media.naturalHeight,rotation);
+              displayMedia.className="billy-preview-image";
+              displayMedia.setAttribute("role","img");
+              displayMedia.setAttribute("aria-label","Upright document preview; original unchanged");
+            }catch{displayMedia=media;}
+          }
+          if(overlay===shade)viewer.replaceChildren(displayMedia,direct);
           note.textContent="Original archived securely.";
         }catch{
           if(overlay===shade){
