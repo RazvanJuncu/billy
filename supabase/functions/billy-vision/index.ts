@@ -2430,7 +2430,7 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
       const same=typeof result==="number"&&typeof previous==="number"?Math.abs(result-previous)<.000001:result===previous;
       status=previous===null?"compatible":same?"agree":"conflict";
       reason=status==="compatible"?"source_conversion_valid_but_not_independently_proven":status==="agree"?"matches_existing_normalization":"differs_from_existing_normalization";
-      if(report.context?.country_status==="conflict"&&status==="compatible"){status="conflict";reason="issuer_context_conflict";}
+      if(k!=="date"&&report.context?.country_status==="conflict"&&status==="compatible"){status="conflict";reason="issuer_context_conflict";}
     }
     report.counts[status]++;
     // Only retain allowlisted field paths, typed conversion results and fixed reason codes.
@@ -2448,24 +2448,14 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
   const excluded=scope?.excluded||[];
   const trusted=regions.filter(r=>!operatorVerified.has(r.field_path)&&!regions.some(s=>s.field_path===r.field_path&&excluded.length&&!evidenceOutsideOverlay(s.box_2d,excluded)));
   const clear=(path,value)=>dateEvidenceClear(trusted,path,value)&&trusted.filter(r=>r.field_path===path).every(r=>evidenceBoxValid(r.box_2d)&&Number.isInteger(r.page)&&r.page>0);
-  const samePage=(a,b)=>trusted.some(x=>x.field_path===a&&trusted.some(y=>y.field_path===b&&y.page===x.page));
   const ctx=audit.context,country=ctx?.issuer_country;
   const localLanguages={RO:["ro"],FR:["fr"],DE:["de"],AT:["de"],IT:["it"],ES:["es"],PT:["pt"],NL:["nl"],BE:["fr","nl","de"],CH:["fr","de","it"],GB:["en"],IE:["en","ga"],US:["en"],AU:["en"],NZ:["en"]};
-  const expectedOrder=country==="US"?"MDY":Object.hasOwn(localLanguages,country||"")?"DMY":null;
   const tax=taxIdAssessment(doc.supplier_tax_id);
   const issuerProof=ctx?.country_status==="printed_match"||
     (ctx?.country_status==="context_candidate"&&ctx.evidence_paths.includes("supplier_tax_id")&&clear("supplier_tax_id",doc.supplier_tax_id)&&
       ["format_valid","checksum_valid"].includes(tax.status)&&tax.country===country&&
       ctx.evidence_paths.includes("merchant_city")&&clear("merchant_city",doc.merchant_city)&&
       localLanguages[country]?.includes(String(language??"").split("-")[0]));
-  // A localized issuer city, currency and matching document language can
-  // establish a date convention without requiring a tax ID on every receipt.
-  // USD/English alone does not distinguish US-style dates internationally.
-  const localCurrency={RO:"RON",FR:"EUR",DE:"EUR",AT:"EUR",IT:"EUR",ES:"EUR",PT:"EUR",NL:"EUR",BE:"EUR",CH:"CHF",GB:"GBP",IE:"EUR",AU:"AUD",NZ:"NZD"};
-  const contextualIssuer=ctx?.country_status==="context_candidate"&&
-    Object.hasOwn(localCurrency,country||"")&&canonicalCurrency(doc.currency).value===localCurrency[country]&&
-    localLanguages[country]?.includes(String(language??"").split("-")[0])&&
-    ["merchant_city","currency"].every(k=>ctx.evidence_paths.includes(k)&&clear(k,doc[k]));
   const hints={},suggestions={};
   const numberOptions=(raw)=>{
     const parsed=canonicalNumber(raw);
@@ -2477,19 +2467,22 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
     baseline.issues.filter(i=>i.field_path===row.field_path).every(i=>i.code==="ambiguous");
   for(const row of audit.candidates){
     const p=row.field_path;
+    // Gemini interprets the date order. Billy only validates the conversion
+    // of the actual source reading, preserves explicit printed format/weekday
+    // evidence and respects manual corrections. No country/city/currency,
+    // language or document-wide date-order corroboration is required.
+    if(row.kind==="date"){
+      if(operatorVerified.has(p)||!["compatible","agree","conflict"].includes(row.status)||
+        !["DMY","MDY"].includes(row.format)||!row.interpreted||
+        canonicalDate(doc[p]).status!=="ambiguous"||!clear(p,doc[p]))continue;
+      const layout=explicitDateLayout(doc,trusted,p),weekday=explicitWeekdayDate(doc,trusted,p);
+      if([layout,weekday].some(proof=>proof&&(proof.status!=="ok"||proof.value!==row.interpreted)))continue;
+      hints[p]={value:row.interpreted,status:"ok",resolution:"ai_date_order_normalized"};
+      continue;
+    }
     if(!eligible(row))continue;
     let proof=null;
-    if(row.kind==="date"&&(issuerProof||contextualIssuer&&["merchant_city","currency"].every(k=>samePage(k,p)))&&ctx.country_status!=="conflict"&&ctx.date_order===expectedOrder&&row.format===expectedOrder&&
-      canonicalDate(doc[p]).status==="ambiguous"&&clear(p,doc[p])&&
-      !trusted.some(r=>r.field_path===p&&(r.date_layout||r.weekday_marker))&&
-      ctx.evidence_paths.some(k=>samePage(k,p))&&
-      ![...DATE_FIELDS].some(k=>{
-        if(!clear(k,doc[k])||k===p)return false;
-        const m=String(doc[k]).trim().match(/^(\d{1,2})([./-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
-        return m&&(expectedOrder==="DMY"?+m[3]>12:+m[1]>12);
-      })){
-      proof=issuerProof?"ai_date_order_corroborated_by_issuer":"ai_date_order_corroborated_by_local_context";
-    }else if(row.kind==="number"&&/^lines\[\d+\]\.(quantity|unit_price)$/.test(p)&&type==="invoice"){
+    if(row.kind==="number"&&/^lines\[\d+\]\.(quantity|unit_price)$/.test(p)&&type==="invoice"){
       const m=p.match(/^lines\[(\d+)\]\.(quantity|unit_price)$/),i=+m[1],key=m[2],line=doc.lines?.[i];
       const cur=canonicalCurrency(doc.currency).value;
       if(line&&cur&&["quantity","unit_price"].every(k=>clear("lines["+i+"]."+k,line[k]))&&
@@ -2510,18 +2503,8 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
     if(proof)hints[p]={value:row.interpreted,status:"ok",resolution:proof};
     // A clear, valid conversion is useful even when independent proof is
     // unavailable. Keep it as a suggestion, not an accepted inventory value.
-    else if(["date","number","duration"].includes(row.kind)&&row.interpreted!=null&&
-      audit.candidates.filter(c=>c.field_path===p).length===1&&
-      (row.kind!=="date"||(ctx&&["printed_match","context_candidate"].includes(ctx.country_status)&&
-        ctx.date_order===row.format&&["DMY","MDY"].includes(row.format)&&
-        (!expectedOrder||expectedOrder===row.format)&&clear(p,doc[p])&&
-        !trusted.some(r=>r.field_path===p&&(r.date_layout||r.weekday_marker))&&
-        ctx.evidence_paths.some(k=>samePage(k,p))&&
-        ![...DATE_FIELDS].some(k=>{
-          if(k===p||!clear(k,doc[k]))return false;
-          const m=String(doc[k]).trim().match(/^(\d{1,2})([./-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
-          return m&&(row.format==="DMY"?+m[3]>12:+m[1]>12);
-        }))))suggestions[p]=row.interpreted;
+    else if(["number","duration"].includes(row.kind)&&row.interpreted!=null&&
+      audit.candidates.filter(c=>c.field_path===p).length===1)suggestions[p]=row.interpreted;
   }
   const normalized=Object.keys(hints).length?normalizeDocument(doc,type,profile,regions,language,postalContext,hints):baseline;
   for(const [p,hint] of Object.entries(hints)){
@@ -2651,6 +2634,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       if(layout||weekday)return layout||weekday;
       const parsed=canonicalDate(v);
       if(parsed.status!=="ambiguous")return parsed;
+      // A valid source-bound Gemini date order takes precedence over inferred locale heuristics.
+      if(semanticHints[name]?.resolution==="ai_date_order_normalized")return semanticHints[name];
       const contextual=name==="due_date"&&type==="invoice"?contextualInvoiceDueDate(document,regions,profile):null;
       return contextual||verifiedDateOrder(document,regions,name,language,postalContext,profile,type)||parsed;
     });
@@ -10626,7 +10611,7 @@ function pendingSemanticNormalization(record,base){
     result.values.vat_document_treatment="excluded";
   }
   // Existing pending records can reuse the same semantic normalizer without
-  // re-extraction. Only copy suggestions; retain all stored proof/issue states.
+  // re-extraction. Accept validated dates; retain unrelated proof/issue states.
   const semantic=storedSemanticInputs(record,doc);
   if(semantic.candidates?.length){
     const {normalized:current}=semanticNormalizedDocument(doc,record.document_type,record.review_metadata?.classification?.profile,
@@ -10634,6 +10619,12 @@ function pendingSemanticNormalization(record,base){
       semantic.context,semantic.candidates,semantic.scope);
     for(const [p,field] of Object.entries(current.fields||{})){
       const target=result.fields?.[p];
+      if(DATE_FIELDS.has(p)&&field.resolution==="ai_date_order_normalized"&&target?.status==="ambiguous"&&
+        target.raw===field.raw&&!(result.issues||[]).some(i=>i.field_path===p&&i.code!=="ambiguous")){
+        result.fields[p]=field;result.values[p]=field.value;
+        result.issues=(result.issues||[]).filter(i=>!(i.field_path===p&&i.code==="ambiguous"));
+        continue;
+      }
       if(field.suggestion_source!=="semantic_interpretation"||target?.status!=="ambiguous"||
         target.raw!==field.raw||target.suggested_value!=null||
         (result.issues||[]).some(i=>i.field_path===p&&i.code!=="ambiguous"))continue;
