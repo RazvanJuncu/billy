@@ -8,8 +8,8 @@ function normalizer(){
   const a=edge.indexOf("// Billy Normalization Engine 1.0");
   const b=edge.indexOf("function validate(doc,type",a);
   assert.ok(a>0&&b>a,"Normalization engine block exists");
-  const sandbox={};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","site/airport-intelligence.js"),"utf8")+edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;this.sameDay=fuelSameDayDate;this.words=fuelWords;this.postalInputs=regionalPostalInputs;this.postalMatch=regionalPostalMatch;",sandbox);
+  const sandbox={structuredClone};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","site/airport-intelligence.js"),"utf8")+edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.refresh=refreshPendingNormalization;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;this.sameDay=fuelSameDayDate;this.words=fuelWords;this.postalInputs=regionalPostalInputs;this.postalMatch=regionalPostalMatch;",sandbox);
   return sandbox;
 }
 const parsed=n=>normalizer().number(n);
@@ -763,4 +763,43 @@ test("039 Czech invoice dates and koruna preserve literal readings and normalize
   assert.equal(JSON.stringify(source),before);
   const mismatch=c.convert({currency:"EUR",grand_total:"529,99 Kč"},"invoice","taxi_receipt");
   assert.ok(mismatch.issues.some(i=>i.code==="currency_mismatch"));
+});
+
+test("Pending normalization refresh upgrades 039 without mutating stored OCR or independent issues",()=>{
+  const c=normalizer();
+  const doc={currency:"Kč",issue_date:"7. 12. 2026",service_date:"7. 12. 2026",subtotal:"529,99",grand_total:"529,99",lines:[{description:"Fare",quantity:"1",net_amount:"529,99"}]};
+  const record={state:"extracted",document_type:"invoice",extracted_data:doc,review_metadata:{classification:{profile:"taxi_receipt"}}};
+  const base=JSON.parse(JSON.stringify(c.convert(doc,"invoice","taxi_receipt")));
+  base.version="1.3";
+  for(const p of ["currency","issue_date","service_date"]){
+    delete base.values[p];base.fields[p].value=null;base.fields[p].status="ambiguous";
+    base.issues.push({field_path:p,code:"ambiguous"});
+  }
+  base.issues.push({field_path:"currency",code:"currency_missing"});
+  for(const amount of Object.values(base.amounts))amount.currency=null;
+  base.line_items[0].values.net_amount.currency=null;
+  const before=JSON.stringify(base),source=JSON.stringify(record);
+  const out=c.refresh(record,base);
+  assert.equal(out.values.currency,"CZK");
+  assert.equal(out.values.issue_date,"2026-12-07");
+  assert.equal(out.values.service_date,"2026-12-07");
+  assert.equal(out.amounts.grand_total.currency,"CZK");
+  assert.equal(out.line_items[0].values.net_amount.currency,"CZK");
+  assert.equal(out.issues.length,0);
+  assert.equal(out.status,"ready");
+  assert.equal(out.effective_version,"1.4");
+  assert.equal(JSON.stringify(base),before);
+  assert.equal(JSON.stringify(record),source);
+  assert.equal(c.refresh({...record,state:"approved"},base),base);
+  assert.equal(c.refresh({...record,review_metadata:{reprocess_request:"pending"}},base),base);
+  const unsafe=JSON.parse(before);
+  unsafe.issues.push({field_path:"issue_date",code:"reprocess_regression"},{field_path:"supplier_name",code:"ambiguous"});
+  unsafe.amounts.grand_total.value=530;
+  const protectedResult=c.refresh(record,unsafe);
+  assert.equal(protectedResult.fields.issue_date.status,"ambiguous");
+  assert.equal(protectedResult.fields.currency.status,"ambiguous");
+  assert.equal(protectedResult.fields.service_date.value,"2026-12-07");
+  assert.ok(protectedResult.issues.some(i=>i.code==="reprocess_regression"));
+  assert.ok(protectedResult.issues.some(i=>i.field_path==="supplier_name"));
+  assert.equal(protectedResult.status,"needs_review");
 });
