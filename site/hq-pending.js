@@ -97,7 +97,72 @@
         try{await get("?job_id="+encodeURIComponent(job.id)+"&attention=1",body);overlay.close();}
         catch(e){status.textContent=e.message;}
       };
-      if(data.status==="failed")overlay.append(button("Retry processing",()=>void submit({action:"retry"})));
+      if(Number.isInteger(data.pdf_manual_page_count)&&data.pdf_manual_page_count>=2&&data.pdf_manual_page_count<=30){
+        const count=data.pdf_manual_page_count,cuts=new Set();
+        overlay.classList.add("billy-multi-panel");
+        overlay.style.cssText="width:min(980px,96vw);max-width:96vw;max-height:94dvh;padding:18px;overflow:auto;box-sizing:border-box";
+        heading.textContent="Document structure";
+        const editor=el("section","","billy-multi-content");
+        editor.style.cssText="padding:0;gap:12px;overflow:visible";
+        editor.append(el("p",data.filename+" · "+count+" pages","billy-multi-hint"),
+          el("p","Keep pages from the same document together. Add a split only between separate documents. Inspect each page for physical attachments.","billy-multi-hint"));
+        const list=el("div");list.style.cssText="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px";
+        const cards=[],boundaries=[];
+        for(let i=1;i<=count;i++){
+          const card=el("div","","billy-multi-row");card.style.cssText="display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:0";
+          const title=el("strong","PDF page "+i);const canvas=el("canvas");
+          canvas.setAttribute("aria-label","Preview of PDF page "+i);canvas.style.cssText="width:100%;height:auto;background:#292c30;border-radius:4px;display:none";
+          const link=el("a","View page "+i);link.href=url+"#page="+i;link.target="_blank";link.rel="noopener noreferrer";link.style.color="inherit";
+          const groupLabel=el("span","","billy-multi-hint");card.append(title,canvas,link,groupLabel);
+          if(i<count){
+            const split=button("Split after page "+i,()=>{if(busy)return;cuts.has(i)?cuts.delete(i):cuts.add(i);render();});
+            split.classList.add("billy-multi-add");boundaries.push({i,split});card.append(split);
+          }
+          cards.push({canvas,groupLabel});list.append(card);
+        }
+        let busy=false;
+        const label=el("label");label.style.cssText="display:flex;align-items:flex-start;gap:8px;font-size:13px";
+        const checked=el("input");checked.type="checkbox";
+        label.append(checked,el("span","I reviewed all pages, confirmed the grouping and found no separate papers physically attached to a page."));
+        const summary=el("strong"),previewStatus=el("p","","billy-multi-hint");previewStatus.setAttribute("role","status");
+        const confirm=button("Confirm structure and process",async()=>{
+          if(busy||!checked.checked)return;
+          busy=true;close.disabled=true;render();
+          try{await submit({action:"group_pdf",groups:groups(),confirmed:true,no_physical_overlays:true});}
+          finally{busy=false;close.disabled=false;if(overlay.isConnected)render();}
+        });
+        confirm.classList.add("billy-multi-use");
+        const groups=()=>{const result=[];let first=1;for(let i=1;i<=count;i++)if(i===count||cuts.has(i)){result.push({first_page:first,last_page:i});first=i+1;}return result;};
+        function render(){
+          const g=groups();
+          summary.textContent=g.length+" document"+(g.length===1?"":"s")+" · "+count+" pages";
+          cards.forEach((card,i)=>{card.groupLabel.textContent="Document "+(1+g.findIndex(x=>i+1>=x.first_page&&i+1<=x.last_page));});
+          for(const {i,split} of boundaries){split.disabled=busy;split.setAttribute("aria-pressed",String(cuts.has(i)));split.textContent=cuts.has(i)?"Join with next page":"Split after page "+i;split.style.setProperty("background",cuts.has(i)?"#ededed":"#2c2f32","important");split.style.setProperty("color",cuts.has(i)?"#17191b":"#f4f4f4","important");}
+          checked.disabled=busy;confirm.disabled=busy||!checked.checked;confirm.textContent=busy?"Submitting…":"Confirm structure and process";
+        }
+        checked.addEventListener("change",render);editor.append(summary,list,previewStatus,label,confirm);preview.after(editor);render();
+        overlay.addEventListener("cancel",e=>{if(busy)e.preventDefault();});
+        // Keep the original PDF viewer and page links usable if previews fail.
+        let loading=null,closed=false;
+        overlay.addEventListener("close",()=>{closed=true;if(loading)void loading.destroy().catch(()=>{});},{once:true});
+        void (async()=>{
+          try{
+            const lib=await import("https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs");
+            if(closed)return;
+            lib.GlobalWorkerOptions.workerSrc="https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.worker.min.mjs";
+            loading=lib.getDocument({data:bytes.slice(),isEvalSupported:false,enableScripting:false});
+            const pdf=await loading.promise;
+            if(pdf.numPages!==count)throw Error("Page count mismatch.");
+            for(let i=1;i<=count&&!closed;i++){
+              const page=await pdf.getPage(i),base=page.getViewport({scale:1}),v=page.getViewport({scale:Math.min(1,420/Math.max(base.width,base.height))});
+              const canvas=cards[i-1].canvas;canvas.width=Math.max(1,Math.floor(v.width));canvas.height=Math.max(1,Math.floor(v.height));
+              await page.render({canvasContext:canvas.getContext("2d"),viewport:v}).promise;
+              canvas.style.display="block";page.cleanup();
+            }
+          }catch{if(!closed)previewStatus.textContent="Page thumbnails unavailable. Use the original PDF and page links to inspect each page.";}
+          finally{if(loading&&!closed){try{await loading.destroy();}catch{}loading=null;}}
+        })();
+      }else if(data.status==="failed")overlay.append(button("Retry processing",()=>void submit({action:"retry"})));
       if(data.attention_kind==="layout"&&data.classification?.multiple_documents_visible===true&&["image/jpeg","image/png"].includes(data.source_mime)){
         // Keep the HQ split contract unchanged: all boxes are in original-image
         // coordinates (0–1000), and no extraction starts until explicit confirmation.
