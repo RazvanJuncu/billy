@@ -420,8 +420,7 @@
     toggleEvidence.setAttribute("aria-controls",evidence.id);
     const grip=create("span","ramp-source-grip");
     grip.setAttribute("aria-hidden","true");
-    const handleLabel=create("span","ramp-source-handle-label","Original");
-    toggleEvidence.append(grip,handleLabel);
+    toggleEvidence.append(grip);
     let sourceOpen=false;
     const setSourceOpen=open=>{
       sourceOpen=Boolean(open);
