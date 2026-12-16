@@ -144,7 +144,9 @@
     const state=record.invoice_collection_state;
     if(state==="to_request")return "Invoice to request";
     if(state==="requested")return "Invoice requested";
-    if(awaitingInvoice(record))return ["received","not_required"].includes(state)?"Payment needs matching":"Awaiting invoice";
+    // HQ explicitly waived invoice collection. Keep matching state intact, but do not show a collection warning.
+    if(state==="not_required")return "";
+    if(awaitingInvoice(record))return state==="received"?"Payment needs matching":"Awaiting invoice";
     if(state!=="unassessed"||record.supporting_parent_id)return "";
     const role=record.fiscal_assessment?.role;
     if(role==="delivery_evidence"||role==="non_final")return "Awaiting invoice";
