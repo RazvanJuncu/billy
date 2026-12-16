@@ -408,7 +408,51 @@
     const evidence=create("section","ramp-evidence");
     evidence.hidden=true;
     const visual=advanced.querySelector(".review-visual");
-    if(visual)evidence.appendChild(visual);
+    if(visual){
+      evidence.appendChild(visual);
+      const heading=visual.querySelector(".review-visual-heading");
+      const pages=visual.querySelector(".review-evidence-pages");
+      const scroller=visual.querySelector(".review-preview-scroll");
+      const status=visual.querySelector(".review-preview-status");
+      const editor=visual.querySelector(".review-evidence-editor");
+      const caption=visual.querySelector(".review-evidence-legend");
+      const legend=visual.querySelector(".review-risk-legend");
+      const regions=visual.querySelector(".review-region-list");
+      if(heading&&pages&&scroller&&status&&editor&&caption&&legend&&regions){
+        visual.dataset.viewer="compact";
+        visual.dataset.highlights="false";
+        visual.dataset.zoom="fit";
+        const toolbar=create("div","ramp-viewer-toolbar");
+        const title=create("span","ramp-viewer-title","Original document");
+        const tools=create("div","ramp-viewer-tools");
+        const highlights=create("button","ramp-viewer-control","Highlights");
+        highlights.type="button";
+        highlights.setAttribute("aria-pressed","false");
+        highlights.title="Show estimated evidence regions (legibility, not accuracy)";
+        highlights.addEventListener("click",()=>{
+          const show=visual.dataset.highlights!=="true";
+          visual.dataset.highlights=String(show);
+          highlights.setAttribute("aria-pressed",String(show));
+        });
+        const zoom=create("button","ramp-viewer-control","Fit");
+        zoom.type="button";
+        zoom.setAttribute("aria-label","Toggle fit width and 150% zoom");
+        zoom.setAttribute("aria-pressed","false");
+        zoom.addEventListener("click",()=>{
+          const enlarged=visual.dataset.zoom==="fit";
+          visual.dataset.zoom=enlarged?"enlarged":"fit";
+          zoom.textContent=enlarged?"150%":"Fit";
+          zoom.setAttribute("aria-pressed",String(enlarged));
+          scroller.scrollLeft=0;
+        });
+        tools.append(pages,zoom,highlights);
+        toolbar.append(title,tools);
+        const diagnostics=create("details","ramp-viewer-diagnostics");
+        diagnostics.append(create("summary","","Evidence details"),heading,caption,legend,regions);
+        const note=create("p","ramp-viewer-note","AI highlights show estimated legibility, not verified accuracy.");
+        visual.append(toolbar,scroller,note,status,editor,diagnostics);
+      }
+    }
     const compact=create("section","ramp-ui");
     // The full original is optional context, not another review step.
     const workspace=create("div","ramp-review-workspace");
