@@ -359,7 +359,21 @@ test("Tiny classifier edge overlaps are snapped to a nonintersecting seam withou
   assert.equal(reversed[0].x1,reversed[1].x2);
   const vertical=split([{x1:30,y1:10,x2:900,y2:501},{x1:100,y1:498,x2:800,y2:990}]);
   assert.equal(vertical[0].y2,vertical[1].y1);
-  assert.equal(split([original[0],{...original[1],x1:576}]),null);
+  // A second classifier pass moved the two edges by only a few units.
+  const jitter=split([{...original[0],x2:583},{...original[1],x1:578}]);
+  assert.ok(jitter);
+  assert.equal(jitter[0].x2,581);
+  assert.equal(jitter[1].x1,581);
+  // Absolute image-scale limit and independent small-paper relative limit.
+  const wide=[{x1:0,y1:0,x2:505,y2:950},{x1:495,y1:20,x2:1000,y2:930}];
+  assert.ok(split(wide));
+  assert.equal(split([wide[0],{...wide[1],x1:494}]),null);
+  const narrow=[{x1:0,y1:0,x2:500,y2:950},{x1:496,y1:20,x2:696,y2:930}];
+  assert.ok(split(narrow));
+  assert.equal(split([narrow[0],{...narrow[1],x2:695}]),null);
+  assert.ok(split([{x1:30,y1:0,x2:900,y2:505},{x1:100,y1:495,x2:800,y2:1000}]));
+  assert.equal(split([{x1:30,y1:0,x2:900,y2:505},{x1:100,y1:494,x2:800,y2:1000}]),null);
+  assert.equal(split([original[0],{...original[1],x1:569}]),null);
   assert.equal(split([{x1:0,y1:0,x2:900,y2:900},{x1:899,y1:899,x2:1000,y2:1000}]),null);
   assert.equal(split([{x1:0,y1:0,x2:900,y2:900},{x1:200,y1:200,x2:800,y2:800}]),null);
   assert.equal(split([{x1:0,y1:0,x2:80,y2:900},{x1:79,y1:10,x2:200,y2:800}]),null);
