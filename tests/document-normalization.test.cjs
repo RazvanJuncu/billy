@@ -204,9 +204,9 @@ test("Inline units, conflicting units, VAT rates, and currency disagreement rema
 });
 
 test("Normalization is recalculated after approval and stored as metadata, not OCR overwrite",()=>{
-  assert.match(edge,/const normalized=normalizeDocument\(fields,type,profile,regions,translation\?\.source_language,postalContext\)/);
+  assert.match(edge,/const \{normalized,audit:semanticAudit\}=semanticNormalizedDocument\(fields,type,profile,regions,translation\?\.source_language,postalContext,semanticContext,semanticCandidates,semanticScope\)/);
   assert.match(edge,/normalization:\{version:NORMALIZATION_VERSION,extracted:normalized,\.\.\.\(postalContext\?\{postal_date_context:postalContext\}:\{\}\)\}/);
-  assert.match(edge,/const approvedNormalized=normalizeDocument\(checked,data.document_type/);
+  assert.match(edge,/const \{normalized:approvedNormalized,audit:approvedSemanticAudit\}=semanticNormalizedDocument\(checked,data\.document_type/);
   assert.match(edge,/approved:approvedNormalized/);
   assert.match(edge,/normalized_data:approvedNormalized/);
   assert.match(edge,/reviewed_data:checked/);

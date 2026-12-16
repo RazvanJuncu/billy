@@ -34,7 +34,7 @@ function mockBackend(opts={}) {
   const stored=new Map(), calls=[], examples=[...(opts.preloadedExamples||[])], googlePrompts=[], completenessPrompts=[], financialLinks=[];
   let handler;
   const googleResponse=()=>new Response(JSON.stringify({
-    candidates:[{content:{parts:[{text:JSON.stringify({...opts.fuelDoc||doc,regions:opts.regions||regions,document_language:opts.language||"en",english_translations:opts.englishTranslations||[]})}]}}],
+    candidates:[{content:{parts:[{text:JSON.stringify({...opts.fuelDoc||doc,regions:opts.regions||regions,document_language:opts.language||"en",english_translations:opts.englishTranslations||[],document_context:opts.semanticContext,semantic_interpretations:opts.semanticCandidates})}]}}],
     usageMetadata:{promptTokenCount:1000,candidatesTokenCount:120,totalTokenCount:1120}
   }),{status:200,headers:{"Content-Type":"application/json"}});
   const mockFetch=async (input, init={})=>{
@@ -1197,4 +1197,23 @@ test("Missing-field audit is one bounded request, persists source evidence, and 
   }));
   assert.equal(approval.status,409);
   assert.equal(completenessPrompts.length,1);
+});
+
+test("Extraction stores semantic context as private shadow evidence without changing approval inputs",async()=>{
+  const semanticContext={issuer_country:"RO",country_basis:"inferred",date_order:"DMY",decimal_separator:",",thousands_separator:".",evidence_paths:[]};
+  const semanticCandidates=[{field_path:"issue_date",kind:"date",raw:"2026-11-07",value:"2026-11-07",format:"YMD",unit:null}];
+  const region={field_path:"issue_date",page:1,box_2d:[100,100,130,500],transcription:"2026-11-07",visual_clarity:"clear",script_type:"printed",alternate_readings:[]};
+  const {handler,call,stored,googlePrompts}=mockBackend({semanticContext,semanticCandidates,regions:[region]});
+  const form=new FormData();
+  form.append("file",new File([new Uint8Array([255,216,5,6])],"receipt.jpg",{type:"image/jpeg"}));
+  form.append("document_type","invoice");
+  const response=await handler(call("/api/vision/extract","POST",{body:form}));
+  assert.equal(response.status,200);
+  const prediction=await response.json(),record=stored.get(prediction.extraction_id);
+  assert.equal(record.review_metadata.semantic_shadow.mode,"hybrid");
+  assert.equal(record.review_metadata.semantic_shadow.candidates[0].status,"agree");
+  assert.equal(record.extracted_data.issue_date,"2026-11-07");
+  assert.equal(record.extracted_data.document_context,undefined);
+  assert.equal(prediction.invoice.semantic_interpretations,undefined);
+  assert.ok(googlePrompts.some(p=>p.includes("semantic_interpretations SEPARATELY")));
 });

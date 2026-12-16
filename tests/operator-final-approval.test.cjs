@@ -51,7 +51,7 @@ test("Deterministic checks still validate approved edits, while old image uncert
   assert.match(code,/const approvalRegions=\(source\.regions_data\|\|\[\]\)\.filter/);
   assert.match(code,/!operatorVerified\.has\(row\.field_path\)/);
   assert.match(code,/validate\(checked,data\.document_type,approvalRegions/);
-  assert.match(code,/normalizeDocument\(checked,data\.document_type/);
+  assert.match(code,/semanticNormalizedDocument\(checked,data\.document_type/);
   assert.match(backend,/field_provenance:provenance/);
 });
 
@@ -65,7 +65,7 @@ test("One approval action retains confirmation, corrections and audit claims",()
 });
 
 test("Fuel date approval requires calendar normalization and never a second model call",()=>{
-  const begin=backend.indexOf("const approvedNormalized=normalizeDocument(checked,data.document_type");
+  const begin=backend.indexOf("const {normalized:approvedNormalized,audit:approvedSemanticAudit}=semanticNormalizedDocument(checked,data.document_type");
   const end=backend.indexOf("const reviewMetadata={",begin);
   const code=backend.slice(begin,end);
   assert.match(code,/data\.document_type==="fuel_release"&&checked\.delivery_date&&/);

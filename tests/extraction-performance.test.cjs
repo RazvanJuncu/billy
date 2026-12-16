@@ -48,7 +48,7 @@ test("Independent date rereading and public entity checks run concurrently witho
   assert.ok(validationEnd>end);
   const afterward=server.slice(end,validationEnd);
   assert.match(afterward,/const warnings=validate\(fields,type,regions,profile,crossContext\)/);
-  assert.match(afterward,/const normalized=normalizeDocument\(fields,type,profile,regions,translation\?\.source_language,postalContext\)/);
+  assert.match(afterward,/const \{normalized,audit:semanticAudit\}=semanticNormalizedDocument\(fields,type,profile,regions,translation\?\.source_language,postalContext,semanticContext,semanticCandidates,semanticScope\)/);
   assert.match(server,/date_visual_corrections:dateVisualCorrections/);
   assert.match(server,/external_checks:externalChecks/);
 });
