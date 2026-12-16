@@ -223,6 +223,9 @@
             const fiscal=request.fiscal_assessment;
             if(fiscal)copy.append(node("small","",roles[fiscal.role]||"Fiscal purpose not verified"));
             if(fiscal?.heading)copy.append(node("small","","Printed heading: "+fiscal.heading));
+            if(fiscal?.reference_label)copy.append(node("small","","Printed reference label: "+fiscal.reference_label));
+            if(fiscal?.reason)copy.append(node("small","",fiscal.reason));
+            if(fiscal?.evidence_origin==="audit_visual_review")copy.append(node("small","","Source: separate visual audit of supplied document."));
             copy.append(node("small","","Independent of payment status. Marking requested records your follow-up; Billy does not send an email."));
             strip.append(copy);
             if(request.can_update){
@@ -241,6 +244,7 @@
               const feedback=node("small","","");feedback.setAttribute("role","status");
               save.addEventListener("click",async()=>{
                 if(select.value==="received"&&!window.confirm("Confirm that the required invoice has actually been received and verified?"))return;
+                if(select.value==="to_request"&&!window.confirm("Confirm that an invoice is required and not already available in the source records?"))return;
                 save.disabled=true;select.disabled=true;
                 try{
                   const h=await window.BillyAccounts.sessionHeaders();
