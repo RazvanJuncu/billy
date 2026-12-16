@@ -510,7 +510,7 @@ function parseFuelQuantity(value){
 }
 // Billy Normalization Engine 1.0: typed, conservative, auditable values.
 // Source OCR and operator-corrected strings are NEVER silently overwritten.
-const NORMALIZATION_VERSION="1.3";
+const NORMALIZATION_VERSION="1.4";
 const ISO_CURRENCIES=new Set(("AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW").split(" "));
 const NUMERIC_FIELDS=new Set(["payment_amount","outstanding_balance","arrival_pax","departure_pax","reported_quantity","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount","trip_duration_minutes","quantity","fuel_quantity","delivered_quantity","requested_quantity","fuel_density","meter_start","meter_finish","night_count","number_of_nights","meal_count","item_count","tax_rate","vat_rate"]);
 const MONETARY_FIELDS=new Set(["outstanding_balance","grand_total","subtotal","vat_total","unit_price","net_amount","gross_amount","vat_amount"]);
@@ -518,7 +518,7 @@ const COUNT_FIELDS=new Set(["arrival_pax","departure_pax","trip_duration_minutes
 const DATE_FIELDS=new Set(["issue_date","due_date","delivery_date","service_date","document_date","payment_date","check_in_date","check_out_date","stay_start","stay_end","parking_start","parking_end"]);
 function canonicalCurrency(raw){
   const input=String(raw??"").normalize("NFKC").trim();
-  const aliases={"€":"EUR","EURO":"EUR","EUROS":"EUR","LEI":"RON","LEU":"RON","RON":"RON","£":"GBP","TL":"TRY","₺":"TRY","TÜRK LIRASI":"TRY","TÜRK LİRASI":"TRY","TURKISH LIRA":"TRY","ZŁ":"PLN"};
+  const aliases={"€":"EUR","EURO":"EUR","EUROS":"EUR","LEI":"RON","LEU":"RON","RON":"RON","£":"GBP","TL":"TRY","₺":"TRY","TÜRK LIRASI":"TRY","TÜRK LİRASI":"TRY","TURKISH LIRA":"TRY","ZŁ":"PLN","KČ":"CZK"};
   const normalized=aliases[input.toUpperCase()]||input.toUpperCase();
   return ISO_CURRENCIES.has(normalized)?
     {value:normalized,status:"ok"}:
@@ -528,8 +528,8 @@ function canonicalCurrency(raw){
 // reconciliation, even when it uses a local symbol rather than an ISO code.
 function printedAmountCurrency(raw){
   const text=String(raw??"").normalize("NFKC").trim();
-  const match=text.match(/^([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})\s*(?=[+\-\d])/iu)||
-    text.match(/\s*([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})$/iu);
+  const match=text.match(/^([€£₺]|EURO|LEI|TL|ZŁ|KČ|[A-Z]{3})\s*(?=[+\-\d])/iu)||
+    text.match(/\s*([€£₺]|EURO|LEI|TL|ZŁ|KČ|[A-Z]{3})$/iu);
   return match?canonicalCurrency(match[1]).value:null;
 }
 function canonicalNumber(raw){
@@ -538,8 +538,8 @@ function canonicalNumber(raw){
   // Only documented currency identifiers/symbols can accompany a monetary
   // amount. Other text stays invalid rather than being stripped destructively.
   const currencyToken=token=>canonicalCurrency(token).status==="ok";
-  x=x.replace(/^([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})\s*(?=[+\-\d])/iu,(full,token)=>currencyToken(token)?"":full)
-     .replace(/\s*([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})$/iu,(full,token)=>currencyToken(token)?"":full).trim();
+  x=x.replace(/^([€£₺]|EURO|LEI|TL|ZŁ|KČ|[A-Z]{3})\s*(?=[+\-\d])/iu,(full,token)=>currencyToken(token)?"":full)
+     .replace(/\s*([€£₺]|EURO|LEI|TL|ZŁ|KČ|[A-Z]{3})$/iu,(full,token)=>currencyToken(token)?"":full).trim();
   if(!x)return {value:null,status:"invalid",reason:"No numeric value."};
   // Swiss grouping is explicit: accept apostrophes only between complete
   // three-digit groups, not as arbitrary characters to strip.
@@ -731,7 +731,10 @@ function canonicalDate(raw){
     const first=+m[1],second=+m[2];
     if(first<=12&&second<=12&&first!==second)return {value:null,status:"ambiguous",reason:"Hyphenated date could be DD-MM or MM-DD; confirm the source."};
     day=first>12?first:second;month=first>12?second:first;year=+m[3];
-  }else if((m=text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/))){
+  // Czech and other dotted DMY dates may include typographic spaces after
+  // either period. Keep the existing dotted-date convention and calendar
+  // validation; do not strip arbitrary spaces or disambiguate slash dates.
+  }else if((m=text.match(/^(\d{1,2})\.[ \t]*(\d{1,2})\.[ \t]*(\d{4})$/))){
     day=+m[1];month=+m[2];year=+m[3];
   }else if((m=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))){
     if(+m[1]<=12&&+m[2]<=12&&+m[1]!==+m[2])
@@ -1349,7 +1352,7 @@ function canonicalFlight(raw){
 function canonicalLineMeasure(raw,kind){
   const source=String(raw??"").normalize("NFKC").replace(/[\u00a0\u202f]/g," ").trim();
   const unitPattern="(?:km|kilomet(?:er|re)s?|t|tonnes?|metric\\s+tons?|h|hr|hrs|hours?|ore)";
-  const currencyPattern="(?:€|EUR|RON|LEI|USD|\\$|CHF|GBP|£)";
+  const currencyPattern="(?:€|EUR|RON|LEI|USD|\\$|CHF|GBP|£|CZK|KČ)";
   let amount=source,unit=null,currency=null;
   if(kind==="quantity"){
     const match=source.match(new RegExp("^(.+?)\\s*("+unitPattern+")$","i"));
@@ -2257,8 +2260,8 @@ function equivalentRegressionMoney(a,b,currentCurrency,previousCurrency){
   if(cur.status!=="ok"||prev.status!=="ok"||cur.value!==prev.value)return false;
   const parse=raw=>{
     const s=String(raw??"").normalize("NFKC").trim();
-    const prefix=s.match(/^([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})\s*(?=[+\-\d])/iu);
-    const suffix=s.match(/\s*([€£₺]|EURO|LEI|TL|ZŁ|[A-Z]{3})$/iu);
+    const prefix=s.match(/^([€£₺]|EURO|LEI|TL|ZŁ|KČ|[A-Z]{3})\s*(?=[+\-\d])/iu);
+    const suffix=s.match(/\s*([€£₺]|EURO|LEI|TL|ZŁ|KČ|[A-Z]{3})$/iu);
     if(prefix&&suffix)return null;
     const token=prefix?.[1]||suffix?.[1];
     if(token&&canonicalCurrency(token).value!==cur.value)return null;
@@ -2897,8 +2900,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   for(const name of ["subtotal","vat_total","grand_total","outstanding_balance","payment_amount"]){
     if(!(name in values))continue;
     amounts[name]={value:values[name],currency};
-    const written=String(document[name]||"").match(/(?:^|\s)(CHF|EUR|RON|USD|GBP|RSD|PLN|HUF|CZK|TRY|MDL)(?:$|\s)/i);
-    if(written&&currency&&written[1].toUpperCase()!==currency)
+    const written=printedAmountCurrency(document[name]);
+    if(written&&currency&&written!==currency)
       issue(name,"currency_mismatch","Currency explicitly printed beside this amount conflicts with the document currency.");
   }
   const lines=Array.isArray(document.lines)?document.lines:[];
@@ -3956,7 +3959,7 @@ function mathematicalConfidence(doc,type,profile,regions,warnings,normalized,rep
   };
   const monetary=raw=>{
     if(typeof raw!=="string"||!supportedCurrency)return null;
-    const m=raw.normalize("NFKC").trim().match(/^(?:([A-Za-z]{3}|EURO|€|£)\s*)?([+-]?\d[\d., ]*)(?:\s*([A-Za-z]{3}|EURO|€|£))?$/i);
+    const m=raw.normalize("NFKC").trim().match(/^(?:([A-Za-z]{3}|EURO|KČ|€|£)\s*)?([+-]?\d[\d., ]*)(?:\s*([A-Za-z]{3}|EURO|KČ|€|£))?$/i);
     if(!m||[m[1],m[3]].filter(Boolean).some(x=>canonicalCurrency(x).value!==currency))return null;
     return number(m[2].trim());
   };
