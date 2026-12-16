@@ -2415,7 +2415,9 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
     }
     report.counts[status]++;
     // Only retain allowlisted field paths, typed conversion results and fixed reason codes.
-    report.candidates.push({field_path:p,kind:k,status,reason,interpreted:result,baseline:typeof previous==="number"||typeof previous==="string"?previous:null});
+    const safeFormat=["DMY","MDY","YMD","decimal_comma","decimal_dot","grouped_comma","grouped_dot","HH:MM","MM:SS","HH:MM:SS","explicit"].includes(fmt)?fmt:"unknown";
+    const safeUnit=["km","min","h","L","kg","t","%","count","US gal","Imp gal"].includes(candidate.unit)?candidate.unit:null;
+    report.candidates.push({field_path:p,kind:k,status,reason,format:safeFormat,unit:safeUnit,interpreted:result,baseline:typeof previous==="number"||typeof previous==="string"?previous:null});
   }
   return report;
 }
