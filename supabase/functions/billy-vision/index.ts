@@ -1350,7 +1350,7 @@ function canonicalLineUnit(raw){
 // candidate can resolve the quantity, and gross-only rows must reconcile
 // to the complete document total before using their VAT-inclusive prices.
 function resolveLineQuantity(row,doc,currency){
-  if(!currency||!ISO_CURRENCIES.has(currency))return null;
+  if(!["EUR","RON","USD","CHF","GBP","CAD","AUD","PLN","CZK","RSD","MDL","BGN","TRY"].includes(currency))return null;
   const raw=String(row?.quantity??"").normalize("NFKC").trim();
   const m=raw.match(/^([1-9]\d{0,2})[.,](\d{3})$/);
   if(!m)return null;
@@ -4321,7 +4321,14 @@ function integratedReceiptSections(doc,regions=[],profile="generic_receipt"){
     matched_amount:total,currency,payment_outcome_verified:false};
 }
 function completenessTargets(doc,type,profile){
-  const specialized=COMPLETENESS_PROFILE_FIELDS[profile]||[];
+  // A point-of-sale crew receipt already has its issue date. Do not spend a
+  // second extraction call to manufacture an optional duplicate service date.
+  const heading=fiscalNoteValue(doc,"Document heading");
+  const singleReceiptDate=profile==="crew_expense_receipt"&&String(doc.issue_date??"").trim()&&
+    fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()==="clear"&&
+    (/^(?:bon fiscal|fiscal receipt|tax receipt|kassenbon|quittung)$/i.test(heading||"")||
+      commercialReceiptHeading(heading,fiscalNoteValue(doc,"Document reference label")));
+  const specialized=(COMPLETENESS_PROFILE_FIELDS[profile]||[]).filter(k=>!(singleReceiptDate&&k==="service_date"));
   const core=type==="invoice"&&!["payment_slip","supplier_statement","generic_document"].includes(profile)?
     ["supplier_name","grand_total","currency","issue_date"]:[];
   const cardContext=type==="invoice"&&(profile==="payment_slip"||
