@@ -689,3 +689,47 @@ test("Clearly localized semantic dates use converging issuer context; other comp
   assert.equal(ctx.staleSemantic(stored,{...doc,merchant_city:"OTHER CITY"}),"issue_date");
   assert.equal(ctx.staleSemantic(stored,{...doc,currency:"USD"}),"issue_date");
 });
+
+
+test("Gemini contextual photo links: 028-style multi-option tip, brand and missing bill date",()=>{
+ const names=["canonicalCurrency","printedAmountCurrency","canonicalNumber","canonicalDate","validIsoDay","dateEvidenceClear","receiptMinor","cardPaymentMethod","financialProfile","financialDay","financialTransactionStatus","assistantMoney","validatePhotoRelationships","contextualPhotoProof"];
+ const source=edge.match(/^const ISO_CURRENCIES=.*$/m)[0]+"\n"+names.map(name=>{
+   const a=edge.indexOf("function "+name+"("),b=edge.indexOf("\nfunction ",a+1),c=edge.indexOf("\nasync function ",a+1),d=edge.indexOf("\nconst ",a+1);
+   assert.ok(a>=0,name);
+   return edge.slice(a,Math.min(...[b,c,d].filter(x=>x>=0)));
+ }).join("\n");
+ const ctx={};vm.runInNewContext(source+"\nthis.proof=contextualPhotoProof;this.validate=validatePhotoRelationships;",ctx);
+ const offer="Optional gratuity [ ] 10% = 56.3 - Total: 619.3 [ ] 12% = 67.56 - Total: 630.56 [ ] 15% = 84.45 - Total: 647.45";
+ const day="2026-12-03";
+ const record=(id,profile,doc,values)=>({id,state:"approved",reviewed_data:doc,
+   regions_data:Object.entries(doc).filter(([,v])=>typeof v==="string").map(([field_path,transcription])=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]})),
+   review_metadata:{classification:{profile},normalization:{approved:{values}}}});
+ const bill=record("bill","crew_expense_receipt",{supplier_name:"Example Restaurant",currency:"RON",grand_total:"563,00",gratuity_offer:offer},{currency:"RON",grand_total:563});
+ const pos=record("pos","payment_slip",{supplier_name:"Example Legal SRL",commercial_brand:"EXAMPLE RESTAURANT",currency:"LEI",grand_total:"619.30",payment_amount:"619.30",payment_method:"Visa Debit",transaction_status:"Tranzactie Aprobata",payment_date:"03/12/2026"},{currency:"RON",grand_total:619.30,payment_date:day});
+ const pair={a:1,b:2,status:"linked",kind:"payment_for",tip_minor:5630,tip_quote:"10% = 56.3 - Total: 619.3",evidence:"Same merchant brand, printed tip and approved POS."};
+ const before=JSON.stringify([bill,pos]);
+ assert.equal(ctx.validate({pairs:[pair]},2).length,1);
+ const result=ctx.proof(bill,pos,pair);
+ assert.equal(result.amount_minor,56300);assert.equal(result.evidence.payment_total_minor,61930);
+ assert.equal(result.evidence.gratuity_minor,5630);assert.equal(result.evidence.date_basis,"payment_date_only");
+ assert.equal(result.payment_result,"confirmed");assert.equal(JSON.stringify([bill,pos]),before);
+ for(const p of [{...pair,status:"unlinked"},{...pair,status:"uncertain"},{...pair,kind:"other"},{...pair,tip_minor:1},{...pair,tip_quote:"12% = 67.56 - Total: 630.56"},{...pair,tip_quote:"10% = 56.3 - Total: 619.3 [ ] 12% = 67.56"}])
+   assert.equal(ctx.proof(bill,pos,p),null);
+ const mutate=(r,changes,values={})=>record(r.id,r.review_metadata.classification.profile,{...r.reviewed_data,...changes},{...r.review_metadata.normalization.approved.values,...values});
+ assert.equal(ctx.proof(bill,mutate(pos,{transaction_status:"DECLINED"}),pair),null);
+ assert.equal(ctx.proof(bill,mutate(pos,{commercial_brand:"OTHER RESTAURANT"}),pair),null);
+ assert.equal(ctx.proof(bill,mutate(pos,{currency:"EUR"},{currency:"EUR"}),pair),null);
+ assert.equal(ctx.proof(mutate(bill,{issue_date:"2026-12-04"},{issue_date:"2026-12-04"}),pos,pair),null);
+ assert.equal(ctx.proof(mutate(bill,{gratuity_offer:"10% = 55.30"}),pos,{...pair,tip_quote:"10% = 55.30"}),null);
+ assert.equal(ctx.proof({...bill,regions_data:bill.regions_data.filter(r=>r.field_path!=="gratuity_offer")},pos,pair),null);
+ const pairs=[];for(let a=1;a<=4;a++)for(let b=a+1;b<=4;b++)pairs.push({a,b,status:"unlinked",kind:"none",tip_minor:0,tip_quote:"",evidence:"Different transactions."});
+ assert.equal(ctx.validate({pairs},4).length,6);
+ assert.equal(ctx.validate({pairs:pairs.slice(1)},4),null);
+ assert.equal(ctx.validate({pairs:[...pairs.slice(1),pairs[1]]},4),null);
+ assert.equal(ctx.validate({pairs:[{...pair,a:2,b:1}]},2),null);
+ const sql=fs.readFileSync(path.join(__dirname,"../supabase/migrations/20261216150000_contextual_photo_financial_links.sql"),"utf8");
+ assert.equal((sql.match(/CREATE OR REPLACE FUNCTION/g)||[]).length,1);
+ assert.equal((sql.match(/end \$function\$;/g)||[]).length,1);
+ assert.match(sql,/same_photo_contextual/);
+ assert.match(sql,/new\.amount_minor \+ \(new\.evidence->>'gratuity_minor'\)::bigint/);
+});
