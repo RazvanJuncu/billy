@@ -583,6 +583,43 @@
         row.append(meta);section.append(row);
       }
     }
+    const receiptPayment=result.receipt_payment_context,receiptTax=result.receipt_tax_context;
+    if(receiptPayment||receiptTax){
+      const ctx=create("details","ramp-attachment-row ramp-relationship");
+      const header=create("summary","ramp-attachment-header ramp-relationship-header");
+      header.append(create("span","ramp-attachment-title","Receipt & payment context"));
+      const status=create("span","ramp-attachment-status ramp-attachment-attention","Review only");
+      header.append(status);ctx.append(header);
+      const content=create("div","ramp-relationship-content");
+      const fmt=(minor,currency)=>Number.isSafeInteger(minor)&&/^[A-Z]{3}$/.test(currency||"")?
+        new Intl.NumberFormat(undefined,{style:"currency",currency}).format(minor/100):"Unverified";
+      const summary=create("div","ramp-operational-summary");
+      const line=(label,value)=>{const item=create("div","ramp-operational-line");
+        item.append(create("span","ramp-operational-label",label),create("span","ramp-operational-value",value));summary.append(item);};
+      if(receiptPayment){
+        const p=receiptPayment;
+        line("Printed bill",fmt(p.document_total_minor,p.currency));
+        line("POS amount",fmt(p.payment_total_minor,p.currency));
+        if(p.gratuity)line(p.gratuity.status==="printed_option_matches"?"Printed tip option matches":"Unverified difference",
+          fmt(p.gratuity.amount_minor,p.currency)+" · "+p.gratuity.rate_percent+"%");
+        else if(p.difference_minor!==0)line("Difference",fmt(p.difference_minor,p.currency));
+        line("Payment match",p.status==="conflict"?"Conflict":p.status==="proposed"?"Proposed · confirm":"Needs review");
+        if(p.payment_date_raw)line("POS date",p.payment_date_normalized||p.payment_date_raw+" · verify format");
+        for(const hint of p.context_suggestions||[])line(hint.field_path==="payment_date"?"Suggested payment date":"Suggested merchant city",String(hint.value)+" · from POS");
+      }
+      if(receiptTax){
+        line("Reported VAT",fmt(receiptTax.reported_vat_minor,receiptTax.currency));
+        line("VAT treatment",receiptTax.status==="source_supported"?"Printed VAT inclusion corroborated":"Equal subtotal and total · verify VAT inclusion");
+        if(receiptTax.net_base_minor!==null)line("Calculated pre-tax amount",fmt(receiptTax.net_base_minor,receiptTax.currency));
+      }
+      content.append(summary,create("p","ramp-attachment-context","Read-only evidence from saved extraction. Confirm against the originals; this does not change the bill total, approve a payment, or add an expense."));
+      ctx.append(content);relationships.append(ctx);
+      attachmentRefresh.push(()=>{
+        const edited=["grand_total","subtotal","vat_total","vat_summary_treatment","gratuity_offer","payment_amount","currency","supplier_name","commercial_brand","merchant_city","issue_date","payment_date","payment_method","transaction_type","transaction_status"].some(k=>String(doc[k]??"")!==String(source[k]??""))||JSON.stringify(doc.lines||[])!==JSON.stringify(source.lines||[]);
+        content.hidden=edited;
+        status.textContent=edited?"Saved evidence changed · reopen to recalculate":"Review only";
+      });
+    }
     for(const estimate of result.supporting_estimates||[]){
       const row=create("details","ramp-attachment-row ramp-relationship");
       const header=create("summary","ramp-attachment-header ramp-relationship-header");
