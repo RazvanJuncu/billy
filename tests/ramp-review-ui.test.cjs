@@ -38,7 +38,8 @@ test("Only selected fields open for confirmation and original evidence is initia
   assert.match(ramp,/fieldConfirm\.addEventListener\("click"/);
   assert.match(ramp,/fieldInput\.focus/);
   assert.match(ramp,/Show original document and colored regions/);
-  assert.match(ramp,/evidence\.hidden=!evidence\.hidden/);
+  assert.match(ramp,/evidence\.hidden=!sourceOpen/);
+  assert.match(ramp,/setSourceOpen\(!sourceOpen\)/);
 });
 test("Operator review never calls Gemini again to verify human corrections",()=>{
   assert.doesNotMatch(ramp,/\/api\/vision\/recheck|Recheck with AI|recheckWithAI|checkedRevision/);
