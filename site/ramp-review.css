@@ -250,3 +250,29 @@
 .ramp-relationship-content{padding:0 12px 10px;font-size:11px;line-height:1.5;color:#b6bcc2}
 .ramp-relationship-content>p{margin:5px 0}
 @media(max-width:360px){.ramp-relationship-header{gap:2px 6px;padding:8px}.ramp-relationship-status-box,.ramp-relationship-header>.ramp-attachment-amount{max-width:112px}}
+
+/* Jar-first review. The original source opens beside the current field
+   without rebuilding the review, resetting the draft or changing approval. */
+.ramp-review-workspace{display:flex;align-items:flex-start;gap:12px;min-width:0;width:100%}
+.ramp-review-workspace>.ramp-ui{flex:1 1 0;min-width:0;margin:0 auto}
+.ramp-review-workspace>.ramp-evidence{flex:0 1 43%;min-width:0;max-width:none;margin:0;padding:0;background:transparent}
+.ramp-review-workspace>.ramp-evidence .review-visual{margin:0;padding:12px;background:#1a1c1e}
+.ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:min(76dvh,900px)}
+.ramp-review-workspace>.ramp-evidence .review-sheet-image img,
+.ramp-review-workspace>.ramp-evidence .review-sheet-image canvas{max-height:none}
+.ramp-source-handle{position:sticky;top:18px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:30px;min-height:110px;padding:12px 4px!important;border:0!important;border-radius:8px!important;background:#222426!important;color:#aeb3b7!important;cursor:ew-resize;touch-action:none;user-select:none;align-self:flex-start;margin-top:18px}
+.ramp-source-handle:hover,.ramp-source-handle:focus-visible{background:#303235!important;color:#f0f1f2!important}
+.ramp-source-handle:focus-visible{outline:2px solid #aeb9c4;outline-offset:3px}
+.ramp-source-grip{width:7px;height:24px;border-radius:5px;background:#777b7e;flex:none}
+.ramp-source-handle-label{writing-mode:vertical-rl;transform:rotate(180deg);font-size:11px;font-weight:600;line-height:1.2}
+@media(min-width:901px){
+ body[data-billy-screen="review"] .result-panel:has(.ramp-review-workspace[data-source-open="true"]){width:min(1520px,calc(100% - 40px))!important}
+}
+@media(max-width:900px){
+ .ramp-review-workspace{flex-direction:column;gap:8px}
+ .ramp-review-workspace>.ramp-evidence,.ramp-review-workspace>.ramp-ui{width:100%;flex:auto}
+ .ramp-source-handle{position:static;width:100%;min-height:36px;margin:0;padding:7px 12px!important;flex-direction:row;gap:8px;cursor:ns-resize}
+ .ramp-source-grip{width:24px;height:5px}
+ .ramp-source-handle-label{writing-mode:horizontal-tb;transform:none}
+ .ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:55dvh}
+}

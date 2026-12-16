@@ -410,7 +410,61 @@
     const visual=advanced.querySelector(".review-visual");
     if(visual)evidence.appendChild(visual);
     const compact=create("section","ramp-ui");
-    root.append(compact,evidence,advanced);
+    // The full original is optional context, not another review step.
+    const workspace=create("div","ramp-review-workspace");
+    workspace.dataset.sourceOpen="false";
+    evidence.id="ramp-original-drawer";
+    evidence.setAttribute("aria-label","Original document");
+    const toggleEvidence=create("button","ramp-source-handle");
+    toggleEvidence.type="button";
+    toggleEvidence.setAttribute("aria-controls",evidence.id);
+    const grip=create("span","ramp-source-grip");
+    grip.setAttribute("aria-hidden","true");
+    const handleLabel=create("span","ramp-source-handle-label","Original");
+    toggleEvidence.append(grip,handleLabel);
+    let sourceOpen=false;
+    const setSourceOpen=open=>{
+      sourceOpen=Boolean(open);
+      evidence.hidden=!sourceOpen;
+      workspace.dataset.sourceOpen=String(sourceOpen);
+      toggleEvidence.setAttribute("aria-expanded",String(sourceOpen));
+      const label=sourceOpen?"Hide original document":"Show original document and colored regions";
+      toggleEvidence.title=label;
+      toggleEvidence.setAttribute("aria-label",label);
+    };
+    setSourceOpen(false);
+    // Pointer drag snaps the drawer open or closed. A click (including
+    // keyboard activation) remains the accessible equivalent.
+    let drag=null,suppressClick=false;
+    toggleEvidence.addEventListener("pointerdown",event=>{
+      if(event.button!==undefined&&event.button!==0)return;
+      if(drag)return;
+      suppressClick=false;
+      drag={id:event.pointerId,x:event.clientX,y:event.clientY};
+      toggleEvidence.setPointerCapture?.(event.pointerId);
+    });
+    toggleEvidence.addEventListener("pointerup",event=>{
+      if(!drag||drag.id!==event.pointerId)return;
+      const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
+      const mobile=window.matchMedia?.("(max-width: 900px)")?.matches===true;
+      const along=mobile?dy:dx,cross=mobile?dx:dy;
+      drag=null;
+      if(Math.abs(along)>=24&&Math.abs(along)>=Math.abs(cross)){
+        suppressClick=true;
+        setSourceOpen(along>0);
+        event.preventDefault?.();
+      }
+    });
+    const cancelDrag=()=>{drag=null;suppressClick=false;};
+    toggleEvidence.addEventListener("pointercancel",cancelDrag);
+    toggleEvidence.addEventListener("lostpointercapture",()=>{drag=null;});
+    toggleEvidence.addEventListener("click",event=>{
+      if(suppressClick&&event.detail!==0){suppressClick=false;return;}
+      suppressClick=false;
+      setSourceOpen(!sourceOpen);
+    });
+    workspace.append(evidence,toggleEvidence,compact);
+    root.append(workspace,advanced);
     const intro=create("div","ramp-header");
     intro.append(
       create("h3","ramp-heading","Document check"),
@@ -615,11 +669,7 @@
     finish.type="button";
     controls.append(finish);
     compact.append(controls);
-    const extra=create("div","ramp-extras");
-    const toggleEvidence=create("button","ramp-link","Show original document and colored regions");
-    toggleEvidence.type="button";
-    extra.append(toggleEvidence);
-    compact.append(extra);
+
     const localInput=path=>[...advanced.querySelectorAll("[data-evidence-path]")]
       .find(el=>el.dataset.evidencePath===path);
     let syncing=false;
@@ -992,8 +1042,7 @@
     }
     fieldCancel.addEventListener("click",closeEditor);
     inspectOriginal.addEventListener("click",()=>{
-      evidence.hidden=false;
-      toggleEvidence.textContent="Hide original document";
+      setSourceOpen(true);
       evidence.scrollIntoView?.({block:"nearest",behavior:"smooth"});
     });
     fieldEdit.addEventListener("click",()=>{
@@ -1078,10 +1127,7 @@
       // Existing approval routine emits billy:document-approved after the server confirms.
       // A failed request leaves the operator here with the complete advanced error.
     });
-    toggleEvidence.addEventListener("click",()=>{
-      evidence.hidden=!evidence.hidden;
-      toggleEvidence.textContent=evidence.hidden?"Show original document and colored regions":"Hide original document";
-    });
+
     window.addEventListener("billy:approval-failed",event=>{
       const message=String(event.detail?.message||"Approval failed.");
       approvalStarted=false;
