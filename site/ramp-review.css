@@ -256,19 +256,20 @@
    of the Jar by sitting above it. The review remains content-height. */
 .ramp-review-workspace{position:relative;min-width:0;width:100%}
 .ramp-review-workspace[data-source-open="false"]>.ramp-ui{margin:0 auto}
-.ramp-review-workspace[data-source-open="true"]{display:flex;align-items:flex-start;gap:28px}
+.ramp-review-workspace[data-source-open="true"]{display:flex;align-items:flex-start;gap:18px}
 .ramp-review-workspace[data-source-open="true"]>.ramp-ui{flex:1 1 0;min-width:0;margin:0 auto}
 .ramp-review-workspace>.ramp-evidence{flex:0 1 43%;min-width:0;max-width:none;margin:0;padding:0;background:transparent}
 .ramp-review-workspace>.ramp-evidence .review-visual{margin:0;padding:12px;background:#1a1c1e}
 .ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:min(76dvh,900px)}
 .ramp-review-workspace>.ramp-evidence .review-sheet-image img,
 .ramp-review-workspace>.ramp-evidence .review-sheet-image canvas{max-height:none}
-.ramp-source-handle{position:absolute;z-index:2;left:-19px;top:88px;transform:none;display:grid;place-items:center;min-width:20px;width:20px;min-height:44px;height:44px;padding:0!important;border:0!important;border-radius:6px!important;background:#222426!important;color:#aeb3b7!important;cursor:ew-resize;touch-action:none;user-select:none;box-shadow:none!important}
-.ramp-source-handle:hover,.ramp-source-handle:focus-visible{background:#303235!important;color:#f0f1f2!important}
+.ramp-header-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ramp-header-row>.ramp-heading{flex:1 1 auto}
+.ramp-source-handle{display:inline-flex;align-items:center;justify-content:center;gap:8px;flex:none;min-height:34px;padding:7px 10px!important;border:0!important;border-radius:7px!important;background:#222426!important;color:#c3c6c9!important;font-size:12px;font-weight:550;cursor:pointer;touch-action:none;user-select:none;box-shadow:none!important}
+.ramp-source-handle:hover,.ramp-source-handle:focus-visible,.ramp-source-handle[aria-expanded="true"]{background:#303235!important;color:#f0f1f2!important}
 .ramp-source-handle:focus-visible{outline:2px solid #aeb9c4;outline-offset:2px}
-.ramp-source-grip{display:block;width:7px;height:7px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);margin-left:-3px}
-.ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(225deg);margin-left:3px}
-.ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{left:calc(43% + 4px)}
+.ramp-source-grip{display:block;width:7px;height:7px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);margin-right:2px}
+.ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(225deg)}
 body[data-billy-screen="review"] .result-body:has(.ramp-review-workspace){flex:0 1 auto;min-height:0!important}
 body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){min-height:0}
 @media(min-width:901px){
@@ -276,10 +277,9 @@ body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){m
 }
 @media(max-width:900px){
  .ramp-review-workspace[data-source-open="true"]{flex-direction:column;gap:8px}
+ .ramp-review-workspace[data-source-open="true"]>.ramp-evidence{order:1}
+ .ramp-review-workspace[data-source-open="true"]>.ramp-ui{order:0}
  .ramp-review-workspace>.ramp-evidence,.ramp-review-workspace>.ramp-ui{width:100%;flex:auto}
- .ramp-review-workspace>.ramp-source-handle,.ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{position:relative;order:-1;left:auto;top:auto;transform:none;width:44px;height:24px;min-height:24px;margin:0 auto 2px;cursor:ns-resize}
- .ramp-source-handle .ramp-source-grip{transform:rotate(135deg);margin:0 0 3px}
- .ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(-45deg);margin:3px 0 0}
  .ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:55dvh}
 }
 
