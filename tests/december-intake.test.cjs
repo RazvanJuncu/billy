@@ -852,3 +852,59 @@ test("Verified PDF family requeue remains scoped and service-only",()=>{
   assert.match(sql,/revoke all on function public\.billy_requeue_intake_family\(uuid,uuid,uuid\) from public,anon,authenticated/);
   assert.match(backend,/eligibleSource=await verifyPdfReprocessFamily/);
 });
+
+
+test("Receipt payment context preserves printed totals and requires corroboration for gratuity",()=>{
+ const names=["canonicalCurrency","printedAmountCurrency","canonicalNumber","dateEvidenceClear","receiptMinor","receiptTaxContext","cardPaymentMethod","financialTransactionStatus","attachedMerchantCorroboration","receiptGratuityOffer","receiptPhotoPaymentPreview"];
+ const source=backend.match(/^const ISO_CURRENCIES=.*$/m)[0]+"\n"+names.map(name=>{
+   const a=backend.indexOf("function "+name+"("),b=backend.indexOf("\nfunction ",a+1),c=backend.indexOf("\nasync function ",a+1);
+   assert.ok(a>=0,name);
+   return backend.slice(a,Math.min(...[b,c].filter(x=>x>=0)));
+ }).join("\n");
+ const {receiptPhotoPaymentPreview:preview,receiptTaxContext:tax}=vm.runInNewContext(source+"\n;({receiptPhotoPaymentPreview,receiptTaxContext})");
+ const clear=(field_path,transcription)=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+ const day="2026-12-03";
+ const record=(id,profile,doc,values)=>({id,state:"extracted",extracted_data:doc,
+   regions_data:Object.entries(doc).filter(([,v])=>typeof v==="string").map(([k,v])=>clear(k,v)),
+   review_metadata:{classification:{profile},normalization:{extracted:{values}}}});
+ const billDoc={supplier_name:"Example Restaurant",currency:"RON",grand_total:"563,00",subtotal:"563,00",vat_total:"61,38",
+   vat_summary_treatment:"TVA inclus",gratuity_offer:"Bacșiș 10% 56,30 RON",lines:[{gross_amount:"300,00"},{gross_amount:"263,00"}]};
+ const posDoc={supplier_name:"Example Restaurant",currency:"RON",grand_total:"619,30",payment_amount:"619,30",
+   payment_method:"card",transaction_status:"APPROVED",payment_date:"03.12.2026",merchant_city:"București"};
+ const bill=record("bill","crew_expense_receipt",billDoc,{currency:"RON",grand_total:563});
+ bill.regions_data.push(...billDoc.lines.map((l,i)=>clear("lines["+i+"].gross_amount",l.gross_amount)));
+ const pos=record("pos","payment_slip",posDoc,{currency:"RON",grand_total:619.30,payment_date:day});
+ const before=JSON.stringify([bill,pos]);
+ let p=preview(bill,pos);
+ assert.equal(p.status,"proposed");assert.equal(p.document_total_minor,56300);assert.equal(p.payment_total_minor,61930);
+ assert.equal(p.gratuity.status,"printed_option_matches");assert.equal(p.gratuity.amount_minor,5630);assert.equal(p.gratuity.rate_percent,10);
+ assert.equal(p.context_suggestions.length,2);
+ assert.ok(p.context_suggestions.every(h=>h.source_id===pos.id));
+ assert.equal(p.context_suggestions.find(h=>h.field_path==="payment_date").value,day);
+ assert.equal(p.context_suggestions.find(h=>h.field_path==="merchant_city").value,"București");
+ assert.equal(tax(billDoc,bill.regions_data).net_base_minor,50162);
+ assert.equal(tax(billDoc,bill.regions_data).reported_vat_minor,6138);
+ assert.equal(JSON.stringify([bill,pos]),before);
+ const mutate=(r,changes,values={})=>record(r.id,r.review_metadata.classification.profile,{...r.extracted_data,...changes},
+   {...r.review_metadata.normalization.extracted.values,...values});
+ p=preview(mutate(bill,{gratuity_offer:""}),pos);
+ assert.equal(p.status,"needs_review");assert.equal(p.gratuity.status,"unverified_difference");assert.equal(p.context_suggestions.length,0);
+ p=preview(mutate(bill,{gratuity_offer:"Bacșiș 10% 55,30 RON"}),pos);
+ assert.equal(p.status,"needs_review");
+ p=preview(mutate(bill,{gratuity_offer:"Bacșiș 10% 56,30 EUR"}),pos);
+ assert.equal(p.status,"needs_review");
+ p=preview(bill,mutate(pos,{transaction_status:"DECLINED"}));assert.equal(p.status,"conflict");assert.equal(p.context_suggestions.length,0);
+ p=preview(bill,mutate(pos,{transaction_type:"REFUND"}));assert.equal(p.status,"conflict");
+ p=preview(bill,mutate(pos,{transaction_status:"DEBIT"}));assert.equal(p.status,"needs_review");
+ assert.equal(preview(bill,mutate(pos,{currency:"EUR"},{currency:"EUR"})),null);
+ p=preview(mutate(bill,{issue_date:"04.12.2026"},{issue_date:"2026-12-04"}),pos);assert.equal(p.status,"conflict");
+ p=preview(bill,mutate(pos,{supplier_name:"Unrelated Merchant"}));assert.equal(p.status,"needs_review");assert.equal(p.context_suggestions.length,0);
+ p=preview(bill,{...pos,regions_data:pos.regions_data.filter(r=>r.field_path!=="grand_total")});assert.equal(p.status,"needs_review");
+ p=preview(bill,mutate(pos,{grand_total:"563,00",payment_amount:"563,00"},{grand_total:563}));assert.equal(p.status,"proposed");assert.equal(p.gratuity,null);
+ p=preview(bill,mutate(pos,{grand_total:"500,00",payment_amount:"500,00"},{grand_total:500}));assert.equal(p.status,"conflict");
+ assert.equal(preview(bill,{...pos,parent_document_id:"bill"}),null);
+ assert.equal(tax(billDoc,bill.regions_data.filter(r=>r.field_path!=="vat_summary_treatment")).status,"needs_review");
+ assert.equal(tax(billDoc,bill.regions_data.filter(r=>r.field_path!=="vat_summary_treatment")).net_base_minor,null);
+ assert.equal(tax({...billDoc,lines:[{gross_amount:"562,99"}]},bill.regions_data),null);
+ assert.equal(tax({...billDoc,vat_total:"61,38 EUR"},bill.regions_data),null);
+});
