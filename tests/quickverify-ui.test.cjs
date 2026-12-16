@@ -491,7 +491,8 @@ test("Original drawer starts collapsed, toggles without resetting the active Jar
   const handle=find("ramp-source-handle"),evidence=find("ramp-evidence");
   assert.equal(evidence.hidden,true);
   assert.equal(handle.attrs["aria-expanded"],"false");
-  assert.ok(find("ramp-field-detail").contains(handle));
+  assert.ok(find("ramp-review-workspace").contains(handle));
+  assert.ok(!find("ramp-field-detail").contains(handle));
   assert.equal(find("ramp-field-detail").hidden,true);
   segment("invoice_number").click();
   assert.equal(find("ramp-field-detail").hidden,false);
@@ -555,17 +556,20 @@ test("Original drawer uses a clean viewer, preserves evidence and toggles zoom a
   assert.equal(visual.dataset.highlights,"false");
 });
 
-test("Contextual original control disappears and closes the viewer when the active field is closed",()=>{
+test("Original control is available without a selected field and stays open when field closes",()=>{
   const {find,segment}=simulate();
   const detail=find("ramp-field-detail"),handle=find("ramp-source-handle"),evidence=find("ramp-evidence");
   assert.equal(detail.hidden,true);
-  assert.ok(detail.contains(handle));
-  segment("invoice_number").click();
-  assert.equal(detail.hidden,false);
+  assert.ok(!detail.contains(handle));
+  assert.equal(handle.children.length,1);
   handle.click();
   assert.equal(evidence.hidden,false);
+  segment("invoice_number").click();
+  assert.equal(detail.hidden,false);
   find("ramp-close").click();
   assert.equal(detail.hidden,true);
+  assert.equal(evidence.hidden,false);
+  assert.equal(handle.attrs["aria-expanded"],"true");
+  handle.click();
   assert.equal(evidence.hidden,true);
-  assert.equal(handle.attrs["aria-expanded"],"false");
 });
