@@ -736,3 +736,31 @@ test("VAT letter legend needs every printed marker and reconciled group amounts"
   assert.equal(convert({...doc,notes:doc.notes.map(x=>x.replace("7.86","8.86"))}).fields["lines[0].vat_rate"].status,"ambiguous");
   assert.equal(convert({...doc,notes:[...doc.notes,"TVA A 11%: 4.77"]}).fields["lines[0].vat_rate"].status,"ambiguous");
 });
+
+test("039 Czech invoice dates and koruna preserve literal readings and normalize for inventory",()=>{
+  const c=normalizer();
+  for(const token of ["Kč","KČ","kč","CZK"])assert.equal(c.currency(token).value,"CZK");
+  for(const token of ["K","KC","$","E"])assert.equal(c.currency(token).status,"ambiguous");
+  for(const text of ["529,99 Kč","Kč 529,99","529,99Kč","529,99 Kč"])
+    assert.equal(c.number(text).value,529.99);
+  assert.equal(c.number("529,99 KC").status,"invalid");
+  for(const raw of ["7. 12. 2026","07.12.2026","7. 12.2026","7.12. 2026","7.\u00a012.\u202f2026"])
+    assert.equal(c.date(raw).value,"2026-12-07");
+  assert.equal(c.date("31. 2. 2026").status,"invalid");
+  assert.equal(c.date("7/12/2026").status,"ambiguous");
+  assert.equal(c.date("7 12 2026").status,"ambiguous");
+  assert.equal(c.date("7. 12/2026").status,"ambiguous");
+  assert.equal(c.date("7. 12. 2026 19:27").status,"ambiguous");
+  const source={currency:"Kč",issue_date:"7. 12. 2026",service_date:"7. 12. 2026",subtotal:"529,99",grand_total:"529,99",
+    lines:[{description:"Jízdné",quantity:"1",net_amount:"529,99"}]};
+  const before=JSON.stringify(source),result=c.convert(source,"invoice","taxi_receipt");
+  assert.equal(result.values.currency,"CZK");
+  assert.equal(result.values.issue_date,"2026-12-07");
+  assert.equal(result.values.service_date,"2026-12-07");
+  assert.equal(result.amounts.grand_total.currency,"CZK");
+  assert.equal(result.amounts.grand_total.value,529.99);
+  assert.ok(!result.issues.some(i=>["currency","issue_date","service_date"].includes(i.field_path)));
+  assert.equal(JSON.stringify(source),before);
+  const mismatch=c.convert({currency:"EUR",grand_total:"529,99 Kč"},"invoice","taxi_receipt");
+  assert.ok(mismatch.issues.some(i=>i.code==="currency_mismatch"));
+});
