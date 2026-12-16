@@ -123,7 +123,7 @@ const SEMANTIC_INTERPRETATIONS_SCHEMA={type:"array",items:{type:"object",propert
   raw:{type:"string"},value:{type:"string"},format:{type:"string"},
   unit:{type:["string","null"]}
 },required:["field_path","kind","raw","value","format","unit"],additionalProperties:false}};
-const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Context values: country_basis printed/inferred/unknown; date_order DMY/MDY/YMD/mixed/unknown; decimal_separator dot/comma/mixed/unknown (use literal . or ,); thousands_separator literal . or , or space/apostrophe/none/mixed/unknown. At most 8 evidence_paths. Candidate kind date/number/duration/vat_treatment; format DMY/MDY/YMD/decimal_comma/decimal_dot/grouped_comma/grouped_dot/HH:MM/MM:SS/HH:MM:SS/explicit/unknown. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates, ASCII decimal numeric strings without grouping, elapsed minutes for trip_duration_minutes and hours for hourly-billed waiting quantities; use field-specific format to distinguish HH:MM and MM:SS. For elapsed times, interpret the printed clock format using the transaction context and plausibility; Billy computes the exact conversion from the raw digits. Include the candidate even if its decimal conversion is rounded. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
+const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Context values: country_basis printed/inferred/unknown; date_order DMY/MDY/YMD/mixed/unknown; decimal_separator dot/comma/mixed/unknown (use literal . or ,); thousands_separator literal . or , or space/apostrophe/none/mixed/unknown. At most 8 evidence_paths. Candidate kind date/number/duration/vat_treatment; format DMY/MDY/YMD/decimal_comma/decimal_dot/grouped_comma/grouped_dot/HH:MM/MM:SS/HH:MM:SS/explicit/unknown. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates and ASCII decimal numeric strings without grouping. For elapsed times, use field-specific format HH:MM, MM:SS or HH:MM:SS according to the transaction context and plausibility. Copy the exact raw elapsed text into value as well as raw: Billy computes the exact conversion from the raw digits, with minutes for trip_duration_minutes and hours for hourly-billed waiting quantities. Do not calculate a decimal duration. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
     ...(PROFILE_FIELDS[profile]||[]),...CARD_EVIDENCE_FIELDS])];
@@ -1370,17 +1370,13 @@ function canonicalTripDuration(raw,doc=null,regions=[],language=null){
 }
 function taxiWaitingQuantity(row,doc,i,regions){
   if(!row)return null;
-  const waitingLabel=v=>/\b(?:waiting|stationary|stationare)\b|\/\s*(?:h|hr|hour|hours|ora|ore)\b/i.test(String(v??"").normalize("NFKD").replace(/\p{M}/gu,""));
-  const labelRegions=regions.filter(r=>r.field_path==="lines["+i+"].description");
-  // A translated label is not sufficient on its own for a generic hourly
-  // row; accept a clear original hourly tariff label in the taxi profile.
-  const printedHourly=labelRegions.length>0&&labelRegions.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
-    Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&waitingLabel(r.transcription));
-  if(!/\b(?:waiting|stationary|stationare|staționare)\b/i.test(String(row.description??""))&&
-    !(waitingLabel(row.description)&&printedHourly))return null;
+  // A taxi line with an elapsed quantity, localized rate and charge can
+  // establish its time unit arithmetically, regardless of label translation.
   const m=String(row.quantity??"").trim().match(/^(\d{1,3}):([0-5]\d)$/);
   const rate=canonicalLineMeasure(row.unit_price,"unit_price"),gross=canonicalNumber(row.gross_amount).value;
-  if(!m||rate.status!=="ok"||rate.value<=0||gross===null||(rate.unit&&rate.unit!=="h")||
+  const currency=canonicalCurrency(doc?.currency).value;
+  if(!m||rate.status!=="ok"||rate.value<=0||gross===null||gross<=0||(rate.unit&&rate.unit!=="h")||
+    [row.unit_price,row.gross_amount].some(v=>printedAmountCurrency(v)&&printedAmountCurrency(v)!==currency)||
     !["quantity","unit_price","gross_amount"].every(k=>dateEvidenceClear(regions,"lines["+i+"]."+k,row[k])))return null;
   const hours=(+m[1]*60 + +m[2])/3600,alternative=+m[1]+ +m[2]/60;
   if(Math.abs(hours*rate.value-gross)>.00501||Math.abs(alternative*rate.value-gross)<=.00501)return null;
@@ -2382,7 +2378,7 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
   for(const candidate of (Array.isArray(candidates)?candidates:[]).slice(0,24)){
     if(!candidate||typeof candidate!=="object")continue;
     const p=candidate.field_path,k=candidate.kind,raw=clean(candidate.raw),v=clean(candidate.value),fmt=candidate.format;
-    if(typeof p!=="string"||seen.has(p)||p.length>70||!safeRecoveredText(raw)||!v||v.length>48)continue;
+    if(typeof p!=="string"||seen.has(p)||p.length>70||!safeRecoveredText(raw)||(k!=="duration"&&(!v||v.length>48)))continue;
     const line=/^lines\[(\d{1,3})\]\.(quantity|unit_price|net_amount|gross_amount|vat_rate|vat_amount)$/.test(p);
     if(!((k==="date"&&DATE_FIELDS.has(p))||(k==="number"&&(allowedNumeric.has(p)||line))||
       (k==="duration"&&(p==="trip_duration_minutes"||/^lines\[\d{1,3}\]\.quantity$/.test(p)))||
@@ -2412,7 +2408,9 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
     }else if(k==="duration"){
       const m=raw.match(/^(\d{1,3}):([0-5]\d)(?::([0-5]\d))?$/);
       const unit=p==="trip_duration_minutes"?"min":"h";
-      if(m&&(candidate.unit===unit||candidate.unit==null)&&/^\d+(?:\.\d{1,9})?$/.test(v)){
+      // Format is the only semantic input needed; the field determines the
+      // output unit. Ignore any model-supplied converted value or unit.
+      if(m){
         let minutes=null;
         if(fmt==="MM:SS"&&m[3]===undefined)minutes=+m[1]+ +m[2]/60;
         if(fmt==="HH:MM"&&m[3]===undefined)minutes=+m[1]*60 + +m[2];
