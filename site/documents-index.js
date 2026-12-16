@@ -147,8 +147,8 @@
     if(awaitingInvoice(record))return ["received","not_required"].includes(state)?"Payment needs matching":"Awaiting invoice";
     if(state!=="unassessed"||record.supporting_parent_id)return "";
     const role=record.fiscal_assessment?.role;
-    if(role==="delivery_evidence")return "Review fuel invoice";
-    if(role==="non_final")return "Review final invoice";
+    if(role==="delivery_evidence"||role==="non_final")return "Awaiting invoice";
+    if(record.fiscal_assessment?.needs_verification)return "Invoice verification needed";
     return "";
   }
   function paymentService(record,service){
