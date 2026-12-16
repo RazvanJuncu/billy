@@ -464,7 +464,8 @@
     toggleEvidence.setAttribute("aria-controls",evidence.id);
     const grip=create("span","ramp-source-grip");
     grip.setAttribute("aria-hidden","true");
-    toggleEvidence.append(grip);
+    const sourceLabel=create("span","ramp-source-label","Original document");
+    toggleEvidence.append(grip,sourceLabel);
     let sourceOpen=false;
     const setSourceOpen=open=>{
       sourceOpen=Boolean(open);
@@ -506,11 +507,13 @@
       suppressClick=false;
       setSourceOpen(!sourceOpen);
     });
-    workspace.append(evidence,toggleEvidence,compact);
+    workspace.append(evidence,compact);
     root.append(workspace,advanced);
     const intro=create("div","ramp-header");
+    const headingRow=create("div","ramp-header-row");
+    headingRow.append(create("h3","ramp-heading","Document check"),toggleEvidence);
     intro.append(
-      create("h3","ramp-heading","Document check"),
+      headingRow,
       create("p","ramp-intro","Grey = checking. Yellow/red = needs attention. Blue ✓ = operator-checked. Green = no flagged issue, not proof of accuracy.")
     );
     compact.append(intro);
