@@ -695,3 +695,44 @@ test("A receipt reference recovered from notes requires operator verification an
   assert.equal(candidate({notes:doc.notes},"handling_invoice").length,0);
   assert.equal(candidate({notes:doc.notes.map(x=>x.startsWith("Document heading:")?"Document heading: Pro forma invoice":x)},"crew_expense_receipt").length,0);
 });
+
+test("Receipt cross-field quantities retain raw decimals and reject inconsistent row totals",()=>{
+  const n=normalizer();
+  const doc={currency:"RON",grand_total:"106.77",lines:[["1.000","12.99"],["1.000","12.99"],["1.000","16.19"],["1.000","27.29"],["0.268","7.99","2.14"],["1.000","0.19"],["1.000","17.49"],["1.000","17.49"]].map(([quantity,unit_price,gross_amount])=>({quantity,unit_price,gross_amount:gross_amount||unit_price}))};
+  const out=n.convert(doc,"invoice","crew_expense_receipt");
+  assert.equal(out.fields["lines[0].quantity"].raw,"1.000");
+  assert.equal(out.fields["lines[0].quantity"].value,1);
+  assert.equal(out.fields["lines[4].quantity"].value,.268);
+  assert.equal(out.issues.filter(i=>i.field_path.endsWith(".quantity")).length,0);
+  assert.equal(n.convert({...doc,grand_total:"999"},"invoice","crew_expense_receipt").fields["lines[0].quantity"].status,"ambiguous");
+  const net={currency:"EUR",lines:[{quantity:"1,000",unit_price:"2.00",net_amount:"2000.00"}]};
+  assert.equal(n.convert(net,"invoice").fields["lines[0].quantity"].value,1000);
+  const conflict={currency:"EUR",grand_total:"2000",lines:[{quantity:"1,000",unit_price:"2",net_amount:"2",gross_amount:"2000"}]};
+  assert.equal(n.convert(conflict,"invoice").fields["lines[0].quantity"].status,"ambiguous");
+});
+test("Romanian fiscal receipt idB and printed time resolve DMY without postal lookup",()=>{
+  const n=normalizer();
+  const doc={currency:"Lei",issue_date:"02/12/2026",supplier_tax_id:"RO6719278",invoice_number:"00101",transaction_time:"21-24-47",notes:["Document heading: BON FISCAL","Fiscal heading visibility: clear","Document reference label: BF.","ID UNIC: 90010055442026120221244703600101"]};
+  const evidence=["issue_date","supplier_tax_id","invoice_number","transaction_time"].map((field_path,i)=>({field_path,transcription:doc[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[],page:1,box_2d:[i*20,10,i*20+10,100]}));
+  const convert=(d=doc,r=evidence)=>n.convert(d,"invoice","crew_expense_receipt",r,"ro");
+  assert.equal(convert().fields.issue_date.value,"2026-12-02");
+  assert.equal(convert().fields.issue_date.resolution,"anaf_fiscal_receipt_identifier_and_printed_clock");
+  assert.equal(convert(doc,evidence.filter(r=>r.field_path!=="transaction_time")).fields.issue_date.status,"ambiguous");
+  assert.equal(convert({...doc,notes:doc.notes.map(x=>x.startsWith("ID UNIC")?x.replace("20261202","20260212"):x)}).fields.issue_date.status,"ambiguous");
+  assert.equal(convert({...doc,merchant_country:"US"}).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,evidence.map(r=>r.field_path==="invoice_number"?{...r,page:2}:r)).fields.issue_date.status,"ambiguous");
+});
+test("VAT letter legend needs every printed marker and reconciled group amounts",()=>{
+  const n=normalizer();
+  const doc={currency:"RON",grand_total:"106.77",vat_total:"12.63",notes:["Document heading: BON FISCAL","Fiscal heading visibility: clear","TVA A 21.00%: 4.77","TVA B 11.00%: 7.86"],lines:[["12.99","B"],["12.99","B"],["16.19","B"],["27.29","A"],["2.14","B"],["0.19","A"],["17.49","B"],["17.49","B"]].map(([gross_amount,vat_rate])=>({gross_amount,vat_rate}))};
+  const region=(field_path,transcription,box_2d)=>({field_path,transcription,box_2d,page:1,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const evidence=[region("grand_total","106.77",[800,600,820,750]),region("vat_total","12.63",[840,600,860,750]),...doc.lines.flatMap((row,i)=>[region("lines["+i+"].gross_amount",row.gross_amount,[100+i*50,600,120+i*50,750]),region("lines["+i+"].vat_rate",row.vat_rate,[100+i*50,760,120+i*50,780])])];
+  const convert=(d=doc,r=evidence)=>n.convert(d,"invoice","crew_expense_receipt",r);
+  const out=convert();
+  assert.equal(out.fields["lines[0].vat_rate"].value,11);
+  assert.equal(out.fields["lines[3].vat_rate"].value,21);
+  assert.equal(out.fields["lines[3].vat_rate"].raw,"A");
+  assert.equal(convert(doc,evidence.filter(r=>r.field_path!=="lines[0].vat_rate")).fields["lines[0].vat_rate"].status,"ambiguous");
+  assert.equal(convert({...doc,notes:doc.notes.map(x=>x.replace("7.86","8.86"))}).fields["lines[0].vat_rate"].status,"ambiguous");
+  assert.equal(convert({...doc,notes:[...doc.notes,"TVA A 11%: 4.77"]}).fields["lines[0].vat_rate"].status,"ambiguous");
+});
