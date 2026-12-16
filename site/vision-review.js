@@ -374,7 +374,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
  exports.append(csv,json);footer.appendChild(exports);root.appendChild(footer);
  if(window.BillyRegions?.mount){
    window.BillyRegions.mount({
-     root, file:sourceFile, regions:result.regions||[],
+     root, file:sourceFile, regions:result.regions||[], rotations:result.preview_rotations||[],
      agreement:result.historical_field_agreement||{}
    });
  }

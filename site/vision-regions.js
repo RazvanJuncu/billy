@@ -54,13 +54,68 @@
       y2 > y1 && x2 > x1;
   };
 
-  function mount({root, file, regions = [], agreement = {}}) {
+  // A single clockwise quarter-turn convention for full pages and evidence crops.
+  // Never rewrite stored source coordinates or original file bytes.
+  const normalizeRotation=value=>[0,90,180,270].includes(value)?value:0;
+  let activeRotationFor=()=>0;
+  function rotateBox(box,rotation){
+    const [y1,x1,y2,x2]=box;
+    switch(normalizeRotation(rotation)){
+      case 90:return [x1,1000-y2,x2,1000-y1];
+      case 180:return [1000-y2,1000-x2,1000-y1,1000-x1];
+      case 270:return [1000-x2,y1,1000-x1,y2];
+      default:return [...box];
+    }
+  }
+  function rotatedSize(width,height,rotation){
+    return rotation===90||rotation===270?{width:height,height:width}:{width,height};
+  }
+  function originalCrop({sx,sy,sw,sh},width,height,rotation){
+    switch(normalizeRotation(rotation)){
+      case 90:return {sx:sy,sy:height-sx-sw,sw:sh,sh:sw};
+      case 180:return {sx:width-sx-sw,sy:height-sy-sh,sw,sh};
+      case 270:return {sx:width-sy-sh,sy:sx,sw:sh,sh:sw};
+      default:return {sx,sy,sw,sh};
+    }
+  }
+  function drawRotated(ctx,drawable,{sx,sy,sw,sh},width,height,rotation){
+    rotation=normalizeRotation(rotation);
+    if(!rotation){ctx.drawImage(drawable,sx,sy,sw,sh,0,0,width,height);return;}
+    ctx.save();
+    try{
+      if(rotation===90)ctx.translate(width,0);
+      else if(rotation===180)ctx.translate(width,height);
+      else ctx.translate(0,height);
+      ctx.rotate(rotation*Math.PI/180);
+      const size=rotatedSize(width,height,rotation);
+      ctx.drawImage(drawable,sx,sy,sw,sh,0,0,size.width,size.height);
+    }finally{ctx.restore();}
+  }
+  function orientedDrawable(drawable,width,height,rotation){
+    rotation=normalizeRotation(rotation);
+    if(!rotation)return drawable;
+    const size=rotatedSize(width,height,rotation);
+    const scale=Math.min(1,2600/Math.max(size.width,size.height));
+    const canvas=element("canvas");
+    canvas.width=Math.max(1,Math.round(size.width*scale));
+    canvas.height=Math.max(1,Math.round(size.height*scale));
+    const ctx=canvas.getContext("2d",{alpha:false});
+    if(!ctx)throw Error("Canvas unavailable.");
+    drawRotated(ctx,drawable,{sx:0,sy:0,sw:width,sh:height},canvas.width,canvas.height,rotation);
+    return canvas;
+  }
+
+  function mount({root, file, regions = [], agreement = {}, rotations = []}) {
     if (teardown) {const previous=teardown;teardown=null;previous();}
     let stale = false;
     let sourceUrl = null;
     let pdf = null, loadingTask = null, loadingPromise = null;
     let pageNumber = 1;
     let totalPages = 1;
+    const manualRotations=new Map();
+    const rotationFor=page=>manualRotations.has(page)?manualRotations.get(page):
+      normalizeRotation(Array.isArray(rotations)?rotations[page-1]:null);
+    activeRotationFor=rotationFor;
     let selectedPath = null;
     let renderTicket = 0;
     const supported = Array.isArray(regions) ? regions.filter(safeRegion).slice(0,180) : [];
@@ -95,6 +150,11 @@
     previous.type = next.type = "button";
     controls.append(previous,current,next);
     panel.appendChild(controls);
+    const rotate=element("button","review-rotate-control ramp-viewer-control","Rotate ↻");
+    rotate.type="button";
+    rotate.setAttribute("aria-label","Rotate current page clockwise 90 degrees");
+    rotate.title="Rotate preview only; original unchanged";
+    panel.appendChild(rotate);
 
     const scroller = element("div","review-preview-scroll");
     const sheet = element("div","review-sheet");
@@ -159,7 +219,7 @@
       regionsList.replaceChildren();
       const currentRegions = supported.filter(item => item.page === pageNumber && target(item.field_path));
       for (const region of currentRegions) {
-        const [y1,x1,y2,x2] = region.box_2d;
+        const [y1,x1,y2,x2] = rotateBox(region.box_2d,rotationFor(pageNumber));
         const button = element("button","review-region-marker risk-"+qualityFor(region));
         button.type = "button";
         button.dataset.fieldPath = region.field_path;
@@ -234,7 +294,7 @@
           if (!context) throw Error("Canvas unavailable.");
           await page.render({canvasContext:context,viewport}).promise;
           if (stale || ticket !== renderTicket) return;
-          imageSlot.replaceChildren(canvas);
+          imageSlot.replaceChildren(orientedDrawable(canvas,canvas.width,canvas.height,rotationFor(pageNumber)));
         } else {
           if (!sourceUrl) sourceUrl = URL.createObjectURL(file);
           const img = element("img");
@@ -242,7 +302,7 @@
           img.src = sourceUrl;
           await img.decode();
           if (stale || ticket !== renderTicket) return;
-          imageSlot.replaceChildren(img);
+          imageSlot.replaceChildren(orientedDrawable(img,img.naturalWidth,img.naturalHeight,rotationFor(pageNumber)));
         }
         status.textContent = "";
         updateNav();
@@ -254,6 +314,11 @@
       }
     }
 
+    rotate.addEventListener("click",()=>{
+      manualRotations.set(pageNumber,(rotationFor(pageNumber)+90)%360);
+      renderPage();
+      root.dispatchEvent(new CustomEvent("billy-preview-rotation",{detail:{page:pageNumber}}));
+    });
     previous.addEventListener("click",()=>{if(pageNumber>1){pageNumber--;renderPage();}});
     next.addEventListener("click",()=>{if(pageNumber<totalPages){pageNumber++;renderPage();}});
     apply.addEventListener("click",()=>{
@@ -276,6 +341,7 @@
     renderPage();
     teardown = () => {
       stale = true;
+      if(activeRotationFor===rotationFor)activeRotationFor=()=>0;
       renderTicket++;
       if (sourceUrl) URL.revokeObjectURL(sourceUrl);
       // PDF.js 6 removed PDFDocumentProxy.destroy(). Release its loading task.
@@ -284,5 +350,5 @@
       panel.remove();
     };
   }
-  window.BillyRegions = {mount, safeRegion, qualityFor, qualityDetail};
+  window.BillyRegions = {mount, safeRegion, qualityFor, qualityDetail, normalizeRotation, rotateBox, rotatedSize, originalCrop, drawRotated, orientedDrawable, rotationFor:page=>activeRotationFor(page)};
 })();
