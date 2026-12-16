@@ -535,7 +535,7 @@ test("Pending intelligence refresh fails safely and does not change legacy revie
   assert.doesNotMatch(detail,/visuallyRecheckDates|providerKey|generateContent/);
   const approve=backend.slice(backend.indexOf("async function approve(req"),backend.indexOf("const reviewMetadata=",backend.indexOf("async function approve(req")));
   assert.match(approve,/const warnings=validate\(checked,data.document_type,approvalRegions,/);
-  assert.match(approve,/const approvedNormalized=normalizeDocument\(checked,data.document_type,/);
+  assert.match(approve,/const \{normalized:approvedNormalized,audit:approvedSemanticAudit\}=semanticNormalizedDocument\(checked,data\.document_type,/);
 });
 
 
