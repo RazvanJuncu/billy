@@ -3354,7 +3354,7 @@ function lineVatTreatments(doc,regions=[]){
 // legacy checks, warnings, confidence promotions, or approval requirements.
 // Recognize explicit fee roles before doing arithmetic; never search subsets
 // of line amounts to force a subtotal to match. Unknown structures abstain.
-const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.3";
+const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.4";
 function cleanFinancialStructure(raw){
   if(!raw||!Array.isArray(raw.groups)||!Array.isArray(raw.total_members)||!Array.isArray(raw.excluded_rows)||
      !raw.groups.length||raw.groups.length>24||!raw.total_members.length||raw.total_members.length>200||raw.excluded_rows.length>200)return null;
@@ -3418,10 +3418,18 @@ function structuredFinancialShadow(doc,type,profile,input,regions=[]){
     return Number.isSafeInteger(sum)?sum:null;
   };
   const check=(id,actual,expected,paths)=>report.checks.push({id,status:actual===expected?"consistent":"conflict",actual_minor:actual,expected_minor:expected,difference_minor:actual-expected,currency,paths});
+  // A literal E is not an ISO currency or a globally valid alias. Resolve
+  // it only inside a single EUR graph with independently named EUR checkpoints
+  // on the same primary page. All explicit currencies must still agree.
+  const explicitEuro=currency==="EUR"&&graph.groups.some(g=>g.page===total.page&&canonicalCurrency(g.currency).value==="EUR");
+  const checkpointCurrency=g=>canonicalCurrency(g.currency).value||
+    (explicitEuro&&g.page===total.page&&String(g.currency).normalize("NFKC").trim().toUpperCase()==="E"?"EUR":null);
   for(let i=0;i<graph.groups.length;i++){
     const g=graph.groups[i],amount=minor(g.amount);
-    if(g.page!==total.page||canonicalCurrency(g.currency).value!==currency||amount===null||
-       overlap(g.label_box,g.amount_box)||occupied.some(b=>overlap(b,g.amount_box)||overlap(b,g.label_box)))return fail("unlocalized_or_reused_checkpoint");
+    if(g.page!==total.page)return fail("checkpoint_on_different_page");
+    if(checkpointCurrency(g)!==currency)return fail("checkpoint_currency_mismatch_or_ambiguous");
+    if(amount===null)return fail("checkpoint_amount_invalid");
+    if(overlap(g.label_box,g.amount_box)||occupied.some(b=>overlap(b,g.amount_box)||overlap(b,g.label_box)))return fail("unlocalized_or_reused_checkpoint");
     occupied.push(g.amount_box,g.label_box);
     const sum=membersSum(g.members);
     if(sum===null)return fail("invalid_group_membership");
