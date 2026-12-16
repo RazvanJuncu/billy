@@ -8,7 +8,7 @@ function normalizer(){
   const a=edge.indexOf("// Billy Normalization Engine 1.0");
   const b=edge.indexOf("function validate(doc,type",a);
   assert.ok(a>0&&b>a,"Normalization engine block exists");
-  const sandbox={};
+  const sandbox={structuredClone};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","site/airport-intelligence.js"),"utf8")+edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.refresh=refreshPendingNormalization;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;this.sameDay=fuelSameDayDate;this.words=fuelWords;this.postalInputs=regionalPostalInputs;this.postalMatch=regionalPostalMatch;",sandbox);
   return sandbox;
 }
