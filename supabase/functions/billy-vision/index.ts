@@ -5548,9 +5548,9 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     const message=(response.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
     const parsed=JSON.parse(message);
     regions=cleanRegions(parsed.regions,type);
-    const {regions: _evidence,document_language:_language,
+    const {preview_rotations:previewRotationInput,regions: _evidence,document_language:_language,
       english_translations:_translations,entity_check_fields:_identityHints,cross_check_evidence:_crossEvidence,
-      document_context:semanticContextInput,semantic_interpretations:semanticCandidatesInput,preview_rotations:previewRotationInput,...structured}=parsed;
+      document_context:semanticContextInput,semantic_interpretations:semanticCandidatesInput,...structured}=parsed;
     previewRotations=cleanPreviewRotations(previewRotationInput,mime);
     semanticContext=semanticContextInput;semanticCandidates=semanticCandidatesInput;
      crossEvidence=profile==="handling_invoice"&&!nestedPrimary?cleanCrossEvidence(_crossEvidence):[];
@@ -5737,13 +5737,13 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     parent_document_id:parentId||null,relationship_type:parentId?"attached_document":null,
     extracted_data:fields,regions_data:regions,validation_warnings:warnings,
     translation_metadata:translation,
-    review_metadata:{classification,preview_rotations:previewRotations,extraction_profile_version:type==="fuel_release"?"2.1":profile==="payment_slip"?"1.4":"1.2",external_checks:externalChecks,completeness_audit:completenessAudit,invoice_evidence_audit:invoiceEvidenceAudit,tax_id_review:{visual:taxVisualReview,company:taxCompanyReview},
+    review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.1":profile==="payment_slip"?"1.4":"1.2",external_checks:externalChecks,completeness_audit:completenessAudit,invoice_evidence_audit:invoiceEvidenceAudit,tax_id_review:{visual:taxVisualReview,company:taxCompanyReview},
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized,...(postalContext?{postal_date_context:postalContext}:{})},
       semantic_shadow:semanticAudit,semantic_scope:semanticScope,
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
-      inference:timing.snapshot().inference,
+      inference:timing.snapshot().inference,preview_rotations:previewRotations,
       ...(nestedPrimary?{nested_primary:true}:{}),
       ...(intakeSubmissionId?{intake_submission_id:intakeSubmissionId}:{})},
     model_name:extractionModel,token_usage:usage
