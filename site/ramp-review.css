@@ -251,37 +251,44 @@
 .ramp-relationship-content>p{margin:5px 0}
 @media(max-width:360px){.ramp-relationship-header{gap:2px 6px;padding:8px}.ramp-relationship-status-box,.ramp-relationship-header>.ramp-attachment-amount{max-width:112px}}
 
-/* The closed original drawer must not change the Jar's original dimensions.
-   The control follows the active field card; narrow screens use the card
-   header instead of an external gutter. The review remains content-height. */
+/* Independent review panes: the original stays centered while the Jar
+   scrolls. A single icon-only toggle is always available. */
 .ramp-review-workspace{position:relative;min-width:0;width:100%}
 .ramp-review-workspace[data-source-open="false"]>.ramp-ui{margin:0 auto}
-.ramp-review-workspace[data-source-open="true"]{display:flex;align-items:flex-start;gap:60px}
-.ramp-review-workspace[data-source-open="true"]>.ramp-ui{flex:1 1 0;min-width:0;margin:0 auto}
-.ramp-review-workspace>.ramp-evidence{flex:0 1 43%;min-width:0;max-width:none;margin:0;padding:0;background:transparent}
+.ramp-review-workspace>.ramp-evidence{min-width:0;max-width:none;margin:0;padding:0;background:transparent}
 .ramp-review-workspace>.ramp-evidence .review-visual{margin:0;padding:12px;background:#1a1c1e}
 .ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:min(76dvh,900px)}
 .ramp-review-workspace>.ramp-evidence .review-sheet-image img,
 .ramp-review-workspace>.ramp-evidence .review-sheet-image canvas{max-height:none}
-.ramp-field-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.ramp-field-heading>.ramp-field-title{flex:1;min-width:0}
-.ramp-source-handle{display:inline-flex;align-items:center;justify-content:center;gap:7px;flex:none;min-height:34px;padding:7px 10px!important;border:0!important;border-radius:7px!important;background:#222426!important;color:#c3c6c9!important;font-size:12px;font-weight:550;cursor:pointer;touch-action:none;user-select:none;box-shadow:none!important}
-.ramp-source-handle[data-gutter="true"]{position:fixed;z-index:5;flex-direction:column;gap:11px;width:48px;height:72px;min-height:72px;padding:0!important;font-size:10px;cursor:ew-resize}
+.ramp-source-handle{display:grid;place-items:center;align-self:center;justify-self:center;flex:none;width:24px;height:44px;min-height:44px;padding:0!important;border:0!important;border-radius:6px!important;background:#222426!important;color:#c3c6c9!important;cursor:pointer;touch-action:none;user-select:none;box-shadow:none!important}
+.ramp-source-handle[data-gutter="true"]{position:fixed;z-index:5;cursor:ew-resize}
 .ramp-source-handle[data-gutter="true"][data-in-view="false"]{visibility:hidden}
 .ramp-source-handle:hover,.ramp-source-handle:focus-visible,.ramp-source-handle[aria-expanded="true"]{background:#303235!important;color:#f0f1f2!important}
 .ramp-source-handle:focus-visible{outline:2px solid #aeb9c4;outline-offset:2px}
 .ramp-source-grip{display:block;width:8px;height:8px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);margin-right:2px}
-.ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(225deg)}
+.ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(225deg);margin-right:0;margin-left:2px}
 body[data-billy-screen="review"] .result-body:has(.ramp-review-workspace){flex:0 1 auto;min-height:0!important}
 body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){min-height:0}
 @media(min-width:901px){
- body[data-billy-screen="review"] .result-panel:has(.ramp-review-workspace[data-source-open="true"]){width:min(1520px,calc(100% - 40px))!important}
+ .ramp-review-workspace[data-source-open="false"]>.ramp-source-handle:not([data-gutter="true"]){position:absolute;left:-18px;top:calc(50% - 22px)}
+ body[data-billy-screen="review"] .result-panel:has(.ramp-review-workspace[data-source-open="true"]){width:min(1520px,calc(100% - 40px))!important;flex:1 1 0!important}
+ body[data-billy-screen="review"] .result-body:has(.ramp-review-workspace[data-source-open="true"]){flex:1 1 0;overflow:hidden!important}
+ body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace[data-source-open="true"]){height:100%;box-sizing:border-box;overflow:hidden}
+ .ramp-review-workspace[data-source-open="true"]{display:grid;grid-template-columns:minmax(0,43fr) 24px minmax(0,57fr);gap:10px;height:100%;min-height:0;align-items:stretch}
+ .ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{position:static;align-self:center;cursor:ew-resize}
+ .ramp-review-workspace[data-source-open="true"]>.ramp-ui{min-width:0;min-height:0;height:100%;margin:0 auto;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+ .ramp-review-workspace[data-source-open="true"]>.ramp-evidence{min-height:0;display:flex;flex-direction:column;justify-content:safe center;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+ .ramp-review-workspace[data-source-open="true"]>.ramp-evidence .review-visual[data-viewer="compact"]{display:flex;flex-direction:column;flex:0 1 auto;min-height:0;max-height:100%;width:100%;box-sizing:border-box}
+ .ramp-review-workspace[data-source-open="true"] .ramp-viewer-toolbar,.ramp-review-workspace[data-source-open="true"] .ramp-viewer-diagnostics{flex:none}
+ .ramp-review-workspace[data-source-open="true"]>.ramp-evidence .review-visual[data-viewer="compact"] .review-preview-scroll{flex:0 1 auto;min-height:0;max-height:none}
 }
 @media(max-width:900px){
- .ramp-review-workspace[data-source-open="true"]{flex-direction:column;gap:8px}
- .ramp-review-workspace[data-source-open="true"]>.ramp-evidence{order:1}
- .ramp-review-workspace[data-source-open="true"]>.ramp-ui{order:0}
- .ramp-review-workspace>.ramp-evidence,.ramp-review-workspace>.ramp-ui{width:100%;flex:auto}
+ .ramp-review-workspace{display:flex;flex-direction:column;gap:8px}
+ .ramp-review-workspace>.ramp-evidence{order:2;width:100%}
+ .ramp-review-workspace>.ramp-ui{order:1;width:100%}
+ .ramp-review-workspace>.ramp-source-handle{order:0;width:44px;height:24px;min-height:24px}
+ .ramp-source-grip{transform:rotate(135deg)}
+ .ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(-45deg)}
  .ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:55dvh}
 }
 
