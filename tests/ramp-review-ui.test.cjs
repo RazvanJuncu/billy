@@ -550,6 +550,11 @@ test("Collapsed source drawer does not consume Jar layout width or stretch the r
 test("Split review keeps the original centered and the Jar independently scrollable",()=>{
   assert.match(ramp,/workspace.append\(evidence,toggleEvidence,compact\)/);
   assert.match(ramp,/bounds=resultScroller\?\.getBoundingClientRect/);
+  assert.match(ramp,/gutter=Boolean\(bounds&&viewport>=901\)/);
+  assert.match(css,/\.ramp-source-handle\[data-gutter="true"\]\{position:fixed;top:50%;transform:translateY\(-50%\)/);
+  assert.doesNotMatch(ramp,/toggleEvidence\.style\.top/);
+  assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]>\.ramp-ui\{grid-column:3;grid-row:1/);
+  assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]>\.ramp-evidence\{grid-column:1;grid-row:1/);
   assert.doesNotMatch(ramp,/detail.hidden=true;setSourceOpen\(false\)/);
   assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]\{display:grid;[^}]*height:100%/);
   assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]>\.ramp-ui\{[^}]*overflow-y:auto/);

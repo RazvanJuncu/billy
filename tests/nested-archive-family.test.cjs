@@ -137,7 +137,7 @@ test("Piggy marker only decorates duplicate root families and links to their ori
   assert.match(css,/pointer-events:none/);
   assert.match(css,/#simpleUploaded \.billy-duplicate-wrap\{/);
   assert.match(html,/documents-index\.js\?v=2\.3\.9/);
-  assert.match(html,/document-preview\.js\?v=1\.5\.7-preview-arrows/);
+  assert.match(html,/document-preview\.js\?v=1\.5\.8-linked-documents/);
   assert.match(preview,/Duplicate document/);
   assert.match(preview,/Open original/);
   assert.match(preview,/record\.duplicate_original_state==="approved"/);

@@ -175,7 +175,12 @@ test("Financial UI shows only approved backend money and permits evidence open/u
   assert.doesNotMatch(finance,/const demo|illustrativeData|fakeSpend/);
   assert.match(preview,/api\+"\/api\/vision\/financial\?record_id="/);
   assert.match(preview,/api\+"\/api\/vision\/financial-unlink"/);
-  assert.match(preview,/verified\?"Paid":"Payment linked"/);
+  assert.match(preview,/Linked documents/);
+  assert.match(preview,/Go to document/);
+  assert.match(preview,/BillyOriginals\.retrieve\(id\)/);
+  assert.match(preview,/pdf\.getPage\(1\)/);
+  assert.match(preview,/Transaction status not independently confirmed/);
+  assert.match(preview,/result\.record\.id!==related\.id/);
   assert.match(preview,/Open slip/);
   assert.match(preview,/Link payment/);
 });
