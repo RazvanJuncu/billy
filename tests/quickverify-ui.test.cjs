@@ -535,6 +535,9 @@ test("Original drawer uses a clean viewer, preserves evidence and toggles zoom a
   assert.equal(visual.dataset.zoom,"fit");
   assert.equal(find("ramp-viewer-diagnostics").tagName,"DETAILS");
   assert.ok(find("ramp-viewer-diagnostics").contains(find("review-region-list")));
+  assert.equal(find("ramp-viewer-diagnostics").open,false);
+  for(const cls of ["review-visual-heading","review-evidence-legend","review-risk-legend","ramp-viewer-note"])
+    assert.equal(find(cls),null,cls+" must not duplicate the Jar disclaimer");
   assert.ok(find("ramp-viewer-toolbar").contains(find("review-evidence-pages")));
   assert.ok(visual.contains(find("review-evidence-editor")));
   handle.click();
