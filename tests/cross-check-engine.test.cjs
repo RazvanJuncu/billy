@@ -968,3 +968,32 @@ test("035 actual checkpoint tokens and source boxes resolve contextual E as EUR 
   const c={};vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+"\nthis.currency=canonicalCurrency;",c);
   assert.equal(c.currency("E").value,null);
 });
+
+test("Final invoice prompt prioritizes indexed fee label and amount evidence",()=>{
+  assert.match(edge,/FINAL INVOICE EVIDENCE CHECK/);
+  assert.match(edge,/put the fee evidence FIRST in regions/);
+  assert.match(edge,/lines\[i\]\.description/);
+  assert.match(edge,/lines\[i\]\.net_amount or lines\[i\]\.gross_amount/);
+  assert.match(edge,/A financial_structure checkpoint or a note is NOT a substitute/);
+  assert.match(edge,/type==="invoice"&&!NON_EXPENSE_PROFILES\.includes\(profile\)\?FINANCIAL_FEE_EVIDENCE_PROMPT/);
+});
+test("037 amounts: preserve a terminal colon on the printed fee label, require actual evidence",()=>{
+  const doc={currency:"EUR",subtotal:"785.50",vat_total:"164.96",grand_total:"978.97",
+    lines:[...["220.00","105.70","75.00","90.00","30.00","48.16","163.20","1.36","24.00","22.50","5.58"].map(net_amount=>({description:"Service",net_amount})),
+      {description:"Credit Card Fee (3%)",gross_amount:"28.51",net_amount:null,vat_rate:null,vat_amount:null}]};
+  const regions=[hRegion("subtotal","785.50",[663,850,671,896]),hRegion("vat_total","164.96",[682,850,690,896]),hRegion("grand_total","978.97",[718,845,727,895])];
+  // Fee regions are deliberately synthetic: they were absent from the actual extraction.
+  assert.equal(arun(doc,regions).hierarchical_arbitration,undefined);
+  const label=hRegion("lines[11].description","Credit Card Fee (3%):",[700,420,710,580]);
+  const amount=hRegion("lines[11].gross_amount","28.51 EUR",[700,850,710,896]);
+  const report=arun(doc,[...regions,label,amount]);
+  assert.equal(report.hierarchical_arbitration.status,"source_layout_corroborated");
+  assert.equal(report.warnings.length,0);
+  assert.equal(byId(report.hierarchical_shadow,"post_tax_payment_fee_percentage").expected_minor,2851);
+  const colonDoc=structuredClone(doc);colonDoc.lines[11].description="Credit Card Fee (3%):";
+  assert.equal(arun(colonDoc,[...regions,label,amount]).hierarchical_arbitration.status,"source_layout_corroborated");
+  for(const changed of [{...label,transcription:"Credit Card Fee (4%):"},{...label,visual_clarity:"ambiguous"},{...label,box_2d:[700,860,710,896]}]){
+    assert.equal(arun(doc,[...regions,changed,amount]).hierarchical_arbitration,undefined);
+  }
+  assert.equal(arun(doc,[...regions,label,{...amount,transcription:"28.51 USD"}]).hierarchical_arbitration,undefined);
+});
