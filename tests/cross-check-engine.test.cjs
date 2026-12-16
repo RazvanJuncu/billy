@@ -930,3 +930,41 @@ test("Financial graph is captured in the existing request and rebuilt on approva
   assert.match(edge,/originalRegions,source\.review_metadata\?\.financial_structure\)/);
   assert.match(edge,/record\.review_metadata\?\.financial_structure,record\.regions_data/);
 });
+
+test("035 actual checkpoint tokens and source boxes resolve contextual E as EUR without changing OCR",()=>{
+  const doc=structuredDoc();
+  const graph={groups:[
+    {page:1,label:"Subtotal C:",amount:"830",members:["r1","r2","r3","r4"],currency:"EURO",label_box:[715,353,725,421],amount_box:[713,550,724,571]},
+    {page:1,label:"Subtotal D",amount:"169.70",members:["r5","r6","r7","r8","r9"],currency:"E",label_box:[663,716,675,779],amount_box:[658,916,669,954]},
+    {page:1,label:"GENERAL TOTAL",amount:"181.70",members:["g1","r10"],currency:"EURO",label_box:[727,668,740,774],amount_box:[723,911,735,949]}
+  ],excluded_rows:[0],total_members:["g0","g2"]};
+  const boxes=[[414,198,424,221],[480,567,491,605],[516,571,527,602],[552,571,562,602],[605,569,616,606],
+    [420,916,431,948],[438,917,449,949],[456,918,467,950],[473,922,484,947],[522,921,534,952],[694,932,705,947]];
+  const regions=[hRegion("grand_total",doc.grand_total,[868,548,888,637]),...doc.lines.map((r,i)=>hRegion("lines["+i+"].gross_amount",r.gross_amount,boxes[i]))];
+  const before=JSON.stringify({doc,graph,regions});
+  const report=structuredRun(doc,graph,regions);
+  assert.equal(report.hierarchical_shadow.status,"consistent_candidate");
+  assert.equal(byId(report.hierarchical_shadow,"printed_group_1").actual_minor,16970);
+  assert.equal(byId(report.hierarchical_shadow,"printed_graph_payable").actual_minor,101170);
+  assert.equal(report.hierarchical_arbitration.review_path,"lines[0].gross_amount");
+  assert.equal(report.warnings.length,1);
+  assert.equal(JSON.stringify({doc,graph,regions}),before);
+  for(const mutate of [
+    g=>g.groups.forEach(x=>x.currency="E"),
+    g=>g.groups[1].currency="RON",
+    g=>g.groups[2].currency="USD",
+    g=>g.groups[1].page=2,
+    g=>g.groups[1].amount_box=boxes[5],
+    g=>g.groups[1].amount="169.71"
+  ]){
+    const changed=structuredClone(graph);mutate(changed);
+    const failed=structuredRun(doc,changed,regions);
+    assert.equal(failed.hierarchical_arbitration,undefined);
+    assert.equal(byId(failed,"invoice_line_gross_sum").status,"conflict");
+  }
+  const ron={...doc,currency:"RON"};
+  const mixed=structuredClone(graph);mixed.groups[0].currency="RON";mixed.groups[2].currency="RON";
+  assert.equal(structuredRun(ron,mixed,regions).hierarchical_arbitration,undefined);
+  const c={};vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+"\nthis.currency=canonicalCurrency;",c);
+  assert.equal(c.currency("E").value,null);
+});
