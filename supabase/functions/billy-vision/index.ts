@@ -247,7 +247,7 @@ const INSTRUCTIONS =
   "For ALL date fields, when an actual printed weekday is immediately adjacent to the same calendar date (e.g. Mercredi 02/12/2026), attach weekday_marker with the exact weekday text only and its own tight box_2d on the date region page. Keep transcription and field value as the literal date digits; do not infer a weekday, copy another date’s weekday, or use a label from an overlaid document. Omit the marker when unreadable or detached. For repeated dates prefer the clearly labelled occurrence with a printed weekday. " +
   "For ALL date fields: if individually labelled day, month, year boxes exist, attach date_layout to that date region. Copy each actual printed label (including bilingual labels), exact digits and separate tight label_box and digits_box on the SAME page in physical reading order; the date region box must enclose all digits. If an explicit printed date-format marker is directly attached to that date, copy its exact text and box_2d into format_marker. Use components=[] if only a marker exists, format_marker=null if absent. Omit date_layout when neither is visibly present; never infer labels from locale, template, supplier or another date. Keep the date transcription in visible order, not ISO; handwriting is allowed but every digit and label must be clear. " +
   "For invoice: capture the issuer/merchant address city, postcode and country only from the printed issuer address; never copy the customer country, flight destination, bank country or inferred country into these fields. DATE EVIDENCE IS MANDATORY: for each extracted printed date (issue_date, service_date, payment_date, due_date, stay dates, arrival/departure dates), return a separate tight evidence region, exact printed transcription including separators, script type and visual clarity. Also localize the actual printed merchant_country, merchant_city and merchant_postcode separately whenever extracted, even if they look obvious. For aliases of a single printed date, point both field paths to the same actual source region. Never invent regions for inferred fields. A numeric date with ambiguous day/month order can still have perfectly clear printed digits; report visual clarity separately from calendar interpretation. For invoice: list all line items and separately identify net, VAT and gross. Use gross_amount for printed VAT-inclusive charges (including receipts whose itemized charges are VAT-inclusive); net_amount ONLY for amounts excluding VAT. Do not copy a gross figure into net_amount or calculate absent net/gross values. If the basis is not established, leave both null and preserve the printed charge in notes for review. " +
-  "For line vat_rate, transcribe the literal cell (including any printed %), not a calculated value. If it says * or another explicit exemption marker, preserve the literal marker and copy its matching exemption footnote into notes; NEVER translate an exemption marker into 0%. For a printed zero rate, preserve 0% as zero, not exempt. Tax codes, category IDs and VAT group numbers are NOT rates; preserve those labels in notes instead. A tiny standalone asterisk is meaningful data: represent it as a one-character JSON string (Unicode U+002A), never as an empty string, omitted field, or formatting. Preserve the asterisk in the matching footnote as well. If a symbol is visible but unreadable, flag uncertainty instead of pretending the cell is blank. Capture vat_column_heading as the exact printed heading of the VAT rate/marker column, with its own source region, only when such a column exists. Localize every populated line vat_rate separately at the actual cell, including asterisk cells; never add % to region transcription if it is absent. If the invoice tax summary explicitly labels a category Excluded, Exempt, Zero-rated or equivalent, copy the exact printed category into vat_summary_treatment and the separately printed pre-tax excluded base into vat_excluded_base only when clearly labelled as excluded; localize both. A printed zero rate is not proof of legal exemption or exclusion. For multiple tax categories do not assign one category to the entire invoice; preserve the excluded row label and base separately. " +
+  "For line vat_rate, transcribe the literal cell (including any printed %), not a calculated value. If it says * or another explicit exemption marker, preserve the literal marker and copy its matching exemption footnote into notes; NEVER translate an exemption marker into 0%. For a printed zero rate, preserve 0% as zero, not exempt. Tax codes are NOT percentages. When a receipt has an explicit VAT legend (e.g. TVA A 21.00%: 4.77), preserve the exact single-letter marker printed beside EACH line amount in vat_rate, with its own tight printed region (not the amount or percentage). Preserve each printed legend code, percentage and tax amount as a separate note in the form TVA A 21.00%: 4.77 (or VAT, IVA, etc. as printed). Do not assign a rate by guessing product type, and do not invent a marker or use arbitrary category IDs as rates. For every line with quantity, unit_price and gross/net amount, return distinct tight regions for the literal values; preserve all digits and separators. Never translate product descriptions in lines; translations belong only in english_translations. For a Romanian fiscal receipt copy the explicit ID UNIC label and full 32-digit fiscal receipt identifier in notes as ID UNIC: [digits], plus the exact printed BF reference and transaction_time with separate tight source regions. Do not copy card, bank or other identifiers into ID UNIC. A tiny standalone asterisk is meaningful data: represent it as a one-character JSON string (Unicode U+002A), never as an empty string, omitted field, or formatting. Preserve the asterisk in the matching footnote as well. If a symbol is visible but unreadable, flag uncertainty instead of pretending the cell is blank. Capture vat_column_heading as the exact printed heading of the VAT rate/marker column, with its own source region, only when such a column exists. Localize every populated line vat_rate separately at the actual cell, including asterisk cells; never add % to region transcription if it is absent. If the invoice tax summary explicitly labels a category Excluded, Exempt, Zero-rated or equivalent, copy the exact printed category into vat_summary_treatment and the separately printed pre-tax excluded base into vat_excluded_base only when clearly labelled as excluded; localize both. A printed zero rate is not proof of legal exemption or exclusion. For multiple tax categories do not assign one category to the entire invoice; preserve the excluded row label and base separately. " +
   "For fuel release, separately extract supplier_tax_id (explicit supplier VAT/tax registration, not customer or receipt ID), fuel_service_operator (the named into-plane service provider, distinct from aircraft operator), meter_difference and meter_difference_unit (ONLY the separately printed difference, never calculate it), and fueling_requested_time (explicit request time, e.g. Talep Saati / Requested), fueling_arrival_time (only explicit actual arrival), fueling_start_time (actual refuelling begin), fueling_end_time (actual refuelling end). These are separate printed local clock readings: never map a request time into arrival, convert to UTC or infer missing values. If columns are vertically displaced, align the sequence of labels and values before assigning fields. Return null if absent. For departure_airport and destination use only explicitly labelled origin/destination; a refuelling airport is not necessarily the departure airport. " +
   "For fuel release, distinguish legal supplier from the named delivery-document preparer (delivery_document_issuer, e.g. prepared by / întocmit de), into-plane agent (fuel_service_operator), and aircraft operator. Capture each entity tax ID only from its own company block; never replace the supplier VAT with the agent VAT. Separately capture customer_name for the explicitly identified customer or billed party, aircraft_operator_name for the explicitly identified aircraft operator and operator_name only for the aircraft/company operator, never a person. A personal name in the fueling form field Operator / Operator beside fuel start/end is fueler_name, not operator_name. Read explicitly labelled combined temperature/density rows (e.g. Temp/Dens) into both fuel_temperature and fuel_density, not just notes. If two organizations are printed on adjacent unlabeled lines, retain both in notes in order and leave any unproven role null; a fleet registration alone cannot prove the billed party or operator. If supplier role is unclear leave it null; do not infer who will invoice. Capture the literal printed delivery_station_code from the header or explicitly labelled station, including numeric station suffixes; do not invent it from the receipt number. Only put a separately identifiable explicitly printed fuel delivery airport in airport, not a station code, destination, registered-office address or guessed airport. Capture parking_stand from a labelled stand field. Preserve nonstandard flight labels or operator/registration references in flight_reference; do not guess an actual flight number from them. If a flight field is a nonstandard alphabetic reference, preserve it in flight_reference and leave flight_number null unless a distinct actual flight number is printed. Provide exact source regions for each new field. "+
   "For fuel release, preserve the literal digits and separators of delivered quantity and meters. Prefer the explicitly labelled refuelling airport IATA or ICAO code over supplier-specific station identifiers; do not use destination or billing address. Localize the full printed label and value, including units, with the entire text inside box_2d. In region transcription, prefer the exact field value including its printed unit; the crop may contain the label for context. Never include another field or infer digits. " +
@@ -1346,6 +1346,32 @@ function canonicalLineUnit(raw){
 }
 // Resolve only a separator ambiguity in a plain, same-currency invoice row.
  // Do not infer missing quantities, amounts, units, discounts or tax codes.
+// Separator interpretation is not OCR correction. Only a unique arithmetic
+// candidate can resolve the quantity, and gross-only rows must reconcile
+// to the complete document total before using their VAT-inclusive prices.
+function resolveLineQuantity(row,doc,currency){
+  if(!currency||!ISO_CURRENCIES.has(currency))return null;
+  const raw=String(row?.quantity??"").normalize("NFKC").trim();
+  const m=raw.match(/^([1-9]\d{0,2})[.,](\d{3})$/);
+  if(!m)return null;
+  const price=canonicalLineMeasure(row.unit_price,"unit_price");
+  if(price.status!=="ok"||price.value<=0||price.unit||price.currency&&price.currency!==currency)return null;
+  const number=v=>canonicalNumber(v).value;
+  const net=number(row.net_amount),gross=number(row.gross_amount);
+  if([row.unit_price,row.net_amount,row.gross_amount].some(v=>printedAmountCurrency(v)&&printedAmountCurrency(v)!==currency))return null;
+  const targets=[];
+  if(net!==null&&net>0)targets.push(net);
+  const rows=Array.isArray(doc?.lines)?doc.lines:[];
+  const grossValues=rows.map(r=>number(r.gross_amount)),total=number(doc?.grand_total);
+  if(gross!==null&&gross>0&&rows.length&&grossValues.every(v=>v!==null&&v>=0)&&total!==null&&
+    Math.abs(grossValues.reduce((a,b)=>a+b,0)-total)<.005&&
+    !rows.some(r=>/\b(?:discount|rebate|remise|rabais|sconto|rabatt|reducere|reducere comerciala)\b/i.test(String(r.description??""))))targets.push(gross);
+  if(!targets.length)return null;
+  const candidates=[Number(m[1]+"."+m[2]),Number(m[1]+m[2])];
+  // Allow normal cent rounding only, never choose between two valid readings.
+  const matches=candidates.filter(v=>targets.some(t=>Math.abs(v*price.value-t)<.005000001));
+  return matches.length===1?{value:matches[0],status:"ok",resolution:"quantity_times_unit_price_reconciled"}:null;
+}
 function resolveLineUnitPrice(row,currency){
   if(!currency||!ISO_CURRENCIES.has(currency))return null;
   const price=String(row?.unit_price??"").normalize("NFKC").trim();
@@ -1658,6 +1684,36 @@ function dateIssuerCountry(value){
   const countries={FR:["france"],RO:["romania"],DE:["germany","deutschland"],AT:["austria","osterreich"],IT:["italy","italia"],ES:["spain","espana"],GB:["united kingdom","uk"],AU:["australia"],NZ:["new zealand"],PT:["portugal"],IE:["ireland"],BE:["belgium"],NL:["netherlands"],CH:["switzerland"],US:["united states","united states of america","usa"]};
   return Object.keys(countries).find(code=>key===code.toLowerCase()||countries[code].includes(key))||null;
 }
+// ANAF Order 146/2018, Annex 2, idB: 10 register digits + 14
+// YYYYMMDDHHMMSS + 4 closing-report digits + 4 daily receipt digits.
+// https://static.anaf.ro/static/10/Anaf/legislatie/anexa2_ordin_casemarcat_10012018.pdf
+// A note alone cannot establish the date: corroborate clear issuer, date,
+// clock and receipt number, and reject disagreement with the printed date.
+function romanianFiscalDateProof(doc,regions,path,language){
+  if(String(language??"").toLowerCase().split("-")[0]!=="ro"||
+    fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||
+    !/^bon fiscal$/i.test(fiscalNoteValue(doc,"Document heading")||"")||
+    !/^bf\.?$/i.test(fiscalNoteValue(doc,"Document reference label")||""))return null;
+  const tax=taxIdAssessment(doc.supplier_tax_id);
+  if(tax.country!=="RO"||tax.status!=="checksum_valid"||!dateEvidenceClear(regions,"supplier_tax_id",doc.supplier_tax_id))return null;
+  if(doc.merchant_country&&dateIssuerCountry(doc.merchant_country)!=="RO")return null;
+  if(canonicalCurrency(doc.currency).value!=="RON")return null;
+  if(path!=="issue_date"&&path!=="service_date")return null;
+  const id=fiscalNoteValue(doc,"ID UNIC"),ref=String(doc.invoice_number??"").trim(),time=String(doc.transaction_time??"").trim();
+  if(!/^\d{32}$/.test(id||"")||!/^\d{1,5}$/.test(ref)||+ref!==+id.slice(-4)||
+    !dateEvidenceClear(regions,"invoice_number",ref)||!dateEvidenceClear(regions,"transaction_time",time))return null;
+  const clock=time.match(/^(\d{2})([:-])(\d{2})\2(\d{2})$/);
+  if(!clock||+clock[1]>23||+clock[3]>59||+clock[4]>59||clock[1]+clock[3]+clock[4]!==id.slice(18,24))return null;
+  const raw=String(doc[path]??"").trim(),m=raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if(!m||!dateEvidenceClear(regions,path,raw))return null;
+  const iso=m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0");
+  if(iso.replace(/-/g,"")!==id.slice(10,18)||canonicalDate(iso).status!=="ok")return null;
+  // Same page is required for the independently observed fiscal anchors.
+  const keys=[path,"supplier_tax_id","invoice_number","transaction_time"];
+  const hits=regions.filter(r=>keys.includes(r.field_path));
+  if(new Set(hits.map(r=>r.page)).size!==1||!hits.every(r=>evidenceBoxValid(r.box_2d)))return null;
+  return {value:iso,status:"ok",resolution:"anaf_fiscal_receipt_identifier_and_printed_clock"};
+}
 function verifiedDateOrder(document,regions,path,language=null,postalContext=null,profile=null,type="invoice"){
   const raw=String(document[path]??"").trim();
   const clear=(key,value)=>dateEvidenceClear(regions,key,value);
@@ -1678,7 +1734,10 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
     regionalPostalMatch(regional,{"country abbreviation":postalContext.country,"post code":postalContext.postcode,places:[{"place name":postalContext.official_city}]}));
   if(frenchVerified&&country&&dateIssuerCountry(country)!=="FR")return null;
   if(regionalVerified&&country&&dateIssuerCountry(country)!==regional.country)return null;
-  if(country&&clear("merchant_country",document.merchant_country)){
+  const fiscalDate=type==="invoice"?romanianFiscalDateProof(document,regions,path,language):null;
+  if(fiscalDate){
+    country="ro";resolution=fiscalDate.resolution;
+  }else if(country&&clear("merchant_country",document.merchant_country)){
     // The independently localized issuer country supports the format.
   }else if(type==="invoice"&&profile==="handling_invoice"&&country&&clear("airport_icao",document.airport_icao)&&clear("supplier_name",document.supplier_name)&&!regions.some(r=>r.field_path==="merchant_country")){
     // An explicitly extracted issuer country with a separately localized billed
@@ -2497,6 +2556,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       }
       let parsed=name==="quantity"||name==="unit_price"?
         canonicalLineMeasure(text,name):canonicalNumber(text);
+      if(name==="quantity"&&parsed.status==="ambiguous")
+        parsed=resolveLineQuantity(raw,document,currency)||parsed;
       if(name==="unit_price"&&parsed.status==="ambiguous")
         parsed=resolveLineUnitPrice(raw,currency)||parsed;
       const path="lines["+i+"]."+name;
@@ -2839,8 +2900,53 @@ function wholeExcludedVatProof(doc,regions=[]){
   }
   return sum===cents(base);
 }
+// Printed letter codes are interpreted only from a complete, reconciled
+// legend, never from product type or subset searches. Retain the raw code.
+function receiptVatLegendTreatments(doc,regions=[]){
+  const rows=Array.isArray(doc.lines)?doc.lines:[];
+  if(!rows.length||rows.length>100)return null;
+  const heading=fiscalNoteValue(doc,"Document heading");
+  if(fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||
+    !(/^(?:bon fiscal|fiscal receipt|tax receipt|kassenbon|quittung)$/i.test(heading||"")||
+       commercialReceiptHeading(heading,fiscalNoteValue(doc,"Document reference label"))))return null;
+  const legend=new Map();
+  for(const note of Array.isArray(doc.notes)?doc.notes:[]){
+    const m=String(note).trim().match(/^(?:TVA|VAT|IVA|TAX|MWST|UST|GST)\s+([A-Z])\s+(\d{1,3}(?:[.,]\d{1,2})?)\s*%\s*:\s*(\d+(?:[.,]\d{1,2})?)$/i);
+    if(!m)continue;
+    const code=m[1].toUpperCase(),rate=canonicalNumber(m[2]).value,amount=canonicalNumber(m[3]).value;
+    if(rate===null||rate<0||rate>100||amount===null||amount<0||legend.has(code))return null;
+    legend.set(code,{rate,amount,gross:0});
+  }
+  if(!legend.size)return null;
+  const total=canonicalNumber(doc.grand_total).value,vat=canonicalNumber(doc.vat_total).value;
+  if(total===null||vat===null||total<=0||vat<0||
+    !dateEvidenceClear(regions,"grand_total",doc.grand_total)||!dateEvidenceClear(regions,"vat_total",doc.vat_total))return null;
+  const sumPage=regions.find(r=>r.field_path==="grand_total")?.page;
+  if(!sumPage||regions.find(r=>r.field_path==="vat_total")?.page!==sumPage)return null;
+  const result=[],used=new Set();
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i],code=String(row.vat_rate??"").trim().toUpperCase(),entry=legend.get(code);
+    const gross=canonicalNumber(row.gross_amount).value,p="lines["+i+"].";
+    const cell=lineVatCellProof(regions,p+"vat_rate",String(row.vat_rate??"").trim());
+    const amount=lineVatCellProof(regions,p+"gross_amount",String(row.gross_amount??"").trim());
+    if(!entry||gross===null||gross<0||!cell||!amount||cell.page!==sumPage||amount.page!==sumPage||
+      !evidenceBoxValid(cell.box_2d)||!evidenceBoxValid(amount.box_2d)||
+      Math.min(cell.box_2d[2],amount.box_2d[2])<=Math.max(cell.box_2d[0],amount.box_2d[0])||
+      cell.box_2d[1]<amount.box_2d[3]-3||cell.box_2d[1]-amount.box_2d[3]>80)return null;
+    entry.gross+=gross;used.add(code);
+    result.push({kind:entry.rate===0?"zero_rate":"taxable",rate:entry.rate,basis:"printed_vat_legend_and_gross_reconciliation"});
+  }
+  if(used.size!==legend.size)return null;
+  const cents=n=>Math.round(n*100),entries=[...legend.values()];
+  if(cents(entries.reduce((a,b)=>a+b.gross,0))!==cents(total)||
+    cents(entries.reduce((a,b)=>a+b.amount,0))!==cents(vat)||
+    entries.some(e=>Math.abs(cents(e.gross*e.rate/(100+e.rate))-cents(e.amount))>1))return null;
+  return result;
+}
 function lineVatTreatments(doc,regions=[]){
   const rows=Array.isArray(doc.lines)?doc.lines:[];
+  const legend=receiptVatLegendTreatments(doc,regions);
+  if(legend)return legend;
   if(wholeExcludedVatProof(doc,regions))return rows.map(()=>({kind:"excluded",rate:null,basis:"full_excluded_base_and_aligned_zero_tax_cells"}));
   const result=rows.map((r,i)=>directLineVat(r,doc,regions,i));
   if(!result.some(r=>r.kind==="candidate"))return result;
@@ -3120,7 +3226,7 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const vatTreatments=lineVatTreatments(doc,regions);
   rows.forEach((row,i)=>{
     const p="lines["+i+"].",quantity=canonicalLineMeasure(row.quantity,"quantity"),
-      price=canonicalLineMeasure(row.unit_price,"unit_price"),q=quantity.value,
+      price=canonicalLineMeasure(row.unit_price,"unit_price"),q=quantity.value??resolveLineQuantity(row,doc,currency)?.value??null,
       unitPrice=price.value??resolveLineUnitPrice(row,currency)?.value??null,net=number(row.net_amount),tax=number(row.vat_amount);
     const compatible=(!price.currency||price.currency===currency)&&(!price.unit||price.unit===quantity.unit);
     money("line_quantity_times_price",net,compatible&&valid(q)&&valid(unitPrice)?q*unitPrice:null,[p+"quantity",p+"unit_price",p+"net_amount"],.05,[],currency);
