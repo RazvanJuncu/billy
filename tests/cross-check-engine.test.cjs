@@ -573,7 +573,7 @@ test("Semantic shadow retains raw evidence, recognizes ambiguous numbers and dat
   assert.equal(ctx.semantic(doc,regions,context,candidates,norm,"ro",true).status,"skipped_layout");
   assert.equal(ctx.semantic(doc,regions,null,null,norm,"ro").status,"unavailable");
   const bad=ctx.semantic(doc,regions,context,[item("issue_date","date","03-12-26","2026-12-04","DMY"),item("trip_distance_km","number","12,682","9999","decimal_comma"),item("trip_duration_minutes","duration","33:32","33.533333","MM:SS","h"),item("card_last4","number","1234","1234","explicit")],norm,"ro");
-  assert.equal(bad.counts.rejected,3);
+  assert.equal(bad.counts.rejected,2);
   assert.equal(bad.candidates.length,3);
   const wrong=ctx.semantic(doc,regions,context,[item("lines[0].quantity","number","1.000","1000","grouped_dot")],norm,"ro");
   assert.equal(wrong.counts.conflict,1);
@@ -765,9 +765,20 @@ test("029 elapsed format and hourly taxi tariff normalize without issuer corrobo
   assert.equal(normalized.issues.some(i=>["trip_duration_minutes","lines[2].quantity"].includes(i.field_path)),false);
   assert.equal(audit.applied.some(x=>x.field_path==="trip_duration_minutes"),true);
   assert.equal(run({...candidate,raw:"31:37"}).normalized.fields.trip_duration_minutes.status,"ambiguous");
-  assert.equal(run({...candidate,unit:"h"}).normalized.fields.trip_duration_minutes.status,"ambiguous");
+  assert.ok(Math.abs(run({...candidate,unit:"h"}).normalized.values.trip_duration_minutes-(30+37/60))<1e-8);
+  assert.ok(Math.abs(run({...candidate,unit:null,value:"30:37"}).normalized.values.trip_duration_minutes-(30+37/60))<1e-8);
+  assert.ok(Math.abs(run({...candidate,unit:null,value:""}).normalized.values.trip_duration_minutes-(30+37/60))<1e-8);
+  assert.equal(run({...candidate,format:"unknown"}).normalized.fields.trip_duration_minutes.status,"ambiguous");
   assert.equal(run(candidate,regions,doc,new Set(["trip_duration_minutes"])).normalized.fields.trip_duration_minutes.status,"ambiguous");
   assert.equal(run(candidate,regions.filter(r=>r.field_path==="trip_duration_minutes")).normalized.fields["lines[2].quantity"].status,"invalid");
+  // Match the actual second reprocessing result, not a translated hourly label.
+  const actual=structuredClone(doc);actual.lines[2].description="ST 9:25";
+  const actualRegions=regions.map(r=>r.field_path==="lines[2].description"?{...r,transcription:"ST 9:25"}:r);
+  const production=run({...candidate,unit:null,value:"30:37"},actualRegions,actual).normalized;
+  assert.ok(Math.abs(production.values.trip_duration_minutes-(30+37/60))<1e-8);
+  assert.ok(Math.abs(production.line_items[2].values.quantity-565/3600)<1e-8);
+  assert.equal(production.issues.some(i=>["trip_duration_minutes","lines[2].quantity"].includes(i.field_path)),false);
+  assert.equal(run(candidate,actualRegions.filter(r=>r.field_path!=="lines[2].gross_amount"),actual).normalized.fields["lines[2].quantity"].status,"invalid");
   const wrong=structuredClone(doc);wrong.lines[2].gross_amount="8,00";
   const wrongRegions=regions.map(r=>r.field_path==="lines[2].gross_amount"?{...r,transcription:"8,00"}:r);
   assert.equal(run(candidate,wrongRegions,wrong).normalized.fields["lines[2].quantity"].status,"invalid");
