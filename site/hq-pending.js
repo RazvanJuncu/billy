@@ -150,9 +150,9 @@
         const warning=el("p","","billy-multi-hint");warning.style.cssText="text-align:left;color:#f0c879;margin:0";warning.setAttribute("role","status");
         const confirm=button("Confirm boundaries and process",async()=>{
           if(busy||drag||boxes.length<2||!boxes.every(valid))return;
-          busy=true;render();
+          busy=true;close.disabled=true;render();
           try{await submit({action:"split_photo",boxes:snapshot(),confirmed:true});}
-          finally{busy=false;if(overlay.isConnected)render();}
+          finally{busy=false;close.disabled=false;if(overlay.isConnected)render();}
         });
         confirm.classList.add("billy-multi-use");
         side.append(count,list,hint,warning);workspace.append(viewport,side);
@@ -295,6 +295,7 @@
         viewport.addEventListener("pointerup",e=>finish(e,false));
         viewport.addEventListener("pointercancel",e=>finish(e,true));
         viewport.addEventListener("lostpointercapture",e=>finish(e,true));
+        overlay.addEventListener("cancel",e=>{if(busy)e.preventDefault();});
         overlay.addEventListener("close",()=>observer?.disconnect(),{once:true});
         render();
       }
