@@ -9619,7 +9619,32 @@ function photoSplitBoxes(input,validateBox){
   const boxes=input.map(validateBox);
   if(boxes.some(b=>!b))return null;
   const overlaps=(a,b)=>Math.min(a.x2,b.x2)>Math.max(a.x1,b.x1)&&Math.min(a.y2,b.y2)>Math.max(a.y1,b.y1);
-  if(boxes.some((b,i)=>boxes.slice(0,i).some(a=>overlaps(a,b))))return null;
+  // Classifier coordinates are quantized to 0–1000. Repair only a tiny
+  // shared edge between otherwise clearly separate papers; never split a
+  // contained paper, a corner intersection, or a substantial overlap.
+  const tolerance=3;
+  const seams=[];
+  for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){
+    const a=boxes[i],b=boxes[j];
+    if(!overlaps(a,b))continue;
+    const dx=Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1);
+    const dy=Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1);
+    const horizontal=dx<=tolerance&&dx<=Math.min(a.x2-a.x1,b.x2-b.x1)*.01&&
+      dy>=Math.min(a.y2-a.y1,b.y2-b.y1)*.5&&
+      ((a.x1<b.x1&&a.x2<b.x2)||(b.x1<a.x1&&b.x2<a.x2));
+    const vertical=dy<=tolerance&&dy<=Math.min(a.y2-a.y1,b.y2-b.y1)*.01&&
+      dx>=Math.min(a.x2-a.x1,b.x2-b.x1)*.5&&
+      ((a.y1<b.y1&&a.y2<b.y2)||(b.y1<a.y1&&b.y2<a.y2));
+    if(horizontal===vertical)return null;
+    const axis=horizontal?"x":"y",start=axis+"1",end=axis+"2";
+    const [first,second]=a[start]<b[start]?[i,j]:[j,i];
+    seams.push({first,second,start,end,cut:Math.round((boxes[first][end]+boxes[second][start])/2)});
+  }
+  for(const {first,second,start,end,cut} of seams){
+    boxes[first][end]=Math.min(boxes[first][end],cut);
+    boxes[second][start]=Math.max(boxes[second][start],cut);
+  }
+  if(boxes.some((b,i)=>!validateBox(b)||boxes.slice(0,i).some(a=>overlaps(a,b))))return null;
   // Add small margins only when they cannot intrude into another paper.
   const padded=boxes.map((b,i)=>{
     const candidate={...b,x1:Math.max(0,b.x1-12),y1:Math.max(0,b.y1-12),x2:Math.min(1000,b.x2+12),y2:Math.min(1000,b.y2+12)};
