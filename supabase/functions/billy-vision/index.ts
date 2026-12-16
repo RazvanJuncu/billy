@@ -3058,6 +3058,67 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     values,amounts,fuel,line_items,fields,issues,...(tax_arithmetic?{tax_arithmetic}:{})};
 }
 
+// Version-aware, read-only upgrades of explicitly supported deterministic
+// normalization rules. Never replace the historical extraction wholesale:
+// family proofs, source uncertainty, regression issues and operator decisions
+// remain independent. Future engine changes must register their safe upgrade.
+function refreshPendingNormalization(record,base){
+  if(record?.state!=="extracted"||record.reviewed_data!=null||
+    record.review_metadata?.reprocess_request||record.review_metadata?.reprocess_audit_pending||
+    !record.extracted_data||base?.version!=="1.3"||NORMALIZATION_VERSION!=="1.4")return base;
+  const doc=record.extracted_data,regions=record.regions_data||[];
+  const result=structuredClone(base),paths=[];
+  const current=normalizeDocument(doc,record.document_type,record.review_metadata?.classification?.profile,
+    regions,record.translation_metadata?.source_language,record.review_metadata?.normalization?.postal_date_context);
+  const oldIssues=path=>(result.issues||[]).filter(i=>i.field_path===path);
+  const clearUpgrade=(path,allowed)=>{
+    const old=result.fields?.[path],next=current.fields?.[path];
+    return old?.status==="ambiguous"&&old.value==null&&next?.status==="normalized"&&
+      old.raw===String(doc[path])&&next.raw===old.raw&&
+      oldIssues(path).length>0&&oldIssues(path).every(i=>allowed.includes(i.code))&&
+      !(current.issues||[]).some(i=>i.field_path===path)&&
+      !old.family_anchor_id&&!old.regression_previous_value&&!old.regression_visual_candidate;
+  };
+  const apply=(path,allowed)=>{
+    result.fields[path]=current.fields[path];result.values[path]=current.values[path];
+    result.issues=result.issues.filter(i=>i.field_path!==path||!allowed.includes(i.code));paths.push(path);
+  };
+  for(const path of DATE_FIELDS){
+    const raw=String(doc[path]??"").normalize("NFKC").trim();
+    if(/^\d{1,2}\.[ \t]*\d{1,2}\.[ \t]*\d{4}$/.test(raw)&&/[ \t]/.test(raw)&&
+      clearUpgrade(path,["ambiguous"])&&canonicalDate(raw).value===current.values[path])
+      apply(path,["ambiguous"]);
+  }
+  if(String(doc.currency??"").normalize("NFKC").trim().toUpperCase()==="KČ"&&
+    clearUpgrade("currency",["ambiguous","currency_missing"])&&current.values.currency==="CZK"&&
+    !(current.issues||[]).some(i=>i.code==="currency_mismatch")&&
+    !(result.issues||[]).some(i=>i.code==="currency_mismatch")){
+    const pairs=[];
+    for(const [path,amount] of Object.entries(result.amounts||{}))
+      pairs.push([amount,current.amounts?.[path]]);
+    for(const row of result.line_items||[]){
+      const fresh=current.line_items?.find(r=>r.index===row.index);
+      for(const key of ["unit_price","net_amount","gross_amount","vat_amount"]){
+        if(row.values?.[key])pairs.push([row.values[key],fresh?.values?.[key]]);
+        if(row.derived?.[key])pairs.push([row.derived[key],fresh?.derived?.[key]]);
+      }
+    }
+    // Only attach missing units to unchanged, independently normalized numbers.
+    // If any amount differs or has an unresolved currency, keep the old review.
+    if(pairs.every(([old,next])=>old&&next&&Number.isFinite(old.value)&&old.value===next.value&&
+      (old.per_unit??null)===(next.per_unit??null)&&next.currency==="CZK"&&
+      (old.currency==null||old.currency==="CZK"))){
+      apply("currency",["ambiguous","currency_missing"]);
+      for(const [old] of pairs)if(old.currency==null)old.currency="CZK";
+    }
+  }
+  if(!paths.length)return base;
+  result.status=result.issues.some(i=>i.requires_review!==false)?"needs_review":"ready";
+  result.effective_version=NORMALIZATION_VERSION;
+  result.read_time_refresh={from:base.version,to:NORMALIZATION_VERSION,paths};
+  return result;
+}
+
 // Billy Cross-Check Engine 1.0: deterministic, fail-open for absent evidence,
 // never infer a missing reading, never overwrite a field or upgrade confidence.
 function cleanCrossEvidence(raw){
@@ -10834,7 +10895,7 @@ function applyFamilyDateProofs(record,proofs){
 function pendingSemanticNormalization(record,base){
   if(!base||!record.extracted_data)return base;
   const doc=record.extracted_data,regions=record.regions_data||[];
-  const result=structuredClone(base);
+  const result=structuredClone(refreshPendingNormalization(record,base));
   for(const item of record.review_metadata?.regression_audit?.changes||[]){
     if(item.status!=="needs_review"||!equivalentRecordedMoneyRegression(record,item))continue;
     const field=result.fields?.[item.field_path];
