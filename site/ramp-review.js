@@ -1139,6 +1139,16 @@
         normalizedHint.hidden=false;normalizedHint.textContent+=(normalizedHint.textContent?" · ":"")+"Public company sources suggest "+canonical.tax_id_public_candidate+" (not proof of the printed number).";
       }
       if(canonical?.regression_previous_value){normalizedHint.hidden=false;normalizedHint.textContent+=(normalizedHint.textContent?" · ":"")+"Previous localized reading: "+canonical.regression_previous_value+". "+(canonical.regression_visual_candidate?"New crop suggests "+canonical.regression_visual_candidate+". ":"")+"Verify against the original; prior OCR is not proof.";}
+      if(canonical?.semantic_suggestion&&String(valueAt(doc,path)??"").trim()===canonical.raw&&canonical.suggested_value!=null){
+        const proposed=canonical.semantic_suggestion;
+        normalizedHint.hidden=false;
+        normalizedHint.textContent="Suggested interpretation: "+String(canonical.suggested_value)+(proposed.unit?" "+proposed.unit:"")+
+          " · Original: "+canonical.raw+" · Verify before confirming.";
+      }
+      if(canonical?.semantic_conflict&&String(valueAt(doc,path)??"").trim()===canonical.raw){
+        normalizedHint.hidden=false;
+        normalizedHint.textContent="Interpretations disagree: "+String(canonical.value??"unresolved")+" / "+String(canonical.semantic_conflict.value??"unresolved")+" · Verify the original.";
+      }
       const suggestedDate=suggestedCalendarDate(path);
       if(suggestedDate){normalizedHint.hidden=false;normalizedHint.textContent="Suggested calendar date: "+suggestedDate+" · Confirm or edit to resolve the date order.";}
       if(dateProof){normalizedHint.hidden=false;normalizedHint.textContent="Original OCR: "+dateProof.original+" · Date order resolved using scan day "+dateProof.reference_day+"."; }
