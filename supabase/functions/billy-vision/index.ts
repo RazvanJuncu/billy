@@ -9639,7 +9639,12 @@ function photoSplitBoxes(input,validateBox){
     if(horizontal===vertical)return null;
     const axis=horizontal?"x":"y",start=axis+"1",end=axis+"2";
     const [first,second]=a[start]<b[start]?[i,j]:[j,i];
-    seams.push({first,second,start,end,cut:Math.round((boxes[first][end]+boxes[second][start])/2)});
+    const midpoint=(boxes[first][end]+boxes[second][start])/2;
+    // Both papers must remain valid even under the less favorable rounding.
+    // Otherwise an odd-width seam can hide a sub-minimum paper extent.
+    if(!validateBox({...boxes[first],[end]:Math.floor(midpoint)})||
+      !validateBox({...boxes[second],[start]:Math.ceil(midpoint)}))return null;
+    seams.push({first,second,start,end,cut:Math.round(midpoint)});
   }
   for(const {first,second,start,end,cut} of seams){
     boxes[first][end]=Math.min(boxes[first][end],cut);
