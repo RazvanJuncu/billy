@@ -706,8 +706,8 @@
     detail.append(fieldTitle,sourceTitle,sourceCrop,currentCaption,
       currentValue,fieldInput,calendarMode,reason,normalizedHint,onlinePanel,fieldButtons,minorActions);
     compact.append(detail);
-    // The closed handle follows the visible review viewport, not a field.
-    // In split view the CSS rail owns its position independently of scrolling.
+    // One desktop viewport anchor in both layouts. The document rail changes
+    // only the horizontal coordinate; Jar height and selection never set Y.
     const resultScroller=root.closest?.(".result-body");
     let sourceFrame=null;
     function layoutSourceHandle(){
@@ -715,18 +715,18 @@
       if(!reviewActive)return;
       const bounds=resultScroller?.getBoundingClientRect?.();
       const viewport=window.innerWidth||0;
-      const gutter=Boolean(!sourceOpen&&bounds&&viewport>=901);
+      const gutter=Boolean(bounds&&viewport>=901);
       toggleEvidence.dataset.gutter=String(gutter);
       if(!gutter){
         toggleEvidence.dataset.inView="true";
         toggleEvidence.style.left="";
-        toggleEvidence.style.top="";
         return;
       }
       const top=Math.max(bounds.top,0),bottom=Math.min(bounds.bottom,window.innerHeight);
       toggleEvidence.dataset.inView=String(bottom-top>=44);
-      toggleEvidence.style.left=Math.max(4,bounds.left-30)+"px";
-      toggleEvidence.style.top=Math.max(top,(top+bottom-44)/2)+"px";
+      const rail=sourceOpen?evidence.getBoundingClientRect?.():null;
+      const left=rail&&rail.width>0?rail.right+10:bounds.left-30;
+      toggleEvidence.style.left=Math.max(4,left)+"px";
     }
     function scheduleSourceHandleLayout(){
       if(sourceFrame!==null)return;
