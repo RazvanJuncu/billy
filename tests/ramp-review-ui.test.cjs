@@ -540,7 +540,7 @@ test("Relationship cards are closed native disclosures in one shared list, retai
 });
 
 test("Collapsed source drawer does not consume Jar layout width or stretch the review card",()=>{
-  assert.match(css,/\.ramp-source-handle\{position:absolute;/);
+  assert.match(css,/\.ramp-source-handle\[data-gutter="true"\]\{position:fixed;/);
   assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]\{display:flex;/);
   assert.match(css,/\.result-body:has\(\.ramp-review-workspace\)\{flex:0 1 auto;min-height:0!important\}/);
   assert.doesNotMatch(css,/writing-mode:vertical/);
@@ -548,9 +548,12 @@ test("Collapsed source drawer does not consume Jar layout width or stretch the r
   assert.match(ramp,/toggleEvidence\.setAttribute\("aria-label",label\)/);
 });
 
-test("Original drawer handle remains at a constant desktop height and viewer is independently scrollable",()=>{
-  assert.match(css,/\.ramp-source-handle\{[^}]*top:88px;transform:none;/);
-  assert.doesNotMatch(css,/\.ramp-source-handle\{[^}]*top:50%/);
+test("Original drawer control follows the active card rather than workspace height",()=>{
+  assert.match(ramp,/fieldHeading.append\(fieldTitle,toggleEvidence\)/);
+  assert.match(ramp,/rect=detail.getBoundingClientRect/);
+  assert.match(ramp,/rect.top\+16/);
+  assert.match(ramp,/addEventListener\("scroll",scheduleSourceHandleLayout,true\)/);
+  assert.match(ramp,/detail.hidden=true;setSourceOpen\(false\)/);
   assert.match(css,/\.review-visual\[data-viewer="compact"\] \.review-preview-scroll\{[^}]*overflow:auto/);
   assert.match(css,/\[data-highlights="false"\] \.review-sheet-markers\{display:none\}/);
 });
