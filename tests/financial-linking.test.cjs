@@ -39,7 +39,8 @@ function mount(){
     vendorKey:raw=>String(raw||"").trim().toUpperCase(),
     database:async()=>{throw Error("No fake DB installed");},
   };
-  vm.runInNewContext(source.slice(start,end)+
+  const headingHelper=source.slice(source.indexOf("function commercialReceiptHeading("),source.indexOf("function italianDomesticVatChecksum("));
+  vm.runInNewContext(headingHelper+source.slice(start,end)+
     "\nthis.match=samePhotoCandidate;this.reconcile=reconcileSamePhoto;"+
     "this.trend=financialTrend;this.status=financialTransactionStatus;"+
     "this.batchPairs=uniquePhotoPairs;this.batchReconcile=reconcilePhotoBatch;"+
@@ -543,4 +544,17 @@ test("Fiscal evidence v2 distinguishes obscured titles from charge notes and leg
   assert.equal(fiscal(catering).evidence_origin,"audit_visual_review");
   catering.review_metadata.fiscal_source_review.record_source_sha256="wrong";
   assert.equal(fiscal(catering).needs_verification,false);
+});
+
+test("Italian commercial receipt heading is not a supplier invoice or payment slip",()=>{
+  const x=mount(),ctx=vm.createContext(x);
+  const fiscal=vm.runInNewContext("fiscalDocumentAssessment",ctx);
+  const doc=record(INVOICE,"crew_expense_receipt","37.00");
+  doc.reviewed_data.notes=["Document heading: DOCUMENTO COMMERCIALE di vendita o prestazione","Fiscal heading visibility: clear","Document reference label: DOCUMENTO N.","Document reference: 0363-0064"];
+  const assessed=fiscal(doc);
+  assert.equal(assessed.role,"receipt_heading");
+  assert.equal(assessed.reference_kind,"document");
+  assert.equal(assessed.needs_verification,false);
+  doc.reviewed_data.notes[1]="Fiscal heading visibility: obscured";
+  assert.equal(fiscal(doc).role,"unverified");
 });

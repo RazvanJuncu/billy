@@ -219,7 +219,7 @@ const INSTRUCTIONS =
   "dates, meter readings, currency codes, numeric values, quantities, brands or fuel grades. " +
   "For invoices issued on behalf of another party, supplier_name and supplier_tax_id belong to the legal supplier, not the intermediary or buyer. Capture the distinct invoice_issuer and issuer_tax_id only if explicitly identified, and commercial_brand only when visibly printed; never guess a brand or combine tax IDs. The merchant address belongs to the legal supplier, not the intermediary. "+
   "For all tax identifiers read the exact printed country prefix and digits from the specific entity block, with a separate tight evidence region per identifier. Do not repair digits to make a checksum pass, infer a country prefix, or borrow a number from another entity. "+
-  "In notes, preserve the exact printed PRIMARY document heading as one entry prefixed Document heading: (for example Pro forma invoice, Facture, Order confirmation, Delivery note). Do not infer a heading from the selected expense profile. Omit if absent or unreadable. Add exactly one notes entry Fiscal heading visibility: clear, obscured, illegible, or absent (use obscured if another document or crop covers the title; never guess). If a document identifier is visible, preserve its actual printed label separately as Document reference label: followed by the literal label (e.g. Ground Handling Charge Note No., Doc, Invoice No., Order No.); never invent an invoice label. Preserve the printed charge-note, order, estimate or delivery reference in service_reference where available, not as invoice_number; if the profile has no service_reference use a note Document reference: followed by the literal identifier. A receipt number may still use the existing receipt field convention. Payment confirmation, a tax ID, an itemized total and the expense profile do not establish that a document is a final invoice. Keep fiscal evidence within the existing notes limit and never include payment secrets. On fuel invoices, preserve each explicitly labelled delivery ticket/release reference as a separate notes entry prefixed Fuel delivery reference: followed by the exact printed identifier; do not infer references. "+
+  "In notes, preserve the exact printed PRIMARY document heading as one entry prefixed Document heading: (for example Pro forma invoice, Facture, Order confirmation, Delivery note). Do not infer a heading from the selected expense profile. Omit if absent or unreadable. Add exactly one notes entry Fiscal heading visibility: clear, obscured, illegible, or absent (use obscured if another document or crop covers the title; never guess). If a document identifier is visible, preserve its actual printed label separately as Document reference label: followed by the literal label (e.g. Ground Handling Charge Note No., Doc, Invoice No., Order No.); never invent an invoice label. Preserve the printed charge-note, order, estimate or delivery reference in service_reference where available, not as invoice_number; if the profile has no service_reference use a note Document reference: followed by the literal identifier. For a commercial sales receipt, including Italian Documento Commerciale, a printed receipt/document number (e.g. DOCUMENTO N.) belongs in invoice_number under the existing receipt-reference convention, with a tight printed evidence region; keep the literal label and identifier in notes too. Never treat a receipt reference as proof of a final invoice, nor copy a POS transaction, authorization, terminal, order or delivery reference into this field. Payment confirmation, a tax ID, an itemized total and the expense profile do not establish that a document is a final invoice. Keep fiscal evidence within the existing notes limit and never include payment secrets. On fuel invoices, preserve each explicitly labelled delivery ticket/release reference as a separate notes entry prefixed Fuel delivery reference: followed by the exact printed identifier; do not infer references. "+
   "For every invoice or receipt, inspect only the PRIMARY document for printed payment evidence. Capture an explicit estimate-not-final-invoice disclaimer verbatim in fiscal_disclaimer with a tight printed evidence region; do not treat an estimate as a fiscal invoice. "+
   "For an explicitly printed card payment fee or percentage surcharge after a subtotal, preserve the original row order and literal description including percentage. Provide separate tight source regions for the fee row description and amount and the printed subtotal and grand total. Do not invent an amount, percentage or source region. Distinguish fee rows from tax and discounts. "+
   "For every populated line VAT rate, include a tight localized region with its exact printed transcription. Do not omit repeated identical zeros. For a printed paid sentence localize the full payment_evidence and the individual date, method and amount where visible. " +
@@ -1576,7 +1576,20 @@ function frenchPostalInputs(document,regions,language){
 async function resolvePostalDateContext(document,regions,language){
   if(![...DATE_FIELDS].some(path=>document[path]&&canonicalDate(document[path]).status==="ambiguous"))return null;
   const inputs=frenchPostalInputs(document,regions,language);
-  if(!inputs)return null;
+  if(!inputs){
+    const regional=regionalPostalInputs(document,regions,language);
+    if(!regional)return null;
+    // Fixed public postal lookup; transmit only a country and public postcode.
+    // No names, tax IDs, amounts, city text or document identifiers leave Billy.
+    try{
+      const url="https://api.zippopotam.us/"+regional.country.toLowerCase()+"/"+encodeURIComponent(regional.postcode);
+      const response=await fetch(url,{signal:AbortSignal.timeout(2500),redirect:"error"});
+      if(!response.ok)return null;
+      const match=regionalPostalMatch(regional,await response.json());
+      return match?{source:"api.zippopotam.us",country:regional.country,postcode:regional.postcode,
+        observed_city:regional.city,official_city:match}:null;
+    }catch{return null;}
+  }
   // Fixed government endpoint; send only the public postcode, no merchant
   // name, financial data, city text, or document/customer identifiers.
   try{
@@ -1590,6 +1603,49 @@ async function resolvePostalDateContext(document,regions,language){
   }catch{return null;}
 }
 // Shared issuer-backed date evidence, independent of document classification.
+// A national receipt form can identify a candidate jurisdiction, not prove it.
+function fiscalNoteValue(doc,prefix){
+  const values=[...new Set((Array.isArray(doc?.notes)?doc.notes:[]).filter(n=>typeof n==="string"&&n.toLowerCase().startsWith(prefix.toLowerCase()+":")).map(n=>n.slice(prefix.length+1).trim()).filter(Boolean))];
+  return values.length===1?values[0]:null;
+}
+function commercialReceiptHeading(value){
+  return /^documento commerciale(?: di vendita o prestazione(?: di servizi)?)?$/i.test(String(value??"").normalize("NFKC").replace(/\s+/g," ").trim());
+}
+function italianDomesticVatChecksum(value){
+  if(!/^\d{11}$/.test(value)||/^0+$/.test(value))return false;
+  const sum=[...value.slice(0,10)].reduce((acc,d,i)=>{
+    const n=Number(d)*(i%2?2:1);return acc+(n>9?n-9:n);
+  },0);
+  return (10-sum%10)%10===Number(value[10]);
+}
+function regionalPostalInputs(doc,regions,language){
+  const lang=String(language??"").toLowerCase().split("-")[0];
+  const city=String(doc.merchant_city??"").trim(),postcode=String(doc.merchant_postcode??"").trim();
+  if(!/^[A-Z0-9][A-Z0-9 -]{2,9}$/i.test(postcode)||city.length<3||city.length>85||
+     !dateEvidenceClear(regions,"merchant_city",city)||!dateEvidenceClear(regions,"merchant_postcode",postcode))return null;
+  const tax=String(doc.supplier_tax_id??"").trim(),assessment=taxIdAssessment(tax);
+  const supported={IT:["it"],DE:["de"],AT:["de"],ES:["es"],PT:["pt"],NL:["nl"],BE:["nl","fr","de"],RO:["ro"]};
+  let country=assessment.country;
+  if(!dateEvidenceClear(regions,"supplier_tax_id",tax))return null;
+  if(!["format_valid","checksum_valid"].includes(assessment.status)){
+    // No synthetic tax prefix: the domestic checksum and explicit national
+    // form only nominate Italy for independent postal verification.
+    if(lang!=="it"||!italianDomesticVatChecksum(tax)||fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||
+       !commercialReceiptHeading(fiscalNoteValue(doc,"Document heading")))return null;
+    country="IT";
+  }
+  if(!supported[country]?.includes(lang))return null;
+  const stated=String(doc.merchant_country??"").trim();
+  if(stated&&dateIssuerCountry(stated)!==country)return null;
+  return {country,city,postcode};
+}
+function regionalPostalMatch(inputs,response){
+  if(!inputs||response?.["country abbreviation"]!==inputs.country||String(response?.["post code"]??"").toUpperCase()!==inputs.postcode.toUpperCase()||
+     !Array.isArray(response.places)||response.places.length>200)return null;
+  const key=frenchPlaceKey(inputs.city);
+  const names=[...new Set(response.places.map(p=>p?.["place name"]).filter(v=>typeof v==="string"&&frenchPlaceKey(v)===key))];
+  return names.length===1?names[0]:null;
+}
 function dateIssuerCountry(value){
   const key=String(value??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase();
   const countries={FR:["france"],RO:["romania"],DE:["germany","deutschland"],AT:["austria","osterreich"],IT:["italy","italia"],ES:["spain","espana"],GB:["united kingdom","uk"],AU:["australia"],NZ:["new zealand"],PT:["portugal"],IE:["ireland"],BE:["belgium"],NL:["netherlands"],CH:["switzerland"],US:["united states","united states of america","usa"]};
@@ -1609,7 +1665,12 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
   const frenchVerified=!!(inputs&&postalContext?.source==="geo.api.gouv.fr"&&postalContext.country==="FR"&&
     postalContext.postcode===inputs.postcode&&postalContext.observed_city===inputs.city&&
     frenchPostalMatch(inputs.city,inputs.postcode,[{nom:postalContext.official_city,code:postalContext.commune_code,codesPostaux:[inputs.postcode]}]));
+  const regional=regionalPostalInputs(document,regions,language);
+  const regionalVerified=!!(regional&&postalContext?.source==="api.zippopotam.us"&&
+    postalContext.country===regional.country&&postalContext.postcode===regional.postcode&&postalContext.observed_city===regional.city&&
+    regionalPostalMatch(regional,{"country abbreviation":postalContext.country,"post code":postalContext.postcode,places:[{"place name":postalContext.official_city}]}));
   if(frenchVerified&&country&&dateIssuerCountry(country)!=="FR")return null;
+  if(regionalVerified&&country&&dateIssuerCountry(country)!==regional.country)return null;
   if(country&&clear("merchant_country",document.merchant_country)){
     // The independently localized issuer country supports the format.
   }else if(type==="invoice"&&profile==="handling_invoice"&&country&&clear("airport_icao",document.airport_icao)&&clear("supplier_name",document.supplier_name)&&!regions.some(r=>r.field_path==="merchant_country")){
@@ -1623,6 +1684,8 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
   }else{
     if(frenchVerified){
       country="fr";resolution="verified_french_postcode_date_order";
+    }else if(regionalVerified){
+      country=regional.country.toLowerCase();resolution="corroborated_issuer_postcode_date_order";
     }else{
       // Require independent printed issuer and airport evidence plus an explicit
       // month-name service date agreeing with exactly one calendar interpretation.
@@ -1875,6 +1938,19 @@ function receiptLineAmountGaps(doc,profile){
 // Notes are model output, not original evidence. Recover only uniquely matched
 // explicitly labelled amounts that reconcile to the independently read total.
 // The candidate always requires human verification; missing VAT is not zero.
+function receiptReferenceNoteCandidate(doc,profile){
+  if(!["crew_expense_receipt","generic_receipt","taxi_receipt","parking_receipt","city_tax_receipt","pax_gifts_receipt","other_expense","catering_bill","hotel_bill"].includes(profile)||doc.invoice_number)return [];
+  const heading=fiscalNoteValue(doc,"Document heading"),label=fiscalNoteValue(doc,"Document reference label"),value=fiscalNoteValue(doc,"Document reference");
+  if(fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||!safeRecoveredText(value)||
+     !/^[\p{L}\p{N}][\p{L}\p{N}./ -]{0,59}$/u.test(value)||!/[0-9]/.test(value))return [];
+  const receiptHeading=commercialReceiptHeading(heading)||/^(?:fiscal receipt|bon fiscal|tax receipt|kassenbon|quittung)$/i.test(String(heading??"").trim());
+  const receiptLabel=/^(?:documento|document|receipt|scontrino|bon|beleg|quittung)\s*(?:n(?:o|r)?\.?|n[°º]|#|number|nummer)\s*[:.]?$/i.test(String(label??"").trim());
+  if(!receiptHeading||!receiptLabel||[doc.transaction_reference,doc.authorization_code,doc.terminal_id,doc.pos_transaction_number,doc.service_reference].includes(value))return [];
+  // A note is not a localized source region. Reuse the existing mandatory
+  // operator-verification workflow, never manufacture visual evidence.
+  doc.invoice_number=value;
+  return [{field_path:"invoice_number",original:null,value,reason:"labelled_note_candidate"}];
+}
 function receiptLineNoteCandidates(doc,profile){
   const lines=Array.isArray(doc?.lines)?doc.lines:[];
   const gaps=receiptLineAmountGaps(doc,profile);
@@ -5000,6 +5076,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     }
   }
   semanticCorrections.push(...lineNoteCorrections);
+  if(type==="invoice"&&!blockedLayout)semanticCorrections.push(...receiptReferenceNoteCandidate(fields,profile));
   if(type==="invoice")semanticCorrections.push(...reconcileNamedAccountDebit(fields,regions));
   if(type==="invoice")semanticCorrections.push(...separatePosTransactionType(fields,regions));
   if(profile==="handling_invoice")semanticCorrections.push(...reconcileHandlingMovement(fields,regions));
@@ -7192,7 +7269,7 @@ function fiscalDocumentAssessment(record){
   const refKind=/\bcharge note\b|\b(?:handling|service) (?:report|statement)\b/.test(label)?"charge_note":
     /\b(?:invoice|facture|rechnung|fattura|factur[ăa])\b/.test(label)&&!/\bpro[ -]?forma\b/.test(label)?"invoice":
     /\b(?:order|commande|bestellung|pro[ -]?forma|estimate|quotation|delivery|lieferschein|devis)\b/.test(label)?"supporting_reference":
-    /\b(?:doc|document)\b/.test(label)?"document":"unknown";
+    /\b(?:doc|document|documento)\b/.test(label)?"document":"unknown";
   const evidence={heading,heading_visibility:visibility,reference_label:referenceLabel,reference_kind:refKind,
     ...(reviewed?{evidence_origin:"audit_visual_review"}:{evidence_origin:"reviewed_extraction"})};
   const result=(role,source,reason,needs_verification=false)=>({...evidence,role,source,reason,needs_verification});
@@ -7207,6 +7284,8 @@ function fiscalDocumentAssessment(record){
   if(["obscured","illegible"].includes(visibility))return result("unverified","heading_visibility","Fiscal title is "+visibility+". Obtain a clearer original before deciding whether a new invoice is required.",true);
   if(visibility==="clear"&&/^(?:(?:tax |commercial |final |fuel |handling )?invoice|facture(?: fiscale)?|rechnung|fattura|factur[ăa](?: fiscal[ăa])?|factura)(?:\s*(?:no\.?|n[°º]|nr\.?|#|:).*)?$/.test(h))
     return result("invoice_heading","heading","Invoice heading observed; this alone does not certify legal or tax validity.");
+  if(visibility==="clear"&&commercialReceiptHeading(h))
+    return result("receipt_heading","heading","Italian commercial sales receipt, not a supplier invoice; expense acceptance and invoice collection depend on company policy.");
   if(visibility==="clear"&&/^(?:fiscal receipt|bon fiscal|tax receipt|kassenbon|quittung)(?:\s*(?:no\.?|nr\.?|#|:).*)?$/.test(h))
     return result("receipt_heading","heading","Receipt heading observed; acceptance depends on company policy.");
   // Do not generate warnings for legacy records solely because the older
