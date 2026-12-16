@@ -746,3 +746,29 @@ test("Gemini contextual photo links: 028-style multi-option tip, brand and missi
  assert.match(sql,/same_photo_contextual/);
  assert.match(sql,/new\.amount_minor \+ \(new\.evidence->>'gratuity_minor'\)::bigint/);
 });
+
+
+test("029 elapsed format and hourly taxi tariff normalize without issuer corroboration",()=>{
+  const doc={currency:"LEI",grand_total:"77,14",trip_duration_minutes:"30:37",lines:[
+    {description:"Start fee",quantity:"1",unit_price:"4,99",gross_amount:"4,99"},
+    {description:"Rate LEI/km",quantity:"12,890",unit_price:"4,99",gross_amount:"64,32"},
+    {description:"Rate LEI/hour",quantity:"9:25",unit_price:"49,90",gross_amount:"7,83"}]};
+  const r=(field_path,transcription)=>({field_path,transcription,page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const regions=[r("trip_duration_minutes",doc.trip_duration_minutes),r("lines[2].description","TARIF LEI/ORA"),...["quantity","unit_price","gross_amount"].map(k=>r("lines[2]."+k,doc.lines[2][k]))];
+  const candidate={field_path:"trip_duration_minutes",kind:"duration",raw:"30:37",format:"MM:SS",unit:"min",value:"30.62"};
+  const run=(c=candidate,rr=regions,d=doc,manual=new Set())=>ctx.hybrid(d,"invoice","taxi_receipt",rr,"ro",null,null,[c],null,manual);
+  const {normalized,audit}=run();
+  assert.ok(Math.abs(normalized.values.trip_duration_minutes-(30+37/60))<1e-8);
+  assert.equal(normalized.fields.trip_duration_minutes.resolution,"ai_elapsed_format_normalized");
+  assert.ok(Math.abs(normalized.line_items[2].values.quantity-565/3600)<1e-8);
+  assert.equal(normalized.line_items[2].values.quantity_unit,"h");
+  assert.equal(normalized.issues.some(i=>["trip_duration_minutes","lines[2].quantity"].includes(i.field_path)),false);
+  assert.equal(audit.applied.some(x=>x.field_path==="trip_duration_minutes"),true);
+  assert.equal(run({...candidate,raw:"31:37"}).normalized.fields.trip_duration_minutes.status,"ambiguous");
+  assert.equal(run({...candidate,unit:"h"}).normalized.fields.trip_duration_minutes.status,"ambiguous");
+  assert.equal(run(candidate,regions,doc,new Set(["trip_duration_minutes"])).normalized.fields.trip_duration_minutes.status,"ambiguous");
+  assert.equal(run(candidate,regions.filter(r=>r.field_path==="trip_duration_minutes")).normalized.fields["lines[2].quantity"].status,"invalid");
+  const wrong=structuredClone(doc);wrong.lines[2].gross_amount="8,00";
+  const wrongRegions=regions.map(r=>r.field_path==="lines[2].gross_amount"?{...r,transcription:"8,00"}:r);
+  assert.equal(run(candidate,wrongRegions,wrong).normalized.fields["lines[2].quantity"].status,"invalid");
+});

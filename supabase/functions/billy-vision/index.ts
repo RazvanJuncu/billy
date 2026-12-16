@@ -123,7 +123,7 @@ const SEMANTIC_INTERPRETATIONS_SCHEMA={type:"array",items:{type:"object",propert
   raw:{type:"string"},value:{type:"string"},format:{type:"string"},
   unit:{type:["string","null"]}
 },required:["field_path","kind","raw","value","format","unit"],additionalProperties:false}};
-const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Context values: country_basis printed/inferred/unknown; date_order DMY/MDY/YMD/mixed/unknown; decimal_separator dot/comma/mixed/unknown (use literal . or ,); thousands_separator literal . or , or space/apostrophe/none/mixed/unknown. At most 8 evidence_paths. Candidate kind date/number/duration/vat_treatment; format DMY/MDY/YMD/decimal_comma/decimal_dot/grouped_comma/grouped_dot/HH:MM/MM:SS/HH:MM:SS/explicit/unknown. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates, ASCII decimal numeric strings without grouping, elapsed minutes for trip_duration_minutes and hours for hourly-billed waiting quantities; use field-specific format to distinguish HH:MM and MM:SS. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
+const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Context values: country_basis printed/inferred/unknown; date_order DMY/MDY/YMD/mixed/unknown; decimal_separator dot/comma/mixed/unknown (use literal . or ,); thousands_separator literal . or , or space/apostrophe/none/mixed/unknown. At most 8 evidence_paths. Candidate kind date/number/duration/vat_treatment; format DMY/MDY/YMD/decimal_comma/decimal_dot/grouped_comma/grouped_dot/HH:MM/MM:SS/HH:MM:SS/explicit/unknown. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates, ASCII decimal numeric strings without grouping, elapsed minutes for trip_duration_minutes and hours for hourly-billed waiting quantities; use field-specific format to distinguish HH:MM and MM:SS. For elapsed times, interpret the printed clock format using the transaction context and plausibility; Billy computes the exact conversion from the raw digits. Include the candidate even if its decimal conversion is rounded. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
     ...(PROFILE_FIELDS[profile]||[]),...CARD_EVIDENCE_FIELDS])];
@@ -1369,7 +1369,15 @@ function canonicalTripDuration(raw,doc=null,regions=[],language=null){
   return parsed.status==="ok"&&Number.isInteger(parsed.value)&&parsed.value>=0?{...parsed,unit:"min"}:{value:null,status:"ambiguous",reason:"Verify the printed elapsed time."};
 }
 function taxiWaitingQuantity(row,doc,i,regions){
-  if(!row||!/\b(?:waiting|stationary|stationare|staționare)\b/i.test(String(row.description??"")))return null;
+  if(!row)return null;
+  const waitingLabel=v=>/\b(?:waiting|stationary|stationare)\b|\/\s*(?:h|hr|hour|hours|ora|ore)\b/i.test(String(v??"").normalize("NFKD").replace(/\p{M}/gu,""));
+  const labelRegions=regions.filter(r=>r.field_path==="lines["+i+"].description");
+  // A translated label is not sufficient on its own for a generic hourly
+  // row; accept a clear original hourly tariff label in the taxi profile.
+  const printedHourly=labelRegions.length>0&&labelRegions.every(r=>r.visual_clarity==="clear"&&r.script_type==="printed"&&
+    Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&waitingLabel(r.transcription));
+  if(!/\b(?:waiting|stationary|stationare|staționare)\b/i.test(String(row.description??""))&&
+    !(waitingLabel(row.description)&&printedHourly))return null;
   const m=String(row.quantity??"").trim().match(/^(\d{1,3}):([0-5]\d)$/);
   const rate=canonicalLineMeasure(row.unit_price,"unit_price"),gross=canonicalNumber(row.gross_amount).value;
   if(!m||rate.status!=="ok"||rate.value<=0||gross===null||(rate.unit&&rate.unit!=="h")||
@@ -2404,13 +2412,14 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
     }else if(k==="duration"){
       const m=raw.match(/^(\d{1,3}):([0-5]\d)(?::([0-5]\d))?$/);
       const unit=p==="trip_duration_minutes"?"min":"h";
-      if(m&&candidate.unit===unit&&/^\d+(?:\.\d{1,9})?$/.test(v)){
+      if(m&&(candidate.unit===unit||candidate.unit==null)&&/^\d+(?:\.\d{1,9})?$/.test(v)){
         let minutes=null;
         if(fmt==="MM:SS"&&m[3]===undefined)minutes=+m[1]+ +m[2]/60;
         if(fmt==="HH:MM"&&m[3]===undefined)minutes=+m[1]*60 + +m[2];
         if(fmt==="HH:MM:SS"&&m[3]!==undefined)minutes=+m[1]*60 + +m[2]+ +m[3]/60;
         const expected=minutes===null?null:unit==="h"?minutes/60:minutes;
-        if(expected!==null&&Math.abs(expected-Number(v))<=.000001)result=expected;
+        // Gemini selects the format; compute the duration exactly ourselves.
+        if(expected!==null)result=expected;
       }
     }else if(k==="vat_treatment"){
       const text=raw.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[<>]/g,"").trim().toLowerCase();
@@ -2430,7 +2439,7 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
       const same=typeof result==="number"&&typeof previous==="number"?Math.abs(result-previous)<.000001:result===previous;
       status=previous===null?"compatible":same?"agree":"conflict";
       reason=status==="compatible"?"source_conversion_valid_but_not_independently_proven":status==="agree"?"matches_existing_normalization":"differs_from_existing_normalization";
-      if(k!=="date"&&report.context?.country_status==="conflict"&&status==="compatible"){status="conflict";reason="issuer_context_conflict";}
+      if(k!=="date"&&k!=="duration"&&report.context?.country_status==="conflict"&&status==="compatible"){status="conflict";reason="issuer_context_conflict";}
     }
     report.counts[status]++;
     // Only retain allowlisted field paths, typed conversion results and fixed reason codes.
@@ -2478,6 +2487,12 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
       const layout=explicitDateLayout(doc,trusted,p),weekday=explicitWeekdayDate(doc,trusted,p);
       if([layout,weekday].some(proof=>proof&&(proof.status!=="ok"||proof.value!==row.interpreted)))continue;
       hints[p]={value:row.interpreted,status:"ok",resolution:"ai_date_order_normalized"};
+      continue;
+    }
+    if(row.kind==="duration"&&p==="trip_duration_minutes"&&row.status==="compatible"&&eligible(row)&&clear(p,doc[p])){
+      const waiting=(doc.lines||[]).map((line,i)=>taxiWaitingQuantity(line,doc,i,trusted)).filter(Boolean);
+      if(!waiting.some(w=>w.value*60>row.interpreted))
+        hints[p]={value:row.interpreted,status:"ok",unit:"min",resolution:"ai_elapsed_format_normalized"};
       continue;
     }
     if(!eligible(row))continue;
@@ -10619,7 +10634,7 @@ function pendingSemanticNormalization(record,base){
       semantic.context,semantic.candidates,semantic.scope);
     for(const [p,field] of Object.entries(current.fields||{})){
       const target=result.fields?.[p];
-      if(DATE_FIELDS.has(p)&&field.resolution==="ai_date_order_normalized"&&target?.status==="ambiguous"&&
+      if((DATE_FIELDS.has(p)&&field.resolution==="ai_date_order_normalized"||p==="trip_duration_minutes"&&field.resolution==="ai_elapsed_format_normalized")&&target?.status==="ambiguous"&&
         target.raw===field.raw&&!(result.issues||[]).some(i=>i.field_path===p&&i.code!=="ambiguous")){
         result.fields[p]=field;result.values[p]=field.value;
         result.issues=(result.issues||[]).filter(i=>!(i.field_path===p&&i.code==="ambiguous"));
