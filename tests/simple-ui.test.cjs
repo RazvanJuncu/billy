@@ -653,3 +653,17 @@ test("Saved document preview opens expanded with independent icon-only side cont
   assert.doesNotMatch(css,/\.billy-preview-pane.is-collapsed/);
   assert.match(css,/@media\(max-width:900px\)/);
 });
+
+test("Archive suppresses the warning after HQ marks an invoice not required, without changing matching state",()=>{
+  const vm=require("node:vm"),window={};
+  vm.runInNewContext(read("site/documents-index.js"),{window,globalThis:window});
+  const api=window.BillyDocumentsIndex;
+  const slip={state:"approved",payment_matching_state:"unmatched",review_metadata:{classification:{profile:"payment_slip"}}};
+  assert.equal(api.collectionLabel({...slip,invoice_collection_state:"not_required"}),"");
+  assert.equal(api.collectionLabel({...slip,invoice_collection_state:"received"}),"Payment needs matching");
+  assert.equal(api.collectionLabel({...slip,invoice_collection_state:"unassessed"}),"Awaiting invoice");
+  assert.equal(api.collectionLabel({...slip,invoice_collection_state:"to_request"}),"Invoice to request");
+  assert.equal(api.collectionLabel({...slip,invoice_collection_state:"requested"}),"Invoice requested");
+  assert.equal(api.collectionLabel({...slip,invoice_collection_state:"not_required",fiscal_assessment:{needs_verification:true}}),"");
+  assert.equal(slip.payment_matching_state,"unmatched");
+});
