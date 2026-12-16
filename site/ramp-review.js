@@ -448,9 +448,11 @@
         tools.append(pages,zoom,highlights);
         toolbar.append(title,tools);
         const diagnostics=create("details","ramp-viewer-diagnostics");
-        diagnostics.append(create("summary","","Evidence details"),heading,caption,legend,regions);
-        const note=create("p","ramp-viewer-note","AI highlights show estimated legibility, not verified accuracy.");
-        visual.append(toolbar,scroller,note,status,editor,diagnostics);
+        diagnostics.open=false;
+        diagnostics.append(create("summary","","Evidence details"),regions);
+        // Keep the Jar's existing disclaimer as the single visible explanation.
+        // These nodes belong to the legacy viewer; omit them only in this drawer.
+        visual.replaceChildren(toolbar,scroller,status,editor,diagnostics);
       }
     }
     const compact=create("section","ramp-ui");
