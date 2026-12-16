@@ -4,6 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const edge=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-vision/index.ts"),"utf8");
 const ctx={};
 vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
+  edge.slice(edge.indexOf("function safeRecoveredText("),edge.indexOf("function mergeCompletenessReadings("))+
   "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;this.taxiNotes=taxiFiscalNoteCandidates;this.semantic=semanticShadow;this.semanticScope=semanticEvidenceScope;",ctx);
 const invoice={currency:"RON",subtotal:"200.00",vat_total:"42.00",grand_total:"242.00",aircraft_registration:"YR-ABC",flight_number:"ABC123",service_date:"07.11.2026",lines:[{description:"Synthetic handling",quantity:"1",unit_price:"200.00",net_amount:"200.00",vat_rate:"21%",vat_amount:"42.00"}]};
 const item=(role,value,page=2,currency=null,target_currency=null,line_index=null)=>({role,value,page,currency,target_currency,line_index,box_2d:[1,1,2,2]});
@@ -50,7 +51,7 @@ test("missing and mixed-source evidence never becomes a positive check",()=>{
   assert.equal(byId(ctx.run(coded,"invoice","generic_invoice"),"line_vat_rate").status,"inconclusive");
 });
 test("no additional provider call, audit not returned as document data, approval reloads stored evidence",()=>{
-  assert.match(edge,/cross_check_evidence:_crossEvidence,\.\.\.structured/);
+  assert.match(edge,/cross_check_evidence:_crossEvidence,\s*document_context:semanticContextInput,semantic_interpretations:semanticCandidatesInput,\.\.\.structured/);
   assert.match(edge,/saveCrossCheckAudit\(principal,id,"extracted",crossEvidence,crossContext.report\)/);
   assert.match(edge,/loadCrossCheckAudit\(principal,source.id\)/);
   assert.match(edge,/saveCrossCheckAudit\(principal,source.id,"approved",approvalEvidence,crossContext.report\)/);
