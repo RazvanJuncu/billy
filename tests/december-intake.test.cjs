@@ -564,6 +564,33 @@ test("Opening a pending document automatically refreshes deterministic shadow in
   assert.equal(snapshot({...record,review_metadata:{...record.review_metadata,reprocess_audit_pending:true}},old),null);
   assert.equal(calls,2);
 });
+test("Pending intelligence refresh uses a stored structured graph only when eligible",()=>{
+  const legacy={version:"legacy",status:"not_applicable",checks:[],limitations:[],legacy_candidates:[]};
+  const graph={groups:[{label:"Printed subtotal"}]};
+  const regions=[{field_path:"grand_total"}];
+  const structured={version:"structured",status:"consistent_candidate",checks:[{status:"consistent"}],limitations:[],legacy_candidates:["invoice_line_gross_sum"]};
+  let calls=0;
+  const snapshot=vm.runInNewContext(block+"\n;pendingIntelligenceSnapshot",{
+    hierarchicalFinancialShadow:()=>legacy,
+    structuredFinancialShadow:(doc,type,profile,input,evidence)=>{
+      calls++;
+      assert.equal(doc.grand_total,"120.00");
+      assert.equal(type,"invoice");
+      assert.equal(profile,"handling_invoice");
+      assert.equal(input,graph);
+      assert.equal(evidence,regions);
+      return structured;
+    }
+  });
+  const record={state:"extracted",document_type:"invoice",extracted_data:{grand_total:"120.00"},regions_data:regions,
+    review_metadata:{classification:{profile:"handling_invoice"},financial_structure:graph}};
+  const before=JSON.stringify(record);
+  assert.equal(snapshot(record,null).version,"structured");
+  assert.equal(calls,1);
+  assert.equal(snapshot({...record,review_metadata:{classification:{profile:"handling_invoice"}}},null).version,"legacy");
+  assert.equal(calls,1);
+  assert.equal(JSON.stringify(record),before);
+});
 test("Pending intelligence refresh fails safely and does not change legacy review decisions",()=>{
   const snapshot=vm.runInNewContext(block+"\n;pendingIntelligenceSnapshot",{
     hierarchicalFinancialShadow:()=>{throw Error("synthetic unavailable");}

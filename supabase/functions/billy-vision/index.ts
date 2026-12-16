@@ -131,6 +131,17 @@ function cleanPreviewRotations(raw,mime){
   if(!Array.isArray(raw))return [];
   return raw.slice(0,mime==="application/pdf"?30:1).map(v=>["0","90","180","270"].includes(v)?Number(v):null);
 }
+// Model-proposed financial relationships are not editable OCR fields.
+const FINANCIAL_STRUCTURE_SCHEMA={type:"object",properties:{
+  groups:arraySchema(["label","amount","currency","page","label_box","amount_box","members"],{
+    label:{type:"string"},amount:{type:"string"},currency:{type:"string"},page:{type:"integer"},
+    label_box:{type:"array",items:{type:"integer"}},amount_box:{type:"array",items:{type:"integer"}},
+    members:{type:"array",items:{type:"string"}}
+  }),
+  total_members:{type:"array",items:{type:"string"}},
+  excluded_rows:{type:"array",items:{type:"integer"}}
+},required:["groups","total_members","excluded_rows"],additionalProperties:false};
+const FINANCIAL_STRUCTURE_PROMPT=" For expense documents with independently printed intermediate totals or informational rates, return financial_structure separately from raw lines and notes. Groups are printed checkpoints, in dependency order, with verbatim label, amount, currency, source page and separate tight original-coordinate label_box and amount_box. Members are r0, r1 etc for zero-based extracted line indices, or g0, g1 etc for earlier printed groups. total_members identifies components of the printed grand_total. excluded_rows identifies displayed line amounts not included in the payable total, based on the visible section/column meaning, never by trying subsets of numbers to force a match. Keep every printed line exactly as read; do not duplicate checkpoints as charge lines. Use each charge exactly once and each group exactly once. Preserve all VAT, discounts and fee readings separately; do not invent missing amounts or use supporting payment slips. Only return a graph if membership is clear from the primary paper, and every checkpoint is actually printed and localized. Otherwise return empty groups, total_members and excluded_rows. A model-proposed exclusion will require human confirmation.";
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
     ...(!NON_EXPENSE_PROFILES.includes(profile)?["tax_rate"]:[]),
@@ -140,8 +151,9 @@ const invoiceSchemaFor = profile => {
     notes:{type:"array",items:{type:"string"}},regions:EVIDENCE,
     document_language:{type:"string"},english_translations:ENGLISH_TRANSLATIONS,entity_check_fields:ENTITY_HINTS,
     document_context:SEMANTIC_CONTEXT_SCHEMA,semantic_interpretations:SEMANTIC_INTERPRETATIONS_SCHEMA,preview_rotations:PREVIEW_ROTATIONS_SCHEMA,
+     financial_structure:FINANCIAL_STRUCTURE_SCHEMA,
      ...(profile==="handling_invoice"?{cross_check_evidence:CROSS_CHECK_EVIDENCE}:{})},
-    required:[...fields,"lines","notes","regions","document_language","english_translations","entity_check_fields","document_context","semantic_interpretations","preview_rotations",...(profile==="handling_invoice"?["cross_check_evidence"]:[])],additionalProperties:false};
+    required:[...fields,"lines","notes","regions","document_language","english_translations","entity_check_fields","document_context","semantic_interpretations","preview_rotations","financial_structure",...(profile==="handling_invoice"?["cross_check_evidence"]:[])],additionalProperties:false};
 };
 const CLASSIFIER_SCHEMA = {
   type:"object",properties:{
@@ -3342,7 +3354,108 @@ function lineVatTreatments(doc,regions=[]){
 // legacy checks, warnings, confidence promotions, or approval requirements.
 // Recognize explicit fee roles before doing arithmetic; never search subsets
 // of line amounts to force a subtotal to match. Unknown structures abstain.
-const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.2";
+const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.3";
+function cleanFinancialStructure(raw){
+  if(!raw||!Array.isArray(raw.groups)||!Array.isArray(raw.total_members)||!Array.isArray(raw.excluded_rows)||
+     !raw.groups.length||raw.groups.length>24||!raw.total_members.length||raw.total_members.length>200||raw.excluded_rows.length>200)return null;
+  const box=b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=1000)&&b[0]<b[2]&&b[1]<b[3];
+  const refs=a=>Array.isArray(a)&&a.length>0&&a.length<=200&&a.every(v=>typeof v==="string"&&/^[rg](?:0|[1-9][0-9]{0,2})$/.test(v));
+  if(!refs(raw.total_members)||raw.excluded_rows.some(i=>!Number.isInteger(i)||i<0||i>=200))return null;
+  const groups=[];
+  for(const g of raw.groups){
+    if(!g||typeof g.label!=="string"||!g.label.trim()||g.label.length>100||
+       typeof g.amount!=="string"||g.amount.length>60||typeof g.currency!=="string"||g.currency.length>12||
+       !Number.isInteger(g.page)||g.page<1||g.page>30||!box(g.label_box)||!box(g.amount_box)||!refs(g.members))return null;
+    groups.push({label:g.label.trim(),amount:g.amount.trim(),currency:g.currency,page:g.page,label_box:g.label_box,amount_box:g.amount_box,members:g.members});
+  }
+  return {groups,total_members:raw.total_members,excluded_rows:raw.excluded_rows};
+}
+// Generic printed checkpoint graph. Initial arbitration is deliberately limited
+// to complete gross-only ledgers with one informational row. Other layouts
+// retain their legacy checks until their tax/net semantics are independently supported.
+function structuredFinancialShadow(doc,type,profile,input,regions=[]){
+  const graph=cleanFinancialStructure(input);
+  if(!graph||type!=="invoice"||["payment_slip","supplier_statement","generic_document","city_tax_receipt"].includes(profile))return null;
+  const report={version:HIERARCHICAL_RECONCILIATION_VERSION,mode:"shadow",structure:"printed_financial_graph",status:"inconclusive",checks:[],limitations:[],legacy_candidates:[]};
+  const fail=reason=>{report.limitations.push(reason);return report;};
+  const rows=Array.isArray(doc.lines)?doc.lines:[];
+  const has=v=>v!=null&&String(v).trim()!=="";
+  if(!rows.length||rows.length>200||has(doc.subtotal)||has(doc.vat_total)||rows.some(r=>[r.net_amount,r.vat_amount,r.vat_rate].some(has)))return fail("unsupported_tax_or_net_layout");
+  const currency=canonicalCurrency(doc.currency).value;
+  if(!["EUR","RON","USD","CHF","GBP","CAD","AUD","PLN","CZK","RSD","MDL","BGN","TRY"].includes(currency))return fail("unsupported_currency_minor_unit");
+  const minor=raw=>{
+    if(!has(raw))return null;
+    const c=printedAmountCurrency(raw),p=canonicalNumber(raw);
+    if(c&&c!==currency||p.status!=="ok"||typeof p.value!=="number"||!Number.isFinite(p.value)||Math.abs(p.value)>1e8)return null;
+    const n=Math.round(p.value*100);
+    return Number.isSafeInteger(n)&&Math.abs(p.value*100-n)<1e-5?n:null;
+  };
+  const box=b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isInteger(v)&&v>=0&&v<=1000)&&b[0]<b[2]&&b[1]<b[3];
+  const overlap=(a,b)=>Math.max(a[0],b[0])<Math.min(a[2],b[2])&&Math.max(a[1],b[1])<Math.min(a[3],b[3]);
+  const evidence=(path,raw)=>{
+    const matches=regions.filter(r=>r.field_path===path),r=matches[0],n=minor(raw);
+    return matches.length===1&&n!==null&&r.visual_clarity==="clear"&&r.script_type==="printed"&&
+      Array.isArray(r.alternate_readings)&&!r.alternate_readings.length&&Number.isInteger(r.page)&&r.page>=1&&
+      box(r.box_2d)&&minor(r.transcription)===n?r:null;
+  };
+  const total=evidence("grand_total",doc.grand_total);
+  const rowEvidence=rows.map((r,i)=>evidence("lines["+i+"].gross_amount",r.gross_amount));
+  if(!total||rowEvidence.some(r=>!r||r.page!==total.page))return fail("missing_same_page_amount_evidence");
+  const occupied=[total.box_2d];
+  for(const r of rowEvidence){
+    if(occupied.some(b=>overlap(b,r.box_2d)))return fail("overlapping_amount_evidence");
+    occupied.push(r.box_2d);
+  }
+  const values=new Map(rows.map((r,i)=>["r"+i,minor(r.gross_amount)])),used=new Set();
+  const excluded=new Set(graph.excluded_rows.map(i=>"r"+i));
+  if(excluded.size!==graph.excluded_rows.length||[...excluded].some(k=>!values.has(k)))return fail("invalid_exclusion");
+  const membersSum=members=>{
+    let sum=0;
+    for(const k of members){
+      if(!values.has(k)||used.has(k)||excluded.has(k))return null;
+      used.add(k);sum+=values.get(k);
+    }
+    return Number.isSafeInteger(sum)?sum:null;
+  };
+  const check=(id,actual,expected,paths)=>report.checks.push({id,status:actual===expected?"consistent":"conflict",actual_minor:actual,expected_minor:expected,difference_minor:actual-expected,currency,paths});
+  for(let i=0;i<graph.groups.length;i++){
+    const g=graph.groups[i],amount=minor(g.amount);
+    if(g.page!==total.page||canonicalCurrency(g.currency).value!==currency||amount===null||
+       overlap(g.label_box,g.amount_box)||occupied.some(b=>overlap(b,g.amount_box)||overlap(b,g.label_box)))return fail("unlocalized_or_reused_checkpoint");
+    occupied.push(g.amount_box,g.label_box);
+    const sum=membersSum(g.members);
+    if(sum===null)return fail("invalid_group_membership");
+    check("printed_group_"+i,amount,sum,g.members);
+    values.set("g"+i,amount);
+  }
+  const payable=membersSum(graph.total_members);
+  if(payable===null||[...values.keys()].some(k=>!used.has(k)&&!excluded.has(k)))return fail("incomplete_or_duplicate_graph");
+  check("printed_graph_payable",minor(doc.grand_total),payable,["grand_total",...graph.total_members]);
+  report.status=report.checks.some(c=>c.status==="conflict")?"conflict":"consistent_candidate";
+  report.graph=graph;
+  // An amount match does not prove exclusion. Require one targeted human
+  // confirmation even when every checkpoint matches.
+  if(report.status==="consistent_candidate"&&excluded.size===1){
+    const index=graph.excluded_rows[0];
+    report.excluded_path="lines["+index+"].gross_amount";
+    report.excluded_minor=minor(rows[index].gross_amount);
+    if(report.excluded_minor>0)report.legacy_candidates=["invoice_line_gross_sum"];
+  }
+  report.limitations.push("model_proposed_membership_requires_operator_confirmation");
+  return report;
+}
+function structuredFinancialArbitration(shadow,legacy){
+  if(shadow?.status!=="consistent_candidate"||!shadow.legacy_candidates?.includes("invoice_line_gross_sum"))return null;
+  const old=legacy?.checks?.find(c=>c.id==="invoice_line_gross_sum"&&c.status==="conflict");
+  if(!old||!old.paths.includes(shadow.excluded_path)||Math.round(old.difference*100)!==shadow.excluded_minor)return null;
+  // Never silence unrelated conflicts, even if they coexist with this graph.
+  const replaced_warning="Cross-check discrepancy: "+old.paths.join(", ")+" — invoice line gross sum; verify the original.";
+  if(!legacy.warnings.includes(replaced_warning))return null;
+  return {version:HIERARCHICAL_ARBITRATION_VERSION,status:"operator_layout_confirmation_required",check_id:old.id,
+    review_path:shadow.excluded_path,fee_path:shadow.excluded_path,replaced_warning,
+    replacement_warning:"Needs verification: "+shadow.excluded_path+" — Printed subtotals reconcile. Confirm this displayed amount is not included in the payable total.",
+    source_layout_corroborated:false,legacy_check:old,proof_checks:shadow.checks,financial_graph:shadow.graph};
+}
 // A separately stated, terminal card surcharge after VAT is not a net line.
 function postTaxPaymentFeeShadow(doc,type,profile){
   if(type!=="invoice"||["payment_slip","supplier_statement","generic_document","city_tax_receipt"].includes(profile))return null;
@@ -3539,6 +3652,7 @@ function hierarchicalFinancialShadow(doc,type,profile){
 // fee remains an explicit human review item. No other warning is removed.
 const HIERARCHICAL_ARBITRATION_VERSION="1.0";
 function hierarchicalArbitration(doc,type,shadow,legacy,regions=[]){
+  if(type==="invoice"&&shadow?.structure==="printed_financial_graph")return structuredFinancialArbitration(shadow,legacy);
   if(type==="invoice"&&shadow?.structure==="post_tax_payment_fee")return postTaxPaymentFeeArbitration(doc,shadow,legacy,regions);
   if(type!=="invoice"||shadow?.status!=="consistent_candidate"||
      !shadow.legacy_candidates?.includes("invoice_line_net_sum"))return null;
@@ -3593,9 +3707,13 @@ function applyHierarchicalWarning(warnings,decision){
   if(!decision||!warnings.includes(decision.replaced_warning))return warnings;
   return [...new Set(warnings.flatMap(w=>w===decision.replaced_warning?(decision.replacement_warning?[decision.replacement_warning]:[]):[w]))];
 }
-function attachHierarchicalIntelligence(doc,type,profile,legacy,regions){
+function attachHierarchicalIntelligence(doc,type,profile,legacy,regions,financialStructure=null){
   try{
     legacy.hierarchical_shadow=hierarchicalFinancialShadow(doc,type,profile);
+    const structured=structuredFinancialShadow(doc,type,profile,financialStructure,regions);
+    // Existing proven fee layouts remain eligible if the new graph is incomplete.
+    if(structured?.status==="consistent_candidate"&&structured.legacy_candidates.length&&legacy.hierarchical_shadow.status!=="consistent_candidate")legacy.hierarchical_shadow=structured;
+    if(structured)legacy.structured_financial_shadow=structured;
     const decision=hierarchicalArbitration(doc,type,legacy.hierarchical_shadow,legacy,regions);
     if(decision){
       legacy.hierarchical_arbitration=decision;
@@ -4045,7 +4163,7 @@ function validate(doc,type,regions=[],profile=type==="fuel_release"?"fuel_releas
   }
   const cross=documentCrossChecks(doc,type,profile,crossContext?.evidence||[],regions);
   if(crossContext){
-    crossContext.report=attachHierarchicalIntelligence(doc,type,profile,cross,crossContext.originalRegions||regions);
+    crossContext.report=attachHierarchicalIntelligence(doc,type,profile,cross,crossContext.originalRegions||regions,crossContext.financialStructure);
   }
   return [...new Set([...cross.warnings,...warnings])].slice(0,60);
 }
@@ -5594,7 +5712,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       {text:INSTRUCTIONS+" Extraction profile: "+profile+". Expense category: "+
         classification.expense_category+". "+PROFILE_INSTRUCTIONS[profile]+
         (profile==="handling_invoice"&&!nestedPrimary?CROSS_CHECK_PROMPT:profile==="handling_invoice"?" Return cross_check_evidence=[].":"")+
-        fleetExtractionContext(profile)+SEMANTIC_PROMPT+PREVIEW_ROTATIONS_PROMPT+
+        fleetExtractionContext(profile)+SEMANTIC_PROMPT+PREVIEW_ROTATIONS_PROMPT+(type==="invoice"?FINANCIAL_STRUCTURE_PROMPT:"")+
         " The classification name does not justify inferring text not present on the paper."+
         (nestedHint===profile?" IMPORTANT: This image is a server-generated crop of a specific physically attached paper. Extract ONLY the foreground "+profile+" paper inside the crop. Ignore the underlying parent paper, including any surrounding invoice totals, vendor, date, and identifiers not printed on the foreground. Read rotated text in its correct orientation; return region coordinates in the original encoded image orientation and read only actual foreground text. Do not copy parent flight or payment metadata into raw OCR fields.":"")+
         (nestedPrimary?" IMPORTANT: A separate document is physically attached/overlaid on this PRIMARY page. "+
@@ -5634,16 +5752,20 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   timing.recordProvider("extraction",google,response);
   timing.mark("extraction_ai_ms",extractionStarted);
   const parsingStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  let fields,sourceDoc,regions,translation,identityHints=[],crossEvidence=[],semanticContext=null,semanticCandidates=null,previewRotations=[];
+  let fields,sourceDoc,regions,translation,identityHints=[],crossEvidence=[],semanticContext=null,semanticCandidates=null,previewRotations=[],financialStructure=null;
   try{
     const message=(response.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
     const parsed=JSON.parse(message);
     regions=cleanRegions(parsed.regions,type);
     const {preview_rotations:previewRotationInput,regions: _evidence,document_language:_language,
-      english_translations:_translations,entity_check_fields:_identityHints,cross_check_evidence:_crossEvidence,
+      english_translations:_translations,entity_check_fields:_identityHints,financial_structure:financialInput,cross_check_evidence:_crossEvidence,
       document_context:semanticContextInput,semantic_interpretations:semanticCandidatesInput,...structured}=parsed;
     previewRotations=cleanPreviewRotations(previewRotationInput,mime);
     semanticContext=semanticContextInput;semanticCandidates=semanticCandidatesInput;
+    financialStructure=type==="invoice"&&!NON_EXPENSE_PROFILES.includes(profile)?cleanFinancialStructure(financialInput):null;
+    // Never use a checkpoint inside an explicitly excluded overlay.
+    if(financialStructure&&financialStructure.groups.some(g=>g.page===1&&[g.label_box,g.amount_box].some(b=>
+      (excludedNested||[]).some(e=>Math.max(b[0],e.y1)<Math.min(b[2],e.y2)&&Math.max(b[1],e.x1)<Math.min(b[3],e.x2)))))financialStructure=null;
      crossEvidence=profile==="handling_invoice"&&!nestedPrimary?cleanCrossEvidence(_crossEvidence):[];
     identityHints=Array.isArray(_identityHints)?
       _identityHints.filter(path=>Object.hasOwn(PUBLIC_ENTITY_FIELDS,path)).slice(0,MAX_AUTO_ENTITY_LOOKUPS):[];
@@ -5773,7 +5895,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   const [taxVisualReview,taxCompanyReview]=await taxReviews;
   timing.mark("verification_wall_ms",verificationStarted);
   const validationStarted=(typeof performance==="undefined"?Date.now():performance.now());
-  const crossContext={evidence:crossEvidence};
+  const crossContext={evidence:crossEvidence,financialStructure};
   const warnings=validate(fields,type,regions,profile,crossContext);
   warnings.push(...reviewVerificationWarnings(reviewPlan));
   for(const item of semanticCorrections.filter(c=>c.reason==="labelled_note_candidate"))warnings.push("Needs verification: "+item.field_path+" — Recovered from explicitly labelled extraction notes; confirm against the source.");
@@ -5831,7 +5953,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.1":profile==="payment_slip"?"1.4":"1.2",external_checks:externalChecks,completeness_audit:completenessAudit,invoice_evidence_audit:invoiceEvidenceAudit,tax_id_review:{visual:taxVisualReview,company:taxCompanyReview},
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized,...(postalContext?{postal_date_context:postalContext}:{})},
-      semantic_shadow:semanticAudit,semantic_scope:semanticScope,
+      semantic_shadow:semanticAudit,semantic_scope:semanticScope,...(financialStructure?{financial_structure:financialStructure}:{}),
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
       inference:timing.snapshot().inference,preview_rotations:previewRotations,
@@ -6168,6 +6290,7 @@ async function approve(req,principal){
   if(data.document_type==="invoice")approvalEvidence=approvalEvidence.filter(item=>item.line_index===null||
     (checked.lines?.[item.line_index]?.description&&checked.lines[item.line_index].description===source.extracted_data?.lines?.[item.line_index]?.description));
   const crossContext={evidence:approvalEvidence,originalRegions:source.regions_data||[]};
+  if(sameApprovalEvidence(checked.lines,source.extracted_data?.lines)&&sameApprovalEvidence(checked.currency,source.extracted_data?.currency))crossContext.financialStructure=source.review_metadata?.financial_structure;
   const warnings=validate(checked,data.document_type,approvalRegions,
     source.review_metadata?.classification?.profile,crossContext);
   // Rebuild the proof on the server for the final edited values. A client
@@ -6175,14 +6298,14 @@ async function approve(req,principal){
   if(data.document_type==="invoice"){
     const profile=source.review_metadata?.classification?.profile,originalRegions=source.regions_data||[];
     const before=attachHierarchicalIntelligence(source.extracted_data,data.document_type,profile,
-      documentCrossChecks(source.extracted_data,data.document_type,profile,sourceCrossAudit.evidence,originalRegions),originalRegions);
+      documentCrossChecks(source.extracted_data,data.document_type,profile,sourceCrossAudit.evidence,originalRegions),originalRegions,source.review_metadata?.financial_structure);
     const originalDecision=before.hierarchical_arbitration,finalDecision=crossContext.report.hierarchical_arbitration;
     if(originalDecision&&!finalDecision&&(
       crossContext.report.checks.some(c=>c.status==="conflict"&&c.paths?.some(p=>originalDecision.legacy_check.paths.includes(p)||p==="grand_total"))||
       crossContext.report.hierarchical_shadow?.status==="conflict"))
       return error("Financial reconciliation changed. Verify the fee, subtotal and final payable amount before approval.",409);
     if(finalDecision?.review_path){
-      if(!operatorVerified.has(finalDecision.review_path))return error("Confirm the printed payment fee and its position after the subtotal before approval.",409);
+      if(!operatorVerified.has(finalDecision.review_path))return error(finalDecision.financial_graph?"Confirm whether the displayed amount is excluded from the payable total before approval.":"Confirm the printed payment fee and its position after the subtotal before approval.",409);
       const path=finalDecision.review_path;
       for(let i=warnings.length-1;i>=0;i--)if(warnings[i]===finalDecision.replacement_warning)warnings.splice(i,1);
       crossContext.report.hierarchical_arbitration={...finalDecision,operator_verified:true,operator_verified_path:path};
@@ -10974,8 +11097,10 @@ function pendingIntelligenceSnapshot(record,storedReport){
      record.review_metadata?.reprocess_request||record.review_metadata?.reprocess_audit_pending)return null;
   const previous=storedReport?.hierarchical_shadow?.version||null;
   try{
-    const shadow=hierarchicalFinancialShadow(record.extracted_data,record.document_type,
+    const legacyShadow=hierarchicalFinancialShadow(record.extracted_data,record.document_type,
       record.review_metadata?.classification?.profile);
+    const structured=record.review_metadata?.financial_structure?structuredFinancialShadow(record.extracted_data,record.document_type,record.review_metadata?.classification?.profile,record.review_metadata?.financial_structure,record.regions_data||[]):null;
+    const shadow=structured?.status==="consistent_candidate"&&structured.legacy_candidates.length&&legacyShadow.status!=="consistent_candidate"?structured:legacyShadow;
     return {version:shadow.version,previous_version:previous,
       refreshed:previous!==shadow.version,mode:"shadow",status:shadow.status,
       checks:shadow.checks,limitations:shadow.limitations,legacy_candidates:shadow.legacy_candidates};
@@ -11039,7 +11164,7 @@ async function intakeReviewDetail(principal,id){
   if(intelligence_snapshot?.status==="consistent_candidate"&&Array.isArray(effectiveWarnings)){
     try{
       const current=attachHierarchicalIntelligence(record.extracted_data,record.document_type,meta.classification?.profile,
-        documentCrossChecks(record.extracted_data,record.document_type,meta.classification?.profile,crossAudit.evidence,record.regions_data||[]),record.regions_data||[]);
+        documentCrossChecks(record.extracted_data,record.document_type,meta.classification?.profile,crossAudit.evidence,record.regions_data||[]),record.regions_data||[],meta.financial_structure);
       const decision=current.hierarchical_arbitration;
       effectiveWarnings=applyHierarchicalWarning(effectiveWarnings,decision);
       if(decision)intelligence_snapshot.arbitration=decision;
