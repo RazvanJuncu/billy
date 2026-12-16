@@ -630,10 +630,15 @@ test("Standalone approved payments show their service icon and category title wi
   assert.match(read("site/documents-index.js"),/const icon=node\.__billyDocument\.icon/);
 });
 
-test("Saved document review has independent collapsible source, data and settings panes",()=>{
+test("Saved document preview opens expanded with independent icon-only side controls",()=>{
   const preview=read("site/document-preview.js"),index=read("site/documents-index.js"),css=read("site/simple.css");
   assert.match(preview,/workspacePane\("source","Original document"\),data=workspacePane\("data","Extracted data"\),settings=workspacePane\("settings","Operator settings"\)/);
-  assert.match(preview,/body.append\(source.pane,data.pane,settings.pane\)/);
+  assert.match(preview,/body.append\(source.pane,source.toggle,data.pane,settings.toggle,settings.pane\)/);
+  assert.match(preview,/collapsedPanes.clear\(\)/);
+  assert.match(preview,/if\(key==="data"\)return \{pane,content\}/);
+  assert.match(preview,/pane.hidden=closed/);
+  assert.match(preview,/toggle.append\(glyph\)/);
+  assert.doesNotMatch(preview,/billy-preview-pane-title/);
   assert.match(preview,/content.hidden=closed/);
   assert.match(preview,/aria-expanded/);
   assert.match(preview,/source.content.append\(viewer\)/);
@@ -643,6 +648,8 @@ test("Saved document review has independent collapsible source, data and setting
   assert.match(preview,/refreshCollection\?\.\(record.id,request.state\)/);
   assert.match(index,/function refreshCollection\(id,collectionState\)/);
   assert.match(index,/applyCollectionLabel\(button,row.__billyRecord\)/);
-  assert.match(css,/\.billy-preview-pane.is-collapsed/);
+  assert.match(css,/\.billy-preview-pane\[hidden\]/);
+  assert.match(css,/\.billy-preview-pane-toggle\{display:grid;place-items:center;align-self:center/);
+  assert.doesNotMatch(css,/\.billy-preview-pane.is-collapsed/);
   assert.match(css,/@media\(max-width:900px\)/);
 });
