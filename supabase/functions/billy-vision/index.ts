@@ -6750,10 +6750,10 @@ function contextualPhotoProof(expense,payment,assessment){
   const names=(doc,regions)=>["supplier_name","commercial_brand"].filter(k=>dateEvidenceClear(regions,k,doc[k])).map(k=>fold(doc[k])).filter(x=>x.length>=4);
   const x=names(d,er),y=names(p,pr);
   if(!x.some(v=>y.includes(v)))return null;
-  const day=financialDay(payment);
   const en=expense.review_metadata?.normalization?.approved?.values||{};
   const pn=payment.review_metadata?.normalization?.approved?.values||{};
-  if(!day||[financialDay(expense),en.service_date,en.payment_date].some(v=>v&&v!==day)||
+  const day=pn.payment_date||pn.issue_date;
+  if(!validIsoDay(day)||financialDay(payment)!==day||[financialDay(expense),en.issue_date,en.service_date,en.payment_date,expense.review_metadata?.financial_overrides?.issue_date].some(v=>v&&v!==day)||
     (d.merchant_city&&p.merchant_city&&fold(d.merchant_city)!==fold(p.merchant_city)))return null;
   for(const k of ["aircraft_registration","flight_number","airport_icao"])
     if(d[k]&&p[k]&&fold(d[k])!==fold(p[k]))return null;
@@ -6767,7 +6767,13 @@ function contextualPhotoProof(expense,payment,assessment){
     const quote=compact(assessment.tip_quote),offer=compact(d.gratuity_offer);
     if(!quote||!offer.includes(quote))return null;
     const numbers=[...quote.matchAll(/(\d+(?:[.,]\d{1,2})?)\s*(%)?/g)];
-    if(!numbers.some(m=>m[2]?Math.round(a.minor*Number(m[1].replace(",","."))/100)===tip:receiptMinor(m[1])===tip))return null;
+    const rates=numbers.filter(m=>m[2]),amounts=numbers.filter(m=>!m[2]).map(m=>receiptMinor(m[1]));
+    const unit=printedAmountCurrency(assessment.tip_quote);
+    // Accept Gemini's interpretation of one quoted option, but not a quote
+    // with contradictory amounts, percentages or currency.
+    if((unit&&unit!==a.currency)||rates.some(m=>Math.round(a.minor*Number(m[1].replace(",","."))/100)!==tip)||
+      amounts.some(n=>n!==tip&&n!==b.minor)||
+      (!rates.length&&!amounts.includes(tip)))return null;
   }else if(assessment.tip_quote)return null;
   return {currency:a.currency,amount_minor:a.minor,payment_result:"confirmed",evidence:{
     version:"2.0",physical_relation:"same_photo_separate_papers",same_photo:true,
@@ -6842,7 +6848,7 @@ async function reconcilePhotoBatch(principal,recordId){
     return assessment?.pairs.find(p=>p.a===Math.min(x,y)&&p.b===Math.max(x,y));};
   const shared=sharedTicketPaymentCandidate(rows);
   if(shared){
-    if(assessment&&shared.allocations.some(a=>relationFor(rows.find(r=>r.id===a.expense_document_id),rows.find(r=>r.id===shared.payment_document_id))?.status!=="linked"))return "needs_review";
+    if(assessment&&shared.allocations.some(a=>{const p=relationFor(rows.find(r=>r.id===a.expense_document_id),rows.find(r=>r.id===shared.payment_document_id));return p?.status!=="linked"||p.kind!=="payment_for"||p.tip_minor!==0;}))return "needs_review";
     try{
       const result=await database(principal,"POST","rpc/billy_link_shared_tickets",{},{
         p_org:principal.organization_id,p_actor:principal.user_id,p_payment:shared.payment_document_id});
@@ -6857,7 +6863,7 @@ async function reconcilePhotoBatch(principal,recordId){
     for(const expense of rows)for(const payment of rows){
       const relation=relationFor(expense,payment);
       if(relation?.status!=="linked"||relation.kind!=="payment_for")continue;
-      const proof=photoBatchCandidate(expense,payment)||contextualPhotoProof(expense,payment,relation);
+      const proof=(relation.tip_minor===0&&!relation.tip_quote?photoBatchCandidate(expense,payment):null)||contextualPhotoProof(expense,payment,relation);
       if(proof)possible.push({expense,payment,proof});
     }
     // A plausible second AI payment relation must not be silently discarded
