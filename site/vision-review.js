@@ -14,7 +14,7 @@ const receiptFields=[
   ["issue_date","Date"],["currency","Currency"],["grand_total","Amount"]
 ];
 const invoiceProfiles={
-  generic_invoice:{title:"Invoice",fields:invoiceFieldKeys,entries:"Invoice line items"},
+  generic_invoice:{title:"Invoice",fields:[...invoiceFieldKeys,["gratuity_offer","Printed gratuity option"]],entries:"Invoice line items"},
   fuel_invoice:{title:"Fuel Invoice",fields:[...invoiceFieldKeys,
     ["aircraft_registration","Registration"],["flight_number","Flight"],["airport_icao","Airport (ICAO)"],
     ["service_date","Delivery date"],["fuel_quantity","Fuel quantity"],["fuel_unit","Fuel unit"],
@@ -32,7 +32,7 @@ const invoiceProfiles={
   catering_bill:{title:"Catering",fields:[...invoiceFieldKeys,
     ["service_date","Service date"],["delivery_location","Delivery location"],
     ["flight_number","Flight"],["aircraft_registration","Registration"],
-    ["service_reference","Service reference"],["meal_count","Meal count"]],entries:"Catering items"},
+    ["service_reference","Service reference"],["meal_count","Meal count"],["gratuity_offer","Printed gratuity option"]],entries:"Catering items"},
   hotel_bill:{title:"Hotel",fields:[...invoiceFieldKeys,
     ["guest_name","Guest"],["check_in_date","Check-in"],["check_out_date","Check-out"],
     ["number_of_nights","Nights"],["booking_reference","Booking #"],
@@ -48,14 +48,14 @@ const invoiceProfiles={
   crew_expense_receipt:{title:"Crew Expenses",fields:[...receiptFields,
     ["service_date","Expense date"],["expense_purpose","Purpose"],
     ["crew_member","Crew member"],["aircraft_registration","Registration"],
-    ["flight_number","Flight"],["payment_method","Payment method"]],entries:"Crew purchases"},
+    ["flight_number","Flight"],["payment_method","Payment method"],["gratuity_offer","Printed gratuity option"]],entries:"Crew purchases"},
   aircraft_supplies_invoice:{title:"Aircraft Supplies",fields:[...invoiceFieldKeys,
     ["aircraft_registration","Registration"],["part_number","Part number"],
     ["purchase_order_number","Purchase order"],["service_date","Purchase date"]],entries:"Supply line items"},
   other_expense:{title:"Other Expense",fields:[...receiptFields,
     ["service_date","Expense date"],["expense_purpose","Purpose"],
     ["payment_method","Payment method"]],entries:"Other charges"},
-  generic_receipt:{title:"Receipt",fields:receiptFields,entries:"Receipt items"},
+  generic_receipt:{title:"Receipt",fields:[...receiptFields,["gratuity_offer","Printed gratuity option"]],entries:"Receipt items"},
   payment_slip:{title:"Payment Slip",fields:[
     ["supplier_name","Merchant"],["merchant_city","Merchant city"],["merchant_postcode","Postcode"],["merchant_country","Country (printed)"],["merchant_identifier","Merchant identifier"],
     ["issue_date","Transaction date"],["transaction_time","Transaction time (local)"],["currency","Currency"],["grand_total","Amount"],["authorization_code","Authorization code"],["terminal_id","Terminal ID"]],entries:"Payment details"},
