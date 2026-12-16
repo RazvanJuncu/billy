@@ -853,3 +853,80 @@ test("Invoice extraction schema includes document VAT rate and keeps city tax se
   assert.match(edge,/city_tax_receipt:\["property_name","guest_name","stay_start","stay_end","night_count","tax_rate"\]/);
   assert.match(fs.readFileSync(path.join(__dirname,"../site/ramp-review.js"),"utf8"),/tax_rate:"VAT rate"/);
 });
+
+ 
+// 035-inspired synthetic fixture: all values are read, but the displayed basic
+// rate is not a payable component. Checkpoint boxes are synthetic test evidence.
+const structuredDoc=()=>({currency:"EUR",grand_total:"1.011,70",notes:[],lines:[
+  ["Basic Handling Fee","575"],["Deicing Unit","635.00"],["Toilet Service","50.00"],["Trash","15.00"],
+  ["Crew Transfer","130.00"],["Landing Fee","54.40"],["Lighting Fee","61.20"],["Parking Fee","39.10"],
+  ["Security Charge","4.50"],["Passenger Fee","10.50"],["Disbursement Fee (7 %)","12"]
+].map(([description,gross_amount])=>({description,gross_amount}))});
+const structuredGraph=()=>({groups:[
+  {label:"Subtotal C",amount:"830",currency:"EUR",page:1,label_box:[630,300,640,500],amount_box:[630,550,640,610],members:["r1","r2","r3","r4"]},
+  {label:"Subtotal D",amount:"169.70",currency:"EUR",page:1,label_box:[660,700,670,840],amount_box:[660,900,670,960],members:["r5","r6","r7","r8","r9"]},
+  {label:"GENERAL TOTAL",amount:"181.70",currency:"EUR",page:1,label_box:[750,700,760,840],amount_box:[750,900,760,960],members:["g1","r10"]}
+],total_members:["g0","g2"],excluded_rows:[0]});
+const structuredRegions=doc=>[hRegion("grand_total",doc.grand_total,[867,548,889,639]),
+  ...doc.lines.map((r,i)=>hRegion("lines["+i+"].gross_amount",r.gross_amount,[300+i*20,570,310+i*20,610]))];
+const structuredRun=(doc=structuredDoc(),graph=structuredGraph(),regions=structuredRegions(doc),profile="handling_invoice")=>
+  arbCtx.attach(doc,"invoice",profile,arbCtx.legacy(doc,"invoice",profile,[],regions),regions,graph);
+test("Printed financial checkpoint graph reconciles 035 with one exclusion confirmation, never deleting the displayed tariff",()=>{
+  const doc=structuredDoc(),before=JSON.stringify(doc),report=structuredRun(doc);
+  assert.equal(report.hierarchical_shadow.structure,"printed_financial_graph");
+  assert.equal(report.hierarchical_shadow.status,"consistent_candidate");
+  assert.equal(byId(report.hierarchical_shadow,"printed_group_0").actual_minor,83000);
+  assert.equal(byId(report.hierarchical_shadow,"printed_group_1").actual_minor,16970);
+  assert.equal(byId(report.hierarchical_shadow,"printed_group_2").actual_minor,18170);
+  assert.equal(byId(report.hierarchical_shadow,"printed_graph_payable").actual_minor,101170);
+  assert.equal(report.hierarchical_arbitration.review_path,"lines[0].gross_amount");
+  assert.equal(report.hierarchical_arbitration.status,"operator_layout_confirmation_required");
+  assert.equal(byId(report,"invoice_line_gross_sum").status,"superseded");
+  assert.equal(report.warnings.length,1);
+  assert.match(report.warnings[0],/^Needs verification: lines\[0\]\.gross_amount/);
+  assert.equal(JSON.stringify(doc),before);
+  assert.equal(structuredRun(doc,structuredGraph(),structuredRegions(doc),"generic_invoice").hierarchical_arbitration.review_path,"lines[0].gross_amount");
+});
+test("Invalid graphs, mismatched totals, duplicate references and unlocalized checkpoints preserve legacy conflicts",()=>{
+  for(const mutate of [
+    g=>g.groups[0].amount="829",
+    g=>g.groups[0].members.push("r0"),
+    g=>g.groups[0].members.push("r1"),
+    g=>g.groups[0].members=["g0"],
+    g=>g.total_members=["g0"],
+    g=>g.groups[1].page=2,
+    g=>g.groups[1].currency="RON",
+    g=>g.groups[0].amount_box=[300,570,310,610],
+    g=>g.excluded_rows=[]
+  ]){
+    const graph=structuredGraph();mutate(graph);
+    const report=structuredRun(structuredDoc(),graph);
+    assert.equal(report.hierarchical_arbitration,undefined);
+    assert.equal(byId(report,"invoice_line_gross_sum").status,"conflict");
+  }
+  for(const mutate of [r=>r.pop(),r=>r[1].transcription="576",r=>r[1].page=2,r=>r[1].visual_clarity="ambiguous"]){
+    const doc=structuredDoc(),regions=structuredRegions(doc);mutate(regions);
+    assert.equal(structuredRun(doc,structuredGraph(),regions).hierarchical_arbitration,undefined);
+  }
+  const doc=structuredDoc();doc.grand_total="1010.70";
+  assert.equal(structuredRun(doc).hierarchical_arbitration,undefined);
+  assert.equal(structuredRun(structuredDoc(),null).hierarchical_arbitration,undefined);
+  assert.equal(structuredRun(structuredDoc(),structuredGraph(),structuredRegions(structuredDoc()),"payment_slip").hierarchical_arbitration,undefined);
+});
+test("Structured reconciliation does not remove competing warnings or source values",()=>{
+  const doc=structuredDoc();doc.payment_amount="1000";
+  const report=structuredRun(doc);
+  assert.equal(byId(report,"invoice_full_payment_total").status,"conflict");
+  assert.ok(report.warnings.some(w=>w.includes("payment_amount")));
+  assert.ok(report.warnings.some(w=>w.startsWith("Needs verification: lines[0].gross_amount")));
+  const taxed=structuredDoc();taxed.vat_total="0";
+  assert.equal(structuredRun(taxed).hierarchical_arbitration,undefined);
+});
+test("Financial graph is captured in the existing request and rebuilt on approval and pending review",()=>{
+  assert.match(edge,/financial_structure:FINANCIAL_STRUCTURE_SCHEMA/);
+  assert.match(edge,/financial_structure:financialInput/);
+  assert.match(edge,/financial_structure:financialStructure/);
+  assert.match(edge,/crossContext\.financialStructure=source\.review_metadata\?\.financial_structure/);
+  assert.match(edge,/originalRegions,source\.review_metadata\?\.financial_structure\)/);
+  assert.match(edge,/record\.review_metadata\?\.financial_structure,record\.regions_data/);
+});
