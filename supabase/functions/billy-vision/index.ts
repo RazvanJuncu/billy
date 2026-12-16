@@ -2325,9 +2325,26 @@ function equalNetGrossProof(document,type,profile,regions=[]){
 // authority over the existing deterministic engine. Bind it to unchanged
 // localized source text, independently reconstruct the proposed conversion,
 // and compare with the current normalization output. No side effects.
-function semanticShadow(document,regions,context,candidates,normalized,language,blocked=false){
-  const report={version:"1.0",mode:"shadow",status:blocked?"skipped_layout":"unavailable",context:null,candidates:[],counts:{agree:0,compatible:0,conflict:0,rejected:0}};
+function semanticEvidenceScope(classification,nestedPrimary,excludedNested,nestedHint,backgroundChildren=[]){
+  // Separate same-pass semantic analysis from the more restrictive rules for
+  // a new full-image completeness reread. The primary extraction already
+  // targets a particular physical sheet.
+  if(classification?.multiple_documents_visible)return {kind:"unresolved_composite",blocked:true,excluded:[]};
+  if(nestedPrimary)return Array.isArray(excludedNested)&&excludedNested.length?
+    {kind:"primary_with_exclusions",blocked:false,excluded:excludedNested}:
+    {kind:"unresolved_composite",blocked:true,excluded:[]};
+  if(backgroundChildren.length)return {kind:"unresolved_composite",blocked:true,excluded:[]};
+  if(nestedHint||classification?.nested_crop_background_visible)return {kind:"foreground_crop",blocked:false,excluded:[]};
+  return {kind:"individual_document",blocked:false,excluded:[]};
+}
+function semanticShadow(document,regions,context,candidates,normalized,language,blocked=false,scope=null){
+  const report={version:"1.0",mode:"shadow",status:blocked?"skipped_layout":"unavailable",context:null,candidates:[],counts:{agree:0,compatible:0,conflict:0,rejected:0},...(scope?{evidence_scope:scope.kind}:{})};
   if(blocked||(!context&&!Array.isArray(candidates)))return report;
+  const exclusions=scope?.excluded||[];
+  // Keep the entire field ineligible if even one of its localized readings
+  // intersects an excluded overlay; never cherry-pick supporting regions.
+  const excludedPaths=new Set(regions.filter(r=>exclusions.length&&!evidenceOutsideOverlay(r.box_2d,exclusions)).map(r=>r.field_path));
+  regions=regions.filter(r=>!excludedPaths.has(r.field_path));
   const source=(path)=>{
     const row=String(path??"").match(/^lines\[(\d{1,3})\]\.(quantity|unit_price|net_amount|gross_amount|vat_rate|vat_amount)$/);
     if(row)return document.lines?.[+row[1]]?.[row[2]];
@@ -5471,7 +5488,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   for(const recovered of completenessAudit.recovered.filter(r=>String(fields[r.field_path]??"").trim()))warnings.push("Needs verification: "+recovered.field_path+" — "+(recovered.role==="context_candidate"?"Visible candidate; confirm what the number represents.":"Recovered by independent missing-field audit; confirm against the source."));
   const postalContext=await resolvePostalDateContext(fields,regions,translation?.source_language);
   const normalized=normalizeDocument(fields,type,profile,regions,translation?.source_language,postalContext);
-  const semanticAudit=semanticShadow(fields,regions,semanticContext,semanticCandidates,normalized,translation?.source_language,Boolean(blockedLayout));
+  const semanticScope=semanticEvidenceScope(classification,nestedPrimary,excludedNested,nestedHint,backgroundChildren);
+  const semanticAudit=semanticShadow(fields,regions,semanticContext,semanticCandidates,normalized,translation?.source_language,semanticScope.blocked,semanticScope);
   for(const row of taxVisualReview.readings||[]){
     const target=normalized.fields[row.field_path];
     if(!target)continue;
