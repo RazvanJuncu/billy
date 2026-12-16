@@ -49,7 +49,7 @@
     city_tax_receipt:{property_name:"Property",guest_name:"Guest",stay_start:"Stay from",
       stay_end:"Stay to",night_count:"Taxable nights",tax_rate:"Tax rate"},
     catering_bill:{service_date:"Service date",delivery_location:"Delivery location",
-      flight_number:"Flight",aircraft_registration:"Registration",service_reference:"Service reference",meal_count:"Meals"},
+      flight_number:"Flight",aircraft_registration:"Registration",service_reference:"Service reference",meal_count:"Meals",gratuity_offer:"Printed gratuity option"},
     hotel_bill:{guest_name:"Guest",check_in_date:"Check-in",check_out_date:"Check-out",
       number_of_nights:"Nights",booking_reference:"Booking #",property_city:"City"},
     pax_gifts_receipt:{service_date:"Purchase date",gift_description:"Gift description",
@@ -58,11 +58,12 @@
       vehicle_registration:"Vehicle",service_date:"Parking date"},
     crew_expense_receipt:{service_date:"Expense date",expense_purpose:"Purpose",
       crew_member:"Crew member",aircraft_registration:"Registration",
-      flight_number:"Flight",payment_method:"Payment method"},
+      flight_number:"Flight",payment_method:"Payment method",gratuity_offer:"Printed gratuity option"},
     aircraft_supplies_invoice:{aircraft_registration:"Registration",part_number:"Part number",
       purchase_order_number:"Purchase order",service_date:"Purchase date"},
     public_transport_ticket:{ticket_reference:"Ticket reference",route_from:"From",route_to:"To",route_via:"Via",ticket_valid_from:"Valid from (local)",ticket_valid_until:"Valid until (local)",travel_class:"Travel class",fare_type:"Fare type",transport_mode:"Transport mode",journey_type:"Journey type",tax_rate:"VAT rate",pickup_city:"Origin city",dropoff_city:"Destination city",pickup_country:"Origin country (printed)",dropoff_country:"Destination country (printed)"},
     other_expense:{service_date:"Expense date",expense_purpose:"Purpose",payment_method:"Payment method"},
+    generic_invoice:{gratuity_offer:"Printed gratuity option"},generic_receipt:{gratuity_offer:"Printed gratuity option"},
     generic_document:{service_reference:"Supporting reference",aircraft_registration:"Registration",aircraft_type:"Aircraft type",airport_icao:"Airport",service_date:"Service date",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",aircraft_mtow:"Printed MTOW",aircraft_reported_weight:"Reported weight"},
     payment_slip:{supplier_name:"Merchant",issue_date:"Transaction date",transaction_time:"Transaction time (local)",authorization_code:"Authorization code",transaction_reference:"Transaction reference",terminal_id:"Terminal ID",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",merchant_identifier:"Merchant identifier"}
   };
