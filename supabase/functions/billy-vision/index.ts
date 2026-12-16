@@ -2458,6 +2458,14 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
       ["format_valid","checksum_valid"].includes(tax.status)&&tax.country===country&&
       ctx.evidence_paths.includes("merchant_city")&&clear("merchant_city",doc.merchant_city)&&
       localLanguages[country]?.includes(String(language??"").split("-")[0]));
+  // A localized issuer city, currency and matching document language can
+  // establish a date convention without requiring a tax ID on every receipt.
+  // USD/English alone does not distinguish US-style dates internationally.
+  const localCurrency={RO:"RON",FR:"EUR",DE:"EUR",AT:"EUR",IT:"EUR",ES:"EUR",PT:"EUR",NL:"EUR",BE:"EUR",CH:"CHF",GB:"GBP",IE:"EUR",AU:"AUD",NZ:"NZD"};
+  const contextualIssuer=ctx?.country_status==="context_candidate"&&
+    Object.hasOwn(localCurrency,country||"")&&canonicalCurrency(doc.currency).value===localCurrency[country]&&
+    localLanguages[country]?.includes(String(language??"").split("-")[0])&&
+    ["merchant_city","currency"].every(k=>ctx.evidence_paths.includes(k)&&clear(k,doc[k]));
   const hints={},suggestions={};
   const numberOptions=(raw)=>{
     const parsed=canonicalNumber(raw);
@@ -2471,7 +2479,7 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
     const p=row.field_path;
     if(!eligible(row))continue;
     let proof=null;
-    if(row.kind==="date"&&issuerProof&&ctx.country_status!=="conflict"&&ctx.date_order===expectedOrder&&row.format===expectedOrder&&
+    if(row.kind==="date"&&(issuerProof||contextualIssuer&&["merchant_city","currency"].every(k=>samePage(k,p)))&&ctx.country_status!=="conflict"&&ctx.date_order===expectedOrder&&row.format===expectedOrder&&
       canonicalDate(doc[p]).status==="ambiguous"&&clear(p,doc[p])&&
       !trusted.some(r=>r.field_path===p&&(r.date_layout||r.weekday_marker))&&
       ctx.evidence_paths.some(k=>samePage(k,p))&&
@@ -2480,7 +2488,7 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
         const m=String(doc[k]).trim().match(/^(\d{1,2})([./-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
         return m&&(expectedOrder==="DMY"?+m[3]>12:+m[1]>12);
       })){
-      proof="ai_date_order_corroborated_by_issuer";
+      proof=issuerProof?"ai_date_order_corroborated_by_issuer":"ai_date_order_corroborated_by_local_context";
     }else if(row.kind==="number"&&/^lines\[\d+\]\.(quantity|unit_price)$/.test(p)&&type==="invoice"){
       const m=p.match(/^lines\[(\d+)\]\.(quantity|unit_price)$/),i=+m[1],key=m[2],line=doc.lines?.[i];
       const cur=canonicalCurrency(doc.currency).value;
