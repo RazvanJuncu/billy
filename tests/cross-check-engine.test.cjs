@@ -552,7 +552,7 @@ test("Explicit taxi note recovery does not claim independent visual verification
 });
 
 test("Semantic shadow retains raw evidence, recognizes ambiguous numbers and dates, and does not change normalization",()=>{
-  const doc={supplier_name:"Synthetic PFA",supplier_tax_id:"39584746",merchant_city:"SUCEAVA",currency:"LEI",issue_date:"03-12-26",trip_distance_km:"12,682",trip_duration_minutes:"33:32",lines:[{quantity:"1.000",unit_price:"3,50",gross_amount:"3,50"}]};
+  const doc={supplier_name:"Synthetic PFA",supplier_tax_id:"39584746",merchant_city:"SUCEAVA",currency:"LEI",issue_date:"03-12-26",trip_distance_km:"12,682",trip_duration_minutes:"33:32",grand_total:"3,50",lines:[{quantity:"1.000",unit_price:"3,50",gross_amount:"3,50"}]};
   const region=(field_path,transcription)=>({field_path,transcription,page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
   const regions=["supplier_name","supplier_tax_id","merchant_city","issue_date","trip_distance_km","trip_duration_minutes"].map(k=>region(k,doc[k]));
   regions.push(region("lines[0].quantity","1.000"));
