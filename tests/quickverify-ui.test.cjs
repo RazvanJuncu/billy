@@ -478,3 +478,39 @@ test("Editing a receipt does not turn a server payment conflict into a confirmed
   find("ramp-confirm").click();
   assert.equal(find("ramp-attachment-status").textContent,"Payment conflict · edits pending approval");
 });
+
+test("Original drawer starts collapsed, toggles without resetting the active Jar editor",()=>{
+  const {window,find,segment,sourceDraft}=simulate();
+  const handle=find("ramp-source-handle"),evidence=find("ramp-evidence");
+  assert.equal(evidence.hidden,true);
+  assert.equal(handle.attrs["aria-expanded"],"false");
+  segment("invoice_number").click();
+  find("ramp-edit").click();
+  find("ramp-field-input").value="INV-88";
+  handle.click();
+  assert.equal(evidence.hidden,false);
+  assert.equal(handle.attrs["aria-expanded"],"true");
+  assert.equal(find("ramp-field-input").value,"INV-88");
+  handle.click();
+  assert.equal(evidence.hidden,true);
+  assert.equal(find("ramp-field-input").value,"INV-88");
+  find("ramp-confirm").click();
+  assert.equal(sourceDraft.invoice_number,"INV-88");
+  assert.deepEqual([...window.BillyReview.rampAudit().manual_confirmations],["invoice_number"]);
+});
+test("Original drawer supports horizontal drag and suppresses duplicate click",()=>{
+  const {find}=simulate();
+  const handle=find("ramp-source-handle"),evidence=find("ramp-evidence");
+  const pointer=(type,x,y=10)=>handle.dispatchEvent({type,pointerId:1,button:0,clientX:x,clientY:y,preventDefault(){}});
+  pointer("pointerdown",20);pointer("pointerup",90);
+  assert.equal(evidence.hidden,false);
+  handle.dispatchEvent({type:"click",detail:1});
+  assert.equal(evidence.hidden,false);
+  pointer("pointerdown",90);pointer("pointerup",20);
+  assert.equal(evidence.hidden,true);
+  handle.dispatchEvent({type:"click",detail:1});
+  assert.equal(evidence.hidden,true);
+  pointer("pointerdown",20);pointer("pointerup",22);
+  handle.click();
+  assert.equal(evidence.hidden,false);
+});
