@@ -2504,6 +2504,16 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
     if(normalized.fields[p]?.resolution===hint.resolution&&normalized.fields[p]?.value===hint.value)
       audit.applied.push({field_path:p,resolution:hint.resolution,value:hint.value});
   }
+  // Explicit supplier declaration is distinct from a zero-rated supply.
+  const vat=audit.candidates.find(r=>r.kind==="vat_treatment"&&r.field_path==="fiscal_disclaimer"&&r.status==="compatible"&&r.interpreted==="supplier_not_vat_registered");
+  if(type==="invoice"&&vat&&!operatorVerified.has("fiscal_disclaimer")&&
+    !normalized.values.vat_document_treatment&&clear("fiscal_disclaimer",doc.fiscal_disclaimer)&&
+    clear("vat_total",doc.vat_total)&&canonicalNumber(doc.vat_total).value===0&&
+    ![doc.tax_rate,...(doc.lines||[]).map(r=>r.vat_rate)].some(v=>typeof v==="string"&&canonicalNumber(v.replace(/\s*%$/,"")).value>0)&&
+    !(doc.lines||[]).some(r=>canonicalNumber(r.vat_amount).value>0)){
+    normalized.values.vat_document_treatment=vat.interpreted;
+    audit.applied.push({field_path:"fiscal_disclaimer",value:vat.interpreted,resolution:"ai_explicit_non_vat_declaration_and_zero_vat"});
+  }
   if(issuerProof&&ctx.country_status!=="conflict")normalized.issuer_context={country,source:ctx.country_status==="printed_match"?"printed":"ai_inferred_corroborated",evidence_paths:ctx.evidence_paths};
   return {normalized,audit};
 }
@@ -2511,7 +2521,7 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
 // source; stale or human-corrected readings cannot be applied at approval.
 function storedSemanticInputs(source,doc,operatorVerified=new Set()){
   const audit=source.review_metadata?.semantic_shadow;
-  if(!audit||audit.status!=="complete")return {context:null,candidates:[],scope:null};
+  if(!audit||audit.status!=="complete")return {context:null,candidates:null,scope:null};
   const value=(d,p)=>{const m=p.match(/^lines\[(\d+)\]\.([a-z_]+)$/);return m?d.lines?.[+m[1]]?.[m[2]]:d[p];};
   const context=audit.context;
   const contextChanged=(context?.evidence_paths||[]).some(p=>operatorVerified.has(p)||!sameApprovalEvidence(value(doc,p),value(source.extracted_data,p)));
@@ -2519,6 +2529,32 @@ function storedSemanticInputs(source,doc,operatorVerified=new Set()){
     sameApprovalEvidence(value(doc,r.field_path),value(source.extracted_data,r.field_path)))
     .map(r=>({field_path:r.field_path,kind:r.kind,raw:value(source.extracted_data,r.field_path),value:typeof r.interpreted==="number"?String(Math.round(r.interpreted*1e9)/1e9):r.interpreted,format:r.format,unit:r.unit}));
   return {context:contextChanged?null:context,candidates,scope:source.review_metadata?.semantic_scope||null};
+}
+function staleSemanticProof(source,checked,operatorVerified=new Set()){
+  const applied=(source.review_metadata?.semantic_shadow?.applied||[]).filter(r=>!operatorVerified.has(r.field_path));
+  if(!applied.length)return null;
+  const proofDoc=JSON.parse(JSON.stringify(checked));
+  const read=(doc,p)=>{const m=p.match(/^lines\[(\d+)\]\.([a-z_]+)$/);return m?doc.lines?.[+m[1]]?.[m[2]]:doc[p];};
+  for(const row of applied){
+    const p=row.field_path,original=read(source.extracted_data,p),current=read(checked,p);
+    if(!sameApprovalEvidence(current,original)){
+      const canonical=typeof row.value==="number"?/^[+-]?\d+(?:\.\d+)?$/.test(String(current??""))&&Number(current)===row.value:
+        p!=="fiscal_disclaimer"&&current===row.value;
+      if(!canonical)return p;
+    }
+    const m=p.match(/^lines\[(\d+)\]\.([a-z_]+)$/);
+    if(m){if(!proofDoc.lines?.[+m[1]])return p;proofDoc.lines[+m[1]][m[2]]=original;}
+    else proofDoc[p]=original;
+  }
+  const semantic=storedSemanticInputs(source,proofDoc,operatorVerified);
+  const {normalized}=semanticNormalizedDocument(proofDoc,source.document_type,source.review_metadata?.classification?.profile,
+    source.regions_data||[],source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context,
+    semantic.context,semantic.candidates,semantic.scope,operatorVerified);
+  for(const row of applied){
+    const current=row.field_path==="fiscal_disclaimer"?normalized.values?.vat_document_treatment:normalized.fields?.[row.field_path]?.value;
+    if(current!==row.value||normalized.issues.some(i=>i.field_path===row.field_path&&i.requires_review!==false))return row.field_path;
+  }
+  return null;
 }
 function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null,semanticHints={}){
   const fields={},values={},issues=[],line_items=[];
@@ -5981,6 +6017,8 @@ async function approve(req,principal){
       crossContext.report.hierarchical_arbitration={...finalDecision,operator_verified:true,operator_verified_path:path};
     }
   }
+  const staleSemantic=staleSemanticProof(source,checked,new Set([...operatorVerified,...familyApplied.map(p=>p.field_path)]));
+  if(staleSemantic)return error("Semantic interpretation evidence changed. Verify "+staleSemantic+" before approval.",409);
   const semantic=storedSemanticInputs(source,checked,operatorVerified);
   const {normalized:approvedNormalized,audit:approvedSemanticAudit}=semanticNormalizedDocument(checked,data.document_type,
     source.review_metadata?.classification?.profile,(source.regions_data||[]).filter(r=>!DATE_FIELDS.has(r.field_path)||!operatorVerified.has(r.field_path)),source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context,semantic.context,semantic.candidates,semantic.scope,operatorVerified);
