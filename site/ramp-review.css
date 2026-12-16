@@ -256,19 +256,19 @@
    of the Jar by sitting above it. The review remains content-height. */
 .ramp-review-workspace{position:relative;min-width:0;width:100%}
 .ramp-review-workspace[data-source-open="false"]>.ramp-ui{margin:0 auto}
-.ramp-review-workspace[data-source-open="true"]{display:flex;align-items:flex-start;gap:14px}
+.ramp-review-workspace[data-source-open="true"]{display:flex;align-items:flex-start;gap:28px}
 .ramp-review-workspace[data-source-open="true"]>.ramp-ui{flex:1 1 0;min-width:0;margin:0 auto}
 .ramp-review-workspace>.ramp-evidence{flex:0 1 43%;min-width:0;max-width:none;margin:0;padding:0;background:transparent}
 .ramp-review-workspace>.ramp-evidence .review-visual{margin:0;padding:12px;background:#1a1c1e}
 .ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:min(76dvh,900px)}
 .ramp-review-workspace>.ramp-evidence .review-sheet-image img,
 .ramp-review-workspace>.ramp-evidence .review-sheet-image canvas{max-height:none}
-.ramp-source-handle{position:absolute;z-index:2;left:-19px;top:50%;transform:translateY(-50%);display:grid;place-items:center;min-width:20px;width:20px;min-height:44px;height:44px;padding:0!important;border:0!important;border-radius:6px!important;background:#222426!important;color:#aeb3b7!important;cursor:ew-resize;touch-action:none;user-select:none;box-shadow:none!important}
+.ramp-source-handle{position:absolute;z-index:2;left:-19px;top:88px;transform:none;display:grid;place-items:center;min-width:20px;width:20px;min-height:44px;height:44px;padding:0!important;border:0!important;border-radius:6px!important;background:#222426!important;color:#aeb3b7!important;cursor:ew-resize;touch-action:none;user-select:none;box-shadow:none!important}
 .ramp-source-handle:hover,.ramp-source-handle:focus-visible{background:#303235!important;color:#f0f1f2!important}
 .ramp-source-handle:focus-visible{outline:2px solid #aeb9c4;outline-offset:2px}
 .ramp-source-grip{display:block;width:7px;height:7px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:rotate(45deg);margin-left:-3px}
 .ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(225deg);margin-left:3px}
-.ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{left:calc(43% - 3px)}
+.ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{left:calc(43% + 4px)}
 body[data-billy-screen="review"] .result-body:has(.ramp-review-workspace){flex:0 1 auto;min-height:0!important}
 body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){min-height:0}
 @media(min-width:901px){
@@ -277,8 +277,37 @@ body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){m
 @media(max-width:900px){
  .ramp-review-workspace[data-source-open="true"]{flex-direction:column;gap:8px}
  .ramp-review-workspace>.ramp-evidence,.ramp-review-workspace>.ramp-ui{width:100%;flex:auto}
- .ramp-review-workspace>.ramp-source-handle,.ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{position:relative;left:auto;top:auto;transform:none;width:44px;height:24px;min-height:24px;margin:0 auto 2px;cursor:ns-resize}
+ .ramp-review-workspace>.ramp-source-handle,.ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{position:relative;order:-1;left:auto;top:auto;transform:none;width:44px;height:24px;min-height:24px;margin:0 auto 2px;cursor:ns-resize}
  .ramp-source-handle .ramp-source-grip{transform:rotate(135deg);margin:0 0 3px}
  .ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(-45deg);margin:3px 0 0}
  .ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:55dvh}
+}
+
+/* Original viewer: compact toolbar, clean page, optional evidence diagnostics.
+   Scope these rules to the Jar drawer, leaving other evidence views untouched. */
+.ramp-evidence .review-visual[data-viewer="compact"]{padding:0;background:transparent;border-radius:10px;min-width:0}
+.ramp-viewer-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0 12px}
+.ramp-viewer-title{font-size:13px;font-weight:650;color:#eceef0;white-space:nowrap}
+.ramp-viewer-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ramp-viewer-tools .review-evidence-pages{gap:4px;margin:0;padding:0}
+.ramp-viewer-tools .review-evidence-pages button,.ramp-viewer-control{background:transparent!important;color:#b8bbc0!important;border:0!important;border-radius:6px!important;padding:5px 8px!important;min-height:30px;font-size:11px;font-weight:550;box-shadow:none!important;cursor:pointer}
+.ramp-viewer-tools .review-evidence-pages button:not(:disabled):hover,.ramp-viewer-control:hover,.ramp-viewer-control[aria-pressed="true"]{background:#2b2e31!important;color:#f1f2f3!important}
+.ramp-viewer-tools .review-evidence-pages:has(button:disabled):not(:has(button:not(:disabled))) button{display:none}
+.ramp-viewer-tools .review-page-count{white-space:nowrap;color:#a8acb1;font-size:11px;padding:0 4px}
+.ramp-evidence .review-visual[data-viewer="compact"] .review-preview-scroll{padding:0;background:#0b0c0d;border-radius:7px;max-height:min(65dvh,780px);text-align:left;overflow:auto;scrollbar-width:thin}
+.ramp-evidence .review-visual[data-viewer="compact"] .review-sheet{display:block;width:100%;max-width:none;line-height:0}
+.ramp-evidence .review-visual[data-viewer="compact"] .review-sheet-image img,
+.ramp-evidence .review-visual[data-viewer="compact"] .review-sheet-image canvas{width:100%;max-width:none;max-height:none;height:auto;margin:0}
+.ramp-evidence .review-visual[data-viewer="compact"][data-zoom="enlarged"] .review-sheet{width:150%}
+.ramp-evidence .review-visual[data-viewer="compact"][data-highlights="false"] .review-sheet-markers{display:none}
+.ramp-viewer-note{font-size:10px;color:#a0a4a8;margin:8px 0 0;line-height:1.45}
+.ramp-evidence .review-visual[data-viewer="compact"] .review-preview-status:empty{display:none}
+.ramp-viewer-diagnostics{margin-top:8px;color:#a6aab0;font-size:11px}
+.ramp-viewer-diagnostics summary{cursor:pointer;padding:7px 0;outline-offset:3px}
+.ramp-viewer-diagnostics .review-visual-heading{margin-top:6px}
+.ramp-viewer-diagnostics .review-region-list{max-height:240px;overflow:auto;scrollbar-width:thin}
+.ramp-viewer-diagnostics .review-region-row{background:#1c1e20}
+@media(max-width:900px){
+ .ramp-evidence .review-visual[data-viewer="compact"] .review-preview-scroll{max-height:55dvh}
+ .ramp-viewer-toolbar{padding-top:2px}
 }
