@@ -623,7 +623,7 @@ test("Hybrid normalization uses corroborated issuer context and jointly reconcil
   const source={document_type:"invoice",extracted_data:doc,regions_data:regions,translation_metadata:{source_language:"fr"},review_metadata:{classification:{profile:"generic_invoice"},semantic_shadow:audit,semantic_scope:scope}};
   assert.equal(ctx.staleSemantic(source,doc),null);
   assert.equal(ctx.staleSemantic(source,{...doc,issue_date:"2026-03-12"}),"issue_date");
-  assert.equal(ctx.staleSemantic(source,{...doc,merchant_city:"OTHER CITY"}),"issue_date");
+  assert.equal(ctx.staleSemantic(source,{...doc,merchant_city:"OTHER CITY"}),null);
   assert.equal(ctx.staleSemantic(source,{...doc,issue_date:"2026-12-03"}),null);
   assert.equal(ctx.staleSemantic(source,{...doc,issue_date:"2026-03-12"},new Set(["issue_date"])),null);
   const replay=ctx.storedSemantic(source,doc);
@@ -631,7 +631,7 @@ test("Hybrid normalization uses corroborated issuer context and jointly reconcil
   const changed={...doc,issue_date:"2026-03-12"};
   const manual=new Set(["issue_date"]),manualInput=ctx.storedSemantic(source,changed,manual);
   assert.equal(ctx.hybrid(changed,"invoice","generic_invoice",regions,"fr",null,manualInput.context,manualInput.candidates,manualInput.scope,manual).normalized.values.issue_date,"2026-03-12");
-  assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions,"fr",null,{...context,issuer_country:"US"},candidates,scope).normalized.fields.issue_date.status,"ambiguous");
+  assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions,"fr",null,{...context,issuer_country:"US"},candidates,scope).normalized.values.issue_date,"2026-12-03");
   const badFare={...doc,grand_total:"9,50",lines:[{...doc.lines[0],gross_amount:"9,50"}]};
   assert.equal(ctx.hybrid(badFare,"invoice","generic_invoice",regions,"fr",null,context,candidates,scope).normalized.fields["lines[0].quantity"].status,"ambiguous");
 });
@@ -648,7 +648,7 @@ test("Explicit non-VAT registration remains separate from zero-rating and is not
   assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions.slice(1),"en",null,null,candidates,null).normalized.values.vat_document_treatment,undefined);
 });
 
-test("Clearly localized semantic dates use converging issuer context; other compatible readings remain suggestions",()=>{
+test("Gemini date order needs no issuer corroboration; numeric readings retain independent proof requirements",()=>{
   const doc={supplier_name:"Synthetic restaurant SRL",merchant_city:"SUCEAVA",currency:"LEI",issue_date:"03/12/2026",payment_date:"03/12/2026",grand_total:"1.500"};
   const r=(field_path)=>({field_path,transcription:doc[field_path],page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
   const regions=Object.keys(doc).map(r);
@@ -661,7 +661,7 @@ test("Clearly localized semantic dates use converging issuer context; other comp
   for(const p of ["issue_date","payment_date"]){
     assert.equal(normalized.fields[p].status,"normalized");
     assert.equal(normalized.fields[p].value,"2026-12-03");
-    assert.equal(normalized.fields[p].resolution,"ai_date_order_corroborated_by_local_context");
+    assert.equal(normalized.fields[p].resolution,"ai_date_order_normalized");
     assert.equal(normalized.issues.some(i=>i.field_path===p&&i.requires_review!==false),false);
     assert.equal(normalized.values[p],"2026-12-03");
   }
@@ -669,25 +669,38 @@ test("Clearly localized semantic dates use converging issuer context; other comp
   assert.equal(normalized.values.grand_total,undefined);
   assert.equal(audit.applied.length,2);
   assert.equal(JSON.stringify(doc),original);
-  assert.equal(run({...context,date_order:"MDY"}).normalized.fields.issue_date.value,null);
-  assert.equal(run({...context,evidence_paths:["currency"]}).normalized.fields.issue_date.value,null);
+  assert.equal(run({...context,date_order:"MDY"}).normalized.fields.issue_date.value,"2026-12-03");
+  assert.equal(run({...context,evidence_paths:["currency"]}).normalized.fields.issue_date.value,"2026-12-03");
   assert.equal(run(context,candidates,regions.filter(r=>r.field_path!=="issue_date")).normalized.fields.issue_date.value,null);
   assert.equal(run(context,candidates,regions,new Set(["issue_date"])).normalized.fields.issue_date.value,null);
-  assert.equal(run(context,candidates,regions,new Set(),"en").normalized.fields.issue_date.value,null);
+  assert.equal(run(context,candidates,regions,new Set(),"en").normalized.fields.issue_date.value,"2026-12-03");
   const otherPage=regions.map(r=>r.field_path==="currency"?{...r,page:2}:r);
-  assert.equal(run(context,candidates,otherPage).normalized.fields.issue_date.value,null);
+  assert.equal(run(context,candidates,otherPage).normalized.fields.issue_date.value,"2026-12-03");
   const foreign={...doc,currency:"USD"};
-  assert.equal(run(context,candidates,regions.map(r=>r.field_path==="currency"?{...r,transcription:"USD"}:r),new Set(),"ro",foreign).normalized.fields.issue_date.value,null);
+  assert.equal(run(context,candidates,regions.map(r=>r.field_path==="currency"?{...r,transcription:"USD"}:r),new Set(),"ro",foreign).normalized.fields.issue_date.value,"2026-12-03");
   const duplicate={...candidates[0],format:"MDY",value:"2026-03-12"};
   assert.equal(run(context,[...candidates,duplicate]).normalized.fields.issue_date.value,null);
   const wrongLanguage=run(context,candidates,regions,new Set(),"en").normalized.fields.issue_date;
-  assert.equal(wrongLanguage.suggested_value,"2026-12-03");
+  assert.equal(wrongLanguage.value,"2026-12-03");
+  // 029: no printed city, issuer country or address; only the date is relevant.
+  const taxi={issue_date:"03-12-26",currency:"LEI",fiscal_disclaimer:"<<NEPLATITOR TVA>>",grand_total:"77,14",trip_duration_minutes:"30:37"};
+  const taxiRegions=Object.keys(taxi).map(field_path=>({...r(field_path),transcription:taxi[field_path]}));
+  const taxiDate={field_path:"issue_date",kind:"date",raw:taxi.issue_date,value:"2026-12-03",format:"DMY",unit:null};
+  const taxiContext={issuer_country:"RO",country_basis:"inferred",date_order:"DMY",evidence_paths:["fiscal_disclaimer"]};
+  const taxiRun=(items=[taxiDate],context=taxiContext)=>ctx.hybrid(taxi,"invoice","taxi_receipt",taxiRegions,"ro",null,context,items,null);
+  assert.equal(taxiRun().normalized.values.issue_date,"2026-12-03");
+  assert.equal(taxiRun([taxiDate],null).normalized.values.issue_date,"2026-12-03");
+  assert.equal(taxiRun().normalized.fields.trip_duration_minutes.status,"ambiguous");
+  assert.equal(taxiRun().normalized.values.grand_total,77.14);
+  assert.equal(taxiRun([{...taxiDate,value:"2026-12-04"}]).normalized.fields.issue_date.status,"ambiguous");
+  assert.equal(taxiRun([{...taxiDate,raw:"04-12-26"}]).normalized.fields.issue_date.status,"ambiguous");
+  assert.equal(taxiRun([{...taxiDate,value:"2026-03-12",format:"MDY"}]).normalized.values.issue_date,"2026-03-12");
   const stored={document_type:"invoice",extracted_data:doc,regions_data:regions,translation_metadata:{source_language:"ro"},review_metadata:{classification:{profile:"payment_slip"},semantic_shadow:audit}};
   const replay=ctx.storedSemantic(stored,doc);
   assert.equal(run(replay.context,replay.candidates).normalized.fields.issue_date.value,"2026-12-03");
   assert.equal(ctx.staleSemantic(stored,doc),null);
-  assert.equal(ctx.staleSemantic(stored,{...doc,merchant_city:"OTHER CITY"}),"issue_date");
-  assert.equal(ctx.staleSemantic(stored,{...doc,currency:"USD"}),"issue_date");
+  assert.equal(ctx.staleSemantic(stored,{...doc,merchant_city:"OTHER CITY"}),null);
+  assert.equal(ctx.staleSemantic(stored,{...doc,currency:"USD"}),null);
 });
 
 
