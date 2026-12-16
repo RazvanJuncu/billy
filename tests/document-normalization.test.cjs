@@ -9,7 +9,7 @@ function normalizer(){
   const b=edge.indexOf("function validate(doc,type",a);
   assert.ok(a>0&&b>a,"Normalization engine block exists");
   const sandbox={};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","site/airport-intelligence.js"),"utf8")+edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;this.sameDay=fuelSameDayDate;this.words=fuelWords;",sandbox);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"..","site/airport-intelligence.js"),"utf8")+edge.slice(a,b)+"\nthis.convert=normalizeDocument;this.number=canonicalNumber;this.currency=canonicalCurrency;this.date=canonicalDate;this.unit=canonicalUnit;this.register=canonicalRegistration;this.sameDay=fuelSameDayDate;this.words=fuelWords;this.postalInputs=regionalPostalInputs;this.postalMatch=regionalPostalMatch;",sandbox);
   return sandbox;
 }
 const parsed=n=>normalizer().number(n);
@@ -654,4 +654,41 @@ test("Printed serial preserves leading zeroes only with matching certificate ide
  assert.equal(convert({...doc,handwritten_entries:[{...doc.handwritten_entries[0],transcription:"118701"}]}).status,"needs_review");
  assert.equal(convert({...doc,release_number:"118701"}).status,"needs_review");
  assert.equal(convert(doc,[]).values.release_number,"118700");
+});
+
+test("Regional date order requires matching issuer, clear city and postcode and independent lookup",()=>{
+  const n=normalizer();
+  const doc={issue_date:"02/12/2026",supplier_tax_id:"03005160993",merchant_city:"GENOVA",merchant_postcode:"16154",currency:"EUR",notes:["Document heading: DOCUMENTO COMMERCIALE di vendita o prestazione","Fiscal heading visibility: clear"]};
+  const evidence=["issue_date","supplier_tax_id","merchant_city","merchant_postcode"].map(field_path=>({field_path,transcription:doc[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+  const context={source:"api.zippopotam.us",country:"IT",postcode:"16154",observed_city:"GENOVA",official_city:"Genova"};
+  const convert=(d=doc,r=evidence,c=context,lang="it")=>n.convert(d,"invoice","crew_expense_receipt",r,lang,c);
+  assert.equal(convert().values.issue_date,"2026-12-02");
+  assert.equal(convert().fields.issue_date.resolution,"corroborated_issuer_postcode_date_order");
+  assert.equal(convert().fields.issue_date.raw,doc.issue_date);
+  assert.equal(convert(doc,evidence,null).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,evidence,{...context,official_city:"Roma"}).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,evidence,{...context,country:"US"}).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,evidence.filter(r=>r.field_path!=="supplier_tax_id")).fields.issue_date.status,"ambiguous");
+  assert.equal(convert({...doc,notes:[]}).fields.issue_date.status,"ambiguous");
+  const invalid="03005160994";
+  assert.equal(convert({...doc,supplier_tax_id:invalid},evidence.map(r=>r.field_path==="supplier_tax_id"?{...r,transcription:invalid}:r)).fields.issue_date.status,"ambiguous");
+  assert.equal(convert(doc,evidence,context,"en").fields.issue_date.status,"ambiguous");
+  const input=n.postalInputs(doc,evidence,"it");
+  assert.equal(n.postalMatch(input,{"country abbreviation":"IT","post code":"16154",places:[{"place name":"Genova"}]}),"Genova");
+  assert.equal(n.postalMatch(input,{"country abbreviation":"IT","post code":"16154",places:[{"place name":"Other city"}]}),null);
+  const german={issue_date:"02/12/2026",supplier_tax_id:"DE123456789",merchant_city:"Berlin",merchant_postcode:"10115"};
+  const germanEvidence=Object.entries(german).map(([field_path,transcription])=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+  assert.equal(n.convert(german,"invoice","generic_invoice",germanEvidence,"de",{source:"api.zippopotam.us",country:"DE",postcode:"10115",observed_city:"Berlin",official_city:"Berlin"}).values.issue_date,"2026-12-02");
+});
+test("A receipt reference recovered from notes requires operator verification and never becomes a POS reference",()=>{
+  const slice=(a,b)=>edge.slice(edge.indexOf(a),edge.indexOf(b));
+  const candidate=vm.runInNewContext(slice("function fiscalNoteValue(","function italianDomesticVatChecksum(")+slice("function safeRecoveredText(","function mergeCompletenessReadings(")+slice("function receiptReferenceNoteCandidate(","function receiptLineNoteCandidates(")+"\nreceiptReferenceNoteCandidate;");
+  const doc={notes:["Document heading: DOCUMENTO COMMERCIALE di vendita o prestazione","Fiscal heading visibility: clear","Document reference label: DOCUMENTO N.","Document reference: 0363-0064"]};
+  assert.equal(candidate(doc,"crew_expense_receipt")[0].reason,"labelled_note_candidate");
+  assert.equal(doc.invoice_number,"0363-0064");
+  const conflicting={notes:[...doc.notes,"Document reference: 0363-0065"]};
+  assert.equal(candidate(conflicting,"crew_expense_receipt").length,0);
+  assert.equal(candidate({notes:doc.notes,transaction_reference:"0363-0064"},"crew_expense_receipt").length,0);
+  assert.equal(candidate({notes:doc.notes},"handling_invoice").length,0);
+  assert.equal(candidate({notes:doc.notes.map(x=>x.startsWith("Document heading:")?"Document heading: Pro forma invoice":x)},"crew_expense_receipt").length,0);
 });
