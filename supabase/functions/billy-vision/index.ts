@@ -3479,6 +3479,31 @@ function attachHierarchicalIntelligence(doc,type,profile,legacy,regions){
   return legacy;
 }
 
+// Receipt context is advisory and source-bound. Never rewrite printed totals or
+// turn a separate payment into a second expense.
+function receiptMinor(value){
+  const n=canonicalNumber(value);
+  if(n.status!=="ok"||!Number.isFinite(n.value)||Math.abs(n.value)>1e8)return null;
+  const cents=Math.round(n.value*100);
+  return Math.abs(n.value*100-cents)<1e-5?cents:null;
+}
+function receiptTaxContext(doc,regions=[]){
+  const currency=canonicalCurrency(doc?.currency).value;
+  if(!["EUR","RON","USD","CHF","GBP","CAD","AUD","PLN","CZK","RSD","MDL","BGN","TRY"].includes(currency))return null;
+  const rows=doc.lines||[],total=receiptMinor(doc.grand_total),subtotal=receiptMinor(doc.subtotal),vat=receiptMinor(doc.vat_total);
+  if(!rows.length||rows.length>200||total===null||total<=0||subtotal!==total||vat===null||vat<=0||vat>=total)return null;
+  const money=(raw)=>{const unit=printedAmountCurrency(raw);return !unit||unit===currency?receiptMinor(raw):null;};
+  if([doc.grand_total,doc.subtotal,doc.vat_total].some(v=>money(v)===null))return null;
+  const gross=rows.map(r=>money(r.gross_amount));
+  if(gross.some(v=>v===null||v<0)||gross.reduce((a,b)=>a+b,0)!==total)return null;
+  const label=String(doc.vat_summary_treatment??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase().replace(/\s+/g," ");
+  const explicit=/^(?:vat included|vat inclusive|includes vat|including vat|tax included|tva inclus(?:a)?|tva comprise|iva incluido|iva inclusa|inkl\.? mwst\.?|mwst\.? enthalten)$/i.test(label);
+  const supported=explicit&&["grand_total","subtotal","vat_total","vat_summary_treatment","currency"].every(k=>dateEvidenceClear(regions,k,doc[k]))&&
+    rows.every((r,i)=>dateEvidenceClear(regions,"lines["+i+"].gross_amount",r.gross_amount));
+  return {status:supported?"source_supported":"needs_review",currency,printed_subtotal_minor:subtotal,document_total_minor:total,
+    reported_vat_minor:vat,net_base_minor:supported?total-vat:null,
+    basis:supported?"explicit_localized_tax_inclusion_and_gross_sum":"equal_subtotal_total_and_gross_sum_without_verified_inclusion_label"};
+}
 function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   const checks=[],warnings=[];
   const number=v=>{const n=canonicalNumber(v).value;return typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<1e12?n:null;};
@@ -10061,31 +10086,6 @@ function attachedMerchantCorroboration(parent,child){
   const a=tokens(parent),b=tokens(child);
   const shared=[...a].filter(v=>b.has(v));
   return shared.length>=2?{status:"supporting_token_overlap",matched_token_count:shared.length}:{status:"not_established",matched_token_count:shared.length};
-}
-// Receipt context is advisory and source-bound. Never rewrite printed totals or
-// turn a separate payment into a second expense.
-function receiptMinor(value){
-  const n=canonicalNumber(value);
-  if(n.status!=="ok"||!Number.isFinite(n.value)||Math.abs(n.value)>1e8)return null;
-  const cents=Math.round(n.value*100);
-  return Math.abs(n.value*100-cents)<1e-5?cents:null;
-}
-function receiptTaxContext(doc,regions=[]){
-  const currency=canonicalCurrency(doc?.currency).value;
-  if(!["EUR","RON","USD","CHF","GBP","CAD","AUD","PLN","CZK","RSD","MDL","BGN","TRY"].includes(currency))return null;
-  const rows=doc.lines||[],total=receiptMinor(doc.grand_total),subtotal=receiptMinor(doc.subtotal),vat=receiptMinor(doc.vat_total);
-  if(!rows.length||rows.length>200||total===null||total<=0||subtotal!==total||vat===null||vat<=0||vat>=total)return null;
-  const money=(raw)=>{const unit=printedAmountCurrency(raw);return !unit||unit===currency?receiptMinor(raw):null;};
-  if([doc.grand_total,doc.subtotal,doc.vat_total].some(v=>money(v)===null))return null;
-  const gross=rows.map(r=>money(r.gross_amount));
-  if(gross.some(v=>v===null||v<0)||gross.reduce((a,b)=>a+b,0)!==total)return null;
-  const label=String(doc.vat_summary_treatment??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase().replace(/\s+/g," ");
-  const explicit=/^(?:vat included|vat inclusive|includes vat|including vat|tax included|tva inclus(?:a)?|tva comprise|iva incluido|iva inclusa|inkl\.? mwst\.?|mwst\.? enthalten)$/i.test(label);
-  const supported=explicit&&["grand_total","subtotal","vat_total","vat_summary_treatment","currency"].every(k=>dateEvidenceClear(regions,k,doc[k]))&&
-    rows.every((r,i)=>dateEvidenceClear(regions,"lines["+i+"].gross_amount",r.gross_amount));
-  return {status:supported?"source_supported":"needs_review",currency,printed_subtotal_minor:subtotal,document_total_minor:total,
-    reported_vat_minor:vat,net_base_minor:supported?total-vat:null,
-    basis:supported?"explicit_localized_tax_inclusion_and_gross_sum":"equal_subtotal_total_and_gross_sum_without_verified_inclusion_label"};
 }
 function receiptGratuityOffer(doc,regions,total,currency){
   const raw=String(doc.gratuity_offer??"").trim();
