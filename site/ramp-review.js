@@ -49,7 +49,7 @@
     city_tax_receipt:{property_name:"Property",guest_name:"Guest",stay_start:"Stay from",
       stay_end:"Stay to",night_count:"Taxable nights",tax_rate:"Tax rate"},
     catering_bill:{service_date:"Service date",delivery_location:"Delivery location",
-      flight_number:"Flight",aircraft_registration:"Registration",service_reference:"Service reference",meal_count:"Meals"},
+      flight_number:"Flight",aircraft_registration:"Registration",service_reference:"Service reference",meal_count:"Meals",gratuity_offer:"Printed gratuity option"},
     hotel_bill:{guest_name:"Guest",check_in_date:"Check-in",check_out_date:"Check-out",
       number_of_nights:"Nights",booking_reference:"Booking #",property_city:"City"},
     pax_gifts_receipt:{service_date:"Purchase date",gift_description:"Gift description",
@@ -58,11 +58,12 @@
       vehicle_registration:"Vehicle",service_date:"Parking date"},
     crew_expense_receipt:{service_date:"Expense date",expense_purpose:"Purpose",
       crew_member:"Crew member",aircraft_registration:"Registration",
-      flight_number:"Flight",payment_method:"Payment method"},
+      flight_number:"Flight",payment_method:"Payment method",gratuity_offer:"Printed gratuity option"},
     aircraft_supplies_invoice:{aircraft_registration:"Registration",part_number:"Part number",
       purchase_order_number:"Purchase order",service_date:"Purchase date"},
     public_transport_ticket:{ticket_reference:"Ticket reference",route_from:"From",route_to:"To",route_via:"Via",ticket_valid_from:"Valid from (local)",ticket_valid_until:"Valid until (local)",travel_class:"Travel class",fare_type:"Fare type",transport_mode:"Transport mode",journey_type:"Journey type",tax_rate:"VAT rate",pickup_city:"Origin city",dropoff_city:"Destination city",pickup_country:"Origin country (printed)",dropoff_country:"Destination country (printed)"},
     other_expense:{service_date:"Expense date",expense_purpose:"Purpose",payment_method:"Payment method"},
+    generic_invoice:{gratuity_offer:"Printed gratuity option"},generic_receipt:{gratuity_offer:"Printed gratuity option"},
     generic_document:{service_reference:"Supporting reference",aircraft_registration:"Registration",aircraft_type:"Aircraft type",airport_icao:"Airport",service_date:"Service date",arrival_datetime:"Arrival (printed time)",departure_datetime:"Departure (printed time)",aircraft_mtow:"Printed MTOW",aircraft_reported_weight:"Reported weight"},
     payment_slip:{supplier_name:"Merchant",issue_date:"Transaction date",transaction_time:"Transaction time (local)",authorization_code:"Authorization code",transaction_reference:"Transaction reference",terminal_id:"Terminal ID",merchant_city:"Merchant city",merchant_postcode:"Postcode",merchant_country:"Country (printed)",merchant_identifier:"Merchant identifier"}
   };
@@ -582,6 +583,43 @@
         }
         row.append(meta);section.append(row);
       }
+    }
+    const receiptPayment=result.receipt_payment_context,receiptTax=result.receipt_tax_context;
+    if(receiptPayment||receiptTax){
+      const ctx=create("details","ramp-attachment-row ramp-relationship");
+      const header=create("summary","ramp-attachment-header ramp-relationship-header");
+      header.append(create("span","ramp-attachment-title","Receipt & payment context"));
+      const status=create("span","ramp-attachment-status ramp-attachment-attention","Review only");
+      header.append(status);ctx.append(header);
+      const content=create("div","ramp-relationship-content");
+      const fmt=(minor,currency)=>Number.isSafeInteger(minor)&&/^[A-Z]{3}$/.test(currency||"")?
+        new Intl.NumberFormat(undefined,{style:"currency",currency}).format(minor/100):"Unverified";
+      const summary=create("div","ramp-operational-summary");
+      const line=(label,value)=>{const item=create("div","ramp-operational-line");
+        item.append(create("span","ramp-operational-label",label),create("span","ramp-operational-value",value));summary.append(item);};
+      if(receiptPayment){
+        const p=receiptPayment;
+        line("Printed bill",fmt(p.document_total_minor,p.currency));
+        line("POS amount",fmt(p.payment_total_minor,p.currency));
+        if(p.gratuity)line(p.gratuity.status==="printed_option_matches"?"Printed tip option matches":"Unverified difference",
+          fmt(p.gratuity.amount_minor,p.currency)+" · "+p.gratuity.rate_percent+"%");
+        else if(p.difference_minor!==0)line("Difference",fmt(p.difference_minor,p.currency));
+        line("Payment match",p.status==="conflict"?"Conflict":p.status==="proposed"?"Proposed · confirm":"Needs review");
+        if(p.payment_date_raw)line("POS date",p.payment_date_normalized||p.payment_date_raw+" · verify format");
+        for(const hint of p.context_suggestions||[])line(hint.field_path==="payment_date"?"Suggested payment date":"Suggested merchant city",String(hint.value)+" · from POS");
+      }
+      if(receiptTax){
+        line("Reported VAT",fmt(receiptTax.reported_vat_minor,receiptTax.currency));
+        line("VAT treatment",receiptTax.status==="source_supported"?"Printed VAT inclusion corroborated":"Equal subtotal and total · verify VAT inclusion");
+        if(receiptTax.net_base_minor!==null)line("Calculated pre-tax amount",fmt(receiptTax.net_base_minor,receiptTax.currency));
+      }
+      content.append(summary,create("p","ramp-attachment-context","Read-only evidence from saved extraction. Confirm against the originals; this does not change the bill total, approve a payment, or add an expense."));
+      ctx.append(content);relationships.append(ctx);
+      attachmentRefresh.push(()=>{
+        const edited=["grand_total","subtotal","vat_total","vat_summary_treatment","gratuity_offer","payment_amount","currency","supplier_name","commercial_brand","merchant_city","issue_date","payment_date","payment_method","transaction_type","transaction_status"].some(k=>String(doc[k]??"")!==String(source[k]??""))||JSON.stringify(doc.lines||[])!==JSON.stringify(source.lines||[]);
+        content.hidden=edited;
+        status.textContent=edited?"Saved evidence changed · reopen to recalculate":"Review only";
+      });
     }
     for(const estimate of result.supporting_estimates||[]){
       const row=create("details","ramp-attachment-row ramp-relationship");
