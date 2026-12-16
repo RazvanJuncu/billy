@@ -2438,14 +2438,97 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
   }
   return report;
 }
-function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null){
+function semanticNormalizedDocument(doc,type,profile,regions,language,postalContext,context,candidates,scope,operatorVerified=new Set()){
+  const baseline=normalizeDocument(doc,type,profile,regions,language,postalContext);
+  const audit=semanticShadow(doc,regions,context,candidates,baseline,language,scope?.blocked===true,scope);
+  audit.mode="hybrid";audit.applied=[];
+  if(audit.status!=="complete")return {normalized:baseline,audit};
+  const excluded=scope?.excluded||[];
+  const trusted=regions.filter(r=>!operatorVerified.has(r.field_path)&&!regions.some(s=>s.field_path===r.field_path&&excluded.length&&!evidenceOutsideOverlay(s.box_2d,excluded)));
+  const clear=(path,value)=>dateEvidenceClear(trusted,path,value)&&trusted.filter(r=>r.field_path===path).every(r=>evidenceBoxValid(r.box_2d)&&Number.isInteger(r.page)&&r.page>0);
+  const samePage=(a,b)=>trusted.some(x=>x.field_path===a&&trusted.some(y=>y.field_path===b&&y.page===x.page));
+  const ctx=audit.context,country=ctx?.issuer_country;
+  const localLanguages={RO:["ro"],FR:["fr"],DE:["de"],AT:["de"],IT:["it"],ES:["es"],PT:["pt"],NL:["nl"],BE:["fr","nl","de"],CH:["fr","de","it"],GB:["en"],IE:["en","ga"],US:["en"],AU:["en"],NZ:["en"]};
+  const expectedOrder=country==="US"?"MDY":Object.hasOwn(localLanguages,country||"")?"DMY":null;
+  const tax=taxIdAssessment(doc.supplier_tax_id);
+  const issuerProof=ctx?.country_status==="printed_match"||
+    (ctx?.country_status==="context_candidate"&&ctx.evidence_paths.includes("supplier_tax_id")&&clear("supplier_tax_id",doc.supplier_tax_id)&&
+      ["format_valid","checksum_valid"].includes(tax.status)&&tax.country===country&&
+      ctx.evidence_paths.includes("merchant_city")&&clear("merchant_city",doc.merchant_city)&&
+      localLanguages[country]?.includes(String(language??"").split("-")[0]));
+  const hints={};
+  const numberOptions=(raw)=>{
+    const parsed=canonicalNumber(raw);
+    if(parsed.status==="ok")return [parsed.value];
+    const m=String(raw??"").trim().match(/^([1-9]\d{0,2})[.,](\d{3})$/);
+    return parsed.status==="ambiguous"&&m?[Number(m[1]+"."+m[2]),Number(m[1]+m[2])]:[];
+  };
+  const eligible=(row)=>row.status==="compatible"&&!operatorVerified.has(row.field_path)&&baseline.fields?.[row.field_path]?.status==="ambiguous"&&
+    baseline.issues.filter(i=>i.field_path===row.field_path).every(i=>i.code==="ambiguous");
+  for(const row of audit.candidates){
+    const p=row.field_path;
+    if(!eligible(row))continue;
+    let proof=null;
+    if(row.kind==="date"&&issuerProof&&ctx.country_status!=="conflict"&&ctx.date_order===expectedOrder&&row.format===expectedOrder&&
+      canonicalDate(doc[p]).status==="ambiguous"&&clear(p,doc[p])&&
+      !trusted.some(r=>r.field_path===p&&(r.date_layout||r.weekday_marker))&&
+      ctx.evidence_paths.some(k=>samePage(k,p))&&
+      ![...DATE_FIELDS].some(k=>{
+        if(!clear(k,doc[k])||k===p)return false;
+        const m=String(doc[k]).trim().match(/^(\d{1,2})([./-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
+        return m&&(expectedOrder==="DMY"?+m[3]>12:+m[1]>12);
+      })){
+      proof="ai_date_order_corroborated_by_issuer";
+    }else if(row.kind==="number"&&/^lines\[\d+\]\.(quantity|unit_price)$/.test(p)&&type==="invoice"){
+      const m=p.match(/^lines\[(\d+)\]\.(quantity|unit_price)$/),i=+m[1],key=m[2],line=doc.lines?.[i];
+      const cur=canonicalCurrency(doc.currency).value;
+      if(line&&cur&&["quantity","unit_price"].every(k=>clear("lines["+i+"]."+k,line[k]))&&
+        ![line.unit_price,line.net_amount,line.gross_amount].some(v=>printedAmountCurrency(v)&&printedAmountCurrency(v)!==cur)){
+        const q=numberOptions(line.quantity),price=numberOptions(line.unit_price);
+        let target=null;
+        if(clear("lines["+i+"].net_amount",line.net_amount))target=canonicalNumber(line.net_amount).value;
+        else if(clear("lines["+i+"].gross_amount",line.gross_amount)&&clear("grand_total",doc.grand_total)&&
+          doc.lines.every((r,j)=>clear("lines["+j+"].gross_amount",r.gross_amount)&&canonicalNumber(r.gross_amount).value!==null&&
+            !/\b(?:discount|rebate|remise|rabais|sconto|rabatt|reducere)\b/i.test(String(r.description??"")))&&
+          Math.abs(doc.lines.reduce((a,r)=>a+canonicalNumber(r.gross_amount).value,0)-canonicalNumber(doc.grand_total).value)<.005)
+          target=canonicalNumber(line.gross_amount).value;
+        const matching=q.flatMap(quantity=>price.map(unit_price=>({quantity,unit_price}))).filter(v=>target!==null&&target>0&&v.quantity>0&&v.unit_price>0&&Math.abs(v.quantity*v.unit_price-target)<.005000001);
+        const unique=[...new Set(matching.map(v=>v[key]))];
+        if(unique.length===1&&unique[0]===row.interpreted)proof="ai_numeric_interpretation_reconciled_line_arithmetic";
+      }
+    }
+    if(proof)hints[p]={value:row.interpreted,status:"ok",resolution:proof};
+  }
+  const normalized=Object.keys(hints).length?normalizeDocument(doc,type,profile,regions,language,postalContext,hints):baseline;
+  for(const [p,hint] of Object.entries(hints)){
+    if(normalized.fields[p]?.resolution===hint.resolution&&normalized.fields[p]?.value===hint.value)
+      audit.applied.push({field_path:p,resolution:hint.resolution,value:hint.value});
+  }
+  if(issuerProof&&ctx.country_status!=="conflict")normalized.issuer_context={country,source:ctx.country_status==="printed_match"?"printed":"ai_inferred_corroborated",evidence_paths:ctx.evidence_paths};
+  return {normalized,audit};
+}
+// Reconstruct only sanitized candidates from server-stored audit and original
+// source; stale or human-corrected readings cannot be applied at approval.
+function storedSemanticInputs(source,doc,operatorVerified=new Set()){
+  const audit=source.review_metadata?.semantic_shadow;
+  if(!audit||audit.status!=="complete")return {context:null,candidates:[],scope:null};
+  const value=(d,p)=>{const m=p.match(/^lines\[(\d+)\]\.([a-z_]+)$/);return m?d.lines?.[+m[1]]?.[m[2]]:d[p];};
+  const context=audit.context;
+  const contextChanged=(context?.evidence_paths||[]).some(p=>operatorVerified.has(p)||!sameApprovalEvidence(value(doc,p),value(source.extracted_data,p)));
+  const candidates=(audit.candidates||[]).filter(r=>r.status!=="rejected"&&r.interpreted!==null&&!operatorVerified.has(r.field_path)&&
+    sameApprovalEvidence(value(doc,r.field_path),value(source.extracted_data,r.field_path)))
+    .map(r=>({field_path:r.field_path,kind:r.kind,raw:value(source.extracted_data,r.field_path),value:typeof r.interpreted==="number"?String(Math.round(r.interpreted*1e9)/1e9):r.interpreted,format:r.format,unit:r.unit}));
+  return {context:contextChanged?null:context,candidates,scope:source.review_metadata?.semantic_scope||null};
+}
+function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null,semanticHints={}){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
     if(issues.length<100)issues.push({field_path:path,code,message});
   };
   const add=(path,raw,parse)=>{
     if(raw===null||raw===undefined||String(raw).trim()==="")return;
-    const result=parse(raw);
+    const base=parse(raw);
+    const result=base.status==="ambiguous"&&Object.hasOwn(semanticHints,path)?semanticHints[path]:base;
     const item={raw:String(raw),value:result.value??null,
       status:result.status==="ok"?(String(raw).trim()===String(result.value)?"unchanged":"normalized"):result.status};
     if(result.unit)item.unit=result.unit;
@@ -2775,6 +2858,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       if(name==="unit_price"&&parsed.status==="ambiguous")
         parsed=resolveLineUnitPrice(raw,currency)||parsed;
       const path="lines["+i+"]."+name;
+      if(parsed.status==="ambiguous"&&Object.hasOwn(semanticHints,path))parsed=semanticHints[path];
       if(parsed.status==="ok"){
         item.values[name]=MONETARY_FIELDS.has(name)?
           {value:parsed.value,currency:parsed.currency||currency,
@@ -5112,7 +5196,8 @@ async function runReviewVerification(req,principal){
     const audit=await loadCrossCheckAudit(principal,id);
     const checkContext={evidence:audit.evidence};
     const warnings=validate(source.extracted_data,source.document_type,verifiedRegions,profile,checkContext);
-    const normalized=normalizeDocument(source.extracted_data,source.document_type,profile,verifiedRegions,source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context);
+    const semantic=storedSemanticInputs(source,source.extracted_data);
+    const {normalized}=semanticNormalizedDocument(source.extracted_data,source.document_type,profile,verifiedRegions,source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context,semantic.context,semantic.candidates,semantic.scope);
     const confirmed=reviewVerifiedPaths(source.extracted_data,accepted,warnings,normalized,external,plan);
     const dateSuggestions=updates.filter(u=>plan.date_paths.includes(u.field_path)&&u.verified_date!==source.extracted_data[u.field_path])
       .map(u=>({field_path:u.field_path,verified_date:u.verified_date}));
@@ -5487,9 +5572,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
   for(const item of semanticCorrections.filter(c=>c.reason==="labelled_note_candidate"))warnings.push("Needs verification: "+item.field_path+" — Recovered from explicitly labelled extraction notes; confirm against the source.");
   for(const recovered of completenessAudit.recovered.filter(r=>String(fields[r.field_path]??"").trim()))warnings.push("Needs verification: "+recovered.field_path+" — "+(recovered.role==="context_candidate"?"Visible candidate; confirm what the number represents.":"Recovered by independent missing-field audit; confirm against the source."));
   const postalContext=await resolvePostalDateContext(fields,regions,translation?.source_language);
-  const normalized=normalizeDocument(fields,type,profile,regions,translation?.source_language,postalContext);
   const semanticScope=semanticEvidenceScope(classification,nestedPrimary,excludedNested,nestedHint,backgroundChildren);
-  const semanticAudit=semanticShadow(fields,regions,semanticContext,semanticCandidates,normalized,translation?.source_language,semanticScope.blocked,semanticScope);
+  const {normalized,audit:semanticAudit}=semanticNormalizedDocument(fields,type,profile,regions,translation?.source_language,postalContext,semanticContext,semanticCandidates,semanticScope);
   for(const row of taxVisualReview.readings||[]){
     const target=normalized.fields[row.field_path];
     if(!target)continue;
@@ -5540,7 +5624,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     review_metadata:{classification,extraction_profile_version:type==="fuel_release"?"2.1":profile==="payment_slip"?"1.4":"1.2",external_checks:externalChecks,completeness_audit:completenessAudit,invoice_evidence_audit:invoiceEvidenceAudit,tax_id_review:{visual:taxVisualReview,company:taxCompanyReview},
       card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(fields,regions)},
       normalization:{version:NORMALIZATION_VERSION,extracted:normalized,...(postalContext?{postal_date_context:postalContext}:{})},
-      semantic_shadow:semanticAudit,
+      semantic_shadow:semanticAudit,semantic_scope:semanticScope,
       date_visual_corrections:dateVisualCorrections,semantic_corrections:semanticCorrections,fleet_assessment:fleetAssessment,confidence_arbitration:arbitration,
       ...(reviewPlan?{review_verification_plan:reviewPlan}:{}),
       inference:timing.snapshot().inference,
@@ -5897,8 +5981,9 @@ async function approve(req,principal){
       crossContext.report.hierarchical_arbitration={...finalDecision,operator_verified:true,operator_verified_path:path};
     }
   }
-  const approvedNormalized=normalizeDocument(checked,data.document_type,
-    source.review_metadata?.classification?.profile,(source.regions_data||[]).filter(r=>!DATE_FIELDS.has(r.field_path)||!operatorVerified.has(r.field_path)),source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context);
+  const semantic=storedSemanticInputs(source,checked,operatorVerified);
+  const {normalized:approvedNormalized,audit:approvedSemanticAudit}=semanticNormalizedDocument(checked,data.document_type,
+    source.review_metadata?.classification?.profile,(source.regions_data||[]).filter(r=>!DATE_FIELDS.has(r.field_path)||!operatorVerified.has(r.field_path)),source.translation_metadata?.source_language,source.review_metadata?.normalization?.postal_date_context,semantic.context,semantic.candidates,semantic.scope,operatorVerified);
   for(const proof of familyApplied){
     const field=approvedNormalized.fields?.[proof.field_path];
     if(!field||approvedNormalized.values?.[proof.field_path]!==proof.value)
@@ -6004,6 +6089,7 @@ async function approve(req,principal){
     approved_fleet_assessment:finalFleet?{...finalFleet,operator_verified:operatorVerified.has("aircraft_registration")}:null,
     normalization:{...(source.review_metadata?.normalization||{}),version:NORMALIZATION_VERSION,
       approved:approvedNormalized},
+    approved_semantic_audit:approvedSemanticAudit,
     family_date_resolution:familyApplied,
     ...(confidenceAudit?{confidence_engine:confidenceAudit}:{})
   };
