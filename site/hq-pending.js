@@ -99,41 +99,204 @@
       };
       if(data.status==="failed")overlay.append(button("Retry processing",()=>void submit({action:"retry"})));
       if(data.attention_kind==="layout"&&data.classification?.multiple_documents_visible===true&&["image/jpeg","image/png"].includes(data.source_mime)){
-        const editor=el("section");
-        editor.style.cssText="display:grid;gap:8px;max-width:680px";
-        const frame=el("div");frame.style.cssText="position:relative;display:table;margin:auto;max-width:100%";
-        preview.replaceWith(frame);frame.append(preview);
-        preview.style.cssText="display:block;width:auto;max-width:min(76vw,680px);height:auto;max-height:48vh;";
-        const boxes=(data.classification.documents||[]).slice(0,4).map(b=>({...b}));
-        const rows=el("div");rows.style.cssText="display:grid;gap:8px;";
-        const paint=()=>{
-          frame.querySelectorAll("[data-paper-boundary]").forEach(n=>n.remove());
-          boxes.forEach((b,i)=>{
-            const rect=el("div",String(i+1));rect.dataset.paperBoundary="1";
-            rect.style.cssText="position:absolute;pointer-events:none;border:2px solid #61d9aa;color:#fff;text-shadow:0 1px 3px #000;box-sizing:border-box;font-weight:700;left:"+b.x1/10+"%;top:"+b.y1/10+"%;width:"+(b.x2-b.x1)/10+"%;height:"+(b.y2-b.y1)/10+"%;";
-            frame.append(rect);
-          });
+        // Keep the HQ split contract unchanged: all boxes are in original-image
+        // coordinates (0–1000), and no extraction starts until explicit confirmation.
+        const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
+        const keys=["x1","y1","x2","y2"],minimum=80;
+        const valid=b=>b&&keys.every(k=>Number.isFinite(b[k])&&b[k]>=0&&b[k]<=1000)&&b.x2-b.x1>=minimum&&b.y2-b.y1>=minimum;
+        let boxes=(Array.isArray(data.classification.documents)?data.classification.documents:[]).slice(0,4)
+          .map(b=>({...b,...Object.fromEntries(keys.map(k=>[k,b[k]==null?NaN:Math.round(Number(b[k]))]))})).filter(valid);
+        let selected=boxes.length?0:-1,mode=boxes.length?"select":"draw",zoom=1,drag=null,busy=false;
+        const past=[],future=[];
+        const snapshot=()=>boxes.map(b=>({...b}));
+        const remember=before=>{past.push(before);if(past.length>40)past.shift();future.length=0;};
+        const restore=(from,to)=>{
+          if(drag||busy||!from.length)return;
+          to.push(snapshot());boxes=from.pop();selected=boxes.length?Math.min(Math.max(0,selected),boxes.length-1):-1;
+          mode=boxes.length?"select":"draw";render();
         };
-        const rebuild=()=>{
-          rows.replaceChildren();
+        const editor=el("section","", "billy-multi-content");
+        editor.style.cssText="padding:0;gap:12px;overflow:visible";
+        overlay.classList.add("billy-multi-panel");
+        overlay.style.cssText="width:min(1100px,96vw);max-width:96vw;max-height:94dvh;padding:18px;overflow:auto;box-sizing:border-box";
+        heading.textContent="Document boundaries";
+        const detail=el("p",data.filename,"billy-multi-hint");detail.style.textAlign="left";
+        heading.after(detail);
+        const toolbar=el("div");
+        toolbar.style.cssText="display:flex;flex-wrap:wrap;align-items:center;gap:6px";
+        const tool=(label,fn)=>{const b=button(label,fn);b.classList.add("billy-multi-add");return b;};
+        const setMode=m=>{if(drag||busy)return;mode=m;render();};
+        const select=tool("Select",()=>setMode("select"));
+        const draw=tool("+ Draw paper",()=>setMode("draw"));
+        const pan=tool("Pan",()=>setMode("pan"));
+        const undo=tool("Undo",()=>restore(past,future)),redo=tool("Redo",()=>restore(future,past));
+        const zoomOut=tool("−",()=>changeZoom(-.25)),zoomIn=tool("+",()=>changeZoom(.25)),fit=tool("Fit",()=>{zoom=1;sizeScene();render();});
+        zoomOut.setAttribute("aria-label","Zoom out");zoomIn.setAttribute("aria-label","Zoom in");
+        const zoomText=el("span","100%","billy-multi-hint");
+        toolbar.append(select,draw,pan,undo,redo,zoomOut,zoomText,zoomIn,fit);
+        const workspace=el("div");
+        workspace.style.cssText="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start";
+        const viewport=el("div");
+        viewport.style.cssText="flex:3 1 420px;min-width:0;height:min(56dvh,620px);min-height:180px;overflow:auto;padding:12px;box-sizing:border-box;background:#292c30;border-radius:9px;overscroll-behavior:contain;touch-action:none";
+        const scene=el("div","","billy-multi-scene");
+        scene.style.cssText="position:relative;display:block;width:max-content;max-width:none;margin:auto;touch-action:none;user-select:none";
+        preview.replaceWith(editor);scene.append(preview);viewport.append(scene);
+        preview.draggable=false;preview.classList.add("billy-multi-image");
+        preview.style.cssText="display:block;width:auto;height:auto;max-width:none;max-height:none;pointer-events:none";
+        preview.alt="Original photo for document separation";
+        const side=el("div");side.style.cssText="flex:1 1 180px;min-width:0;display:grid;gap:8px";
+        const count=el("strong"),list=el("div","","billy-multi-list");
+        const hint=el("p","","billy-multi-hint");hint.style.textAlign="left";
+        const warning=el("p","","billy-multi-hint");warning.style.cssText="text-align:left;color:#f0c879;margin:0";warning.setAttribute("role","status");
+        const confirm=button("Confirm boundaries and process",async()=>{
+          if(busy||drag||boxes.length<2||!boxes.every(valid))return;
+          busy=true;render();
+          try{await submit({action:"split_photo",boxes:snapshot(),confirmed:true});}
+          finally{busy=false;if(overlay.isConnected)render();}
+        });
+        confirm.classList.add("billy-multi-use");
+        side.append(count,list,hint,warning);workspace.append(viewport,side);
+        editor.append(toolbar,workspace,confirm);
+        // Keep request errors and Close after the editor.
+        const sizeScene=()=>{
+          if(!preview.naturalWidth||!preview.naturalHeight)return;
+          const ratio=Math.min(Math.max(1,viewport.clientWidth-24)/preview.naturalWidth,Math.max(1,viewport.clientHeight-24)/preview.naturalHeight);
+          preview.style.width=Math.max(1,Math.round(preview.naturalWidth*ratio*zoom))+"px";
+        };
+        function changeZoom(delta){if(drag||busy)return;zoom=clamp(zoom+delta,1,3);sizeScene();render();}
+        const observer=typeof ResizeObserver==="function"?new ResizeObserver(sizeScene):null;
+        observer?.observe(viewport);
+        preview.addEventListener("load",()=>{sizeScene();render();});
+        if(preview.complete)sizeScene();
+        const point=e=>{
+          const r=preview.getBoundingClientRect();
+          return {x:Math.round(clamp((e.clientX-r.left)/Math.max(1,r.width)*1000,0,1000)),y:Math.round(clamp((e.clientY-r.top)/Math.max(1,r.height)*1000,0,1000))};
+        };
+        const position=(node,b)=>Object.assign(node.style,{left:b.x1/10+"%",top:b.y1/10+"%",width:(b.x2-b.x1)/10+"%",height:(b.y2-b.y1)/10+"%"});
+        const intersect=(a,b)=>Math.max(0,Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1))*Math.max(0,Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1));
+        const overlap=()=>boxes.some((b,i)=>boxes.slice(i+1).some(a=>intersect(a,b)>0));
+        const remove=i=>{
+          if(busy||drag)return;
+          remember(snapshot());boxes.splice(i,1);selected=boxes.length?Math.min(i,boxes.length-1):-1;
+          if(!boxes.length)mode="draw";render();
+        };
+        function paint(){
+          scene.querySelectorAll("[data-paper-boundary]").forEach(n=>n.remove());
           boxes.forEach((b,i)=>{
-            const row=el("div");row.style.cssText="display:flex;gap:6px;align-items:center;flex-wrap:wrap";
-            row.append(el("strong",(i+1)+". "+String(b.label||"Paper").replaceAll("_"," ")));
-            for(const [key,name] of [["x1","Left"],["y1","Top"],["x2","Right"],["y2","Bottom"]]){
-              const label=el("label",name+" ");const input=el("input");
-              input.type="number";input.min="0";input.max="1000";input.step="1";input.value=b[key];input.style.width="64px";
-              input.setAttribute("aria-label","Paper "+(i+1)+" "+name);
-              input.addEventListener("input",()=>{b[key]=input.value===""?NaN:Number(input.value);paint();});
-              label.append(input);row.append(label);
+            const rect=el("div","","billy-multi-rect");rect.dataset.paperBoundary=String(i);
+            const active=i===selected;
+            rect.style.cssText="border:2px solid "+(active?"#61d9aa":"#d4d7da")+";background:transparent;cursor:"+(mode==="draw"?"crosshair":mode==="pan"?"grab":"move")+";z-index:"+(active?2:1);
+            position(rect,b);
+            const label=el("span",String(i+1),"billy-multi-rect-label");
+            if(active)label.style.background="#61d9aa";
+            rect.append(label);
+            if(active&&mode==="select")for(const edge of ["nw","n","ne","w","e","sw","s","se"]){
+              const handle=el("span","","billy-multi-handle");
+              handle.dataset.handle=edge;handle.setAttribute("aria-hidden","true");
+              const horizontal=edge.includes("w")?"left:-7px":edge.includes("e")?"right:-7px":"left:calc(50% - 7px)";
+              const vertical=edge.includes("n")?"top:-7px":edge.includes("s")?"bottom:-7px":"top:calc(50% - 7px)";
+              const cursor=edge==="n"||edge==="s"?"ns-resize":edge==="w"||edge==="e"?"ew-resize":edge==="nw"||edge==="se"?"nwse-resize":"nesw-resize";
+              handle.style.cssText="width:14px;height:14px;box-sizing:border-box;background:#61d9aa;border:2px solid #17191b;border-radius:3px;cursor:"+cursor+";"+horizontal+";"+vertical;
+              rect.append(handle);
             }
-            row.append(button("Remove",()=>{boxes.splice(i,1);rebuild();}));rows.append(row);
+            scene.append(rect);
           });
-          paint();
+        }
+        function render(){
+          paint();list.replaceChildren();
+          count.textContent=boxes.length+" / 4 papers";
+          boxes.forEach((b,i)=>{
+            const row=el("div","","billy-multi-row");
+            if(i===selected)row.style.background="#303b37";
+            const pick=tool("Paper "+(i+1),()=>{if(!busy&&!drag){selected=i;mode="select";render();list.querySelectorAll("button")[i*2]?.focus();}});
+            pick.setAttribute("aria-pressed",String(i===selected));pick.style.flex="1";pick.style.textAlign="left";
+            const del=el("button","×","billy-multi-remove");del.type="button";del.setAttribute("aria-label","Remove paper "+(i+1));del.addEventListener("click",()=>remove(i));
+            pick.addEventListener("keydown",e=>{
+              if(busy||drag||!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key))return;
+              e.preventDefault();const before=snapshot(),step=10;
+              const dx=e.key==="ArrowLeft"?-step:e.key==="ArrowRight"?step:0;
+              const dy=e.key==="ArrowUp"?-step:e.key==="ArrowDown"?step:0;
+              if(e.shiftKey){b.x2=clamp(b.x2+dx,b.x1+minimum,1000);b.y2=clamp(b.y2+dy,b.y1+minimum,1000);}
+              else{const x=clamp(dx,-b.x1,1000-b.x2),y=clamp(dy,-b.y1,1000-b.y2);b.x1+=x;b.x2+=x;b.y1+=y;b.y2+=y;}
+              if(keys.some(k=>b[k]!==before[i][k]))remember(before);
+              render();list.querySelectorAll("button")[i*2]?.focus();
+            });
+            pick.disabled=del.disabled=busy;row.append(pick,del);list.append(row);
+          });
+          for(const [b,m] of [[select,"select"],[draw,"draw"],[pan,"pan"]]){
+            b.setAttribute("aria-pressed",String(mode===m));b.style.setProperty("background",mode===m?"#ededed":"#2c2f32","important");b.style.setProperty("color",mode===m?"#161718":"#f4f4f4","important");
+            b.disabled=busy||(m==="draw"&&boxes.length>=4);
+          }
+          scene.style.cursor=mode==="draw"?"crosshair":mode==="pan"?"grab":"default";
+          viewport.style.cursor=mode==="pan"?"grab":"";
+          hint.textContent=mode==="draw"?"Drag from one corner of a paper to the opposite corner.":mode==="pan"?"Drag to move around the photo.":"Select a paper, then drag to move or resize it. Arrow keys move; Shift + arrows resize.";
+          warning.textContent=overlap()?"Some paper boundaries overlap. Adjust them if possible before processing.":boxes.length<2?"Draw at least two complete papers.":"Check that each paper is fully inside its own box.";
+          undo.disabled=busy||!past.length;redo.disabled=busy||!future.length;
+          zoomIn.disabled=busy||zoom>=3;zoomOut.disabled=fit.disabled=busy||zoom<=1;
+          zoomText.textContent=Math.round(zoom*100)+"%";
+          confirm.disabled=busy||!!drag||boxes.length<2||!boxes.every(valid)||!preview.naturalWidth;
+          confirm.textContent=busy?"Submitting…":"Confirm boundaries and process";
+        }
+        viewport.addEventListener("pointerdown",e=>{
+          if(busy||drag||e.button!==0||!preview.naturalWidth)return;
+          if(mode==="pan"){
+            e.preventDefault();drag={kind:"pan",id:e.pointerId,x:e.clientX,y:e.clientY,left:viewport.scrollLeft,top:viewport.scrollTop};
+          }else{
+            if(!scene.contains(e.target))return;
+            const p=point(e),before=snapshot();
+            if(mode==="draw"){
+              if(boxes.length>=4)return;
+              boxes.push({label:"Paper",x1:p.x,y1:p.y,x2:p.x,y2:p.y});selected=boxes.length-1;
+              drag={kind:"draw",id:e.pointerId,p,before,index:selected};
+            }else{
+              const target=e.target.closest("[data-paper-boundary]");
+              if(!target){selected=-1;render();return;}
+              selected=Number(target.dataset.paperBoundary);
+              drag={kind:e.target.dataset.handle||"move",id:e.pointerId,p,before,index:selected};
+            }
+            e.preventDefault();render();
+          }
+          viewport.setPointerCapture(e.pointerId);
+        });
+        viewport.addEventListener("pointermove",e=>{
+          if(!drag||drag.id!==e.pointerId)return;
+          if(drag.kind==="pan"){
+            viewport.scrollLeft=drag.left+drag.x-e.clientX;viewport.scrollTop=drag.top+drag.y-e.clientY;return;
+          }
+          const p=point(e),dx=p.x-drag.p.x,dy=p.y-drag.p.y,i=drag.index;
+          if(drag.kind==="draw"){
+            Object.assign(boxes[i],{x1:Math.min(p.x,drag.p.x),x2:Math.max(p.x,drag.p.x),y1:Math.min(p.y,drag.p.y),y2:Math.max(p.y,drag.p.y)});
+          }else{
+            const b=drag.before[i],n={...b};
+            if(drag.kind==="move"){
+              const x=clamp(dx,-b.x1,1000-b.x2),y=clamp(dy,-b.y1,1000-b.y2);n.x1+=x;n.x2+=x;n.y1+=y;n.y2+=y;
+            }else{
+              if(drag.kind.includes("w"))n.x1=clamp(b.x1+dx,0,b.x2-minimum);
+              if(drag.kind.includes("e"))n.x2=clamp(b.x2+dx,b.x1+minimum,1000);
+              if(drag.kind.includes("n"))n.y1=clamp(b.y1+dy,0,b.y2-minimum);
+              if(drag.kind.includes("s"))n.y2=clamp(b.y2+dy,b.y1+minimum,1000);
+            }
+            boxes[i]=n;
+          }
+          const rect=scene.querySelector('[data-paper-boundary="'+i+'"]');if(rect)position(rect,boxes[i]);
+        });
+        const finish=(e,cancelled)=>{
+          if(!drag||drag.id!==e.pointerId)return;
+          const d=drag;drag=null;
+          if(d.kind!=="pan"){
+            if(cancelled||!valid(boxes[d.index])){boxes=d.before;selected=boxes.length?Math.min(d.index,boxes.length-1):-1;}
+            else if(d.kind==="draw"||keys.some(k=>boxes[d.index][k]!==d.before[d.index][k])){
+              remember(d.before);if(d.kind==="draw")mode="select";
+            }
+          }
+          if(viewport.hasPointerCapture(e.pointerId))viewport.releasePointerCapture(e.pointerId);
+          render();
         };
-        editor.append(el("p","Confirm every full paper is inside its own box. Coordinates are relative to the image (0–1000). Do not split overlapping papers here."),rows,
-          button("Add paper",()=>{if(boxes.length<4){boxes.push({label:"Paper",x1:100,y1:100,x2:500,y2:500});rebuild();}}),
-          button("Confirm boundaries and process",()=>void submit({action:"split_photo",boxes,confirmed:true})));
-        overlay.append(editor);rebuild();
+        viewport.addEventListener("pointerup",e=>finish(e,false));
+        viewport.addEventListener("pointercancel",e=>finish(e,true));
+        viewport.addEventListener("lostpointercapture",e=>finish(e,true));
+        overlay.addEventListener("close",()=>observer?.disconnect(),{once:true});
+        render();
       }
       if(data.attention_kind==="classification"&&data.classification?.multiple_documents_visible===false){
         const profiles=document.getElementById("simpleManualProfile").cloneNode(true);
