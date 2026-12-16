@@ -91,8 +91,7 @@
   function open(record){
     if(!record||!record.id)return;
     close();
-    collapsedPanes.clear();
-    collapsedPanes.add("source");collapsedPanes.add("settings");
+    collapsedPanes.clear(); // Saved preview opens with both side panes expanded.
     previousFocus=document.activeElement;
     const doc=record.reviewed_data||record.extracted_data||{};
     const classification=record.review_metadata?.classification||{};
