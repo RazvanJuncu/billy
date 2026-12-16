@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const edge=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-vision/index.ts"),"utf8");
 const ctx={};
 vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
-  "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;this.taxiNotes=taxiFiscalNoteCandidates;",ctx);
+  "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;this.taxiNotes=taxiFiscalNoteCandidates;this.semantic=semanticShadow;",ctx);
 const invoice={currency:"RON",subtotal:"200.00",vat_total:"42.00",grand_total:"242.00",aircraft_registration:"YR-ABC",flight_number:"ABC123",service_date:"07.11.2026",lines:[{description:"Synthetic handling",quantity:"1",unit_price:"200.00",net_amount:"200.00",vat_rate:"21%",vat_amount:"42.00"}]};
 const item=(role,value,page=2,currency=null,target_currency=null,line_index=null)=>({role,value,page,currency,target_currency,line_index,box_2d:[1,1,2,2]});
 const evidence=[item("aircraft_registration","YR-ABC",1),item("aircraft_registration","YR ABC",2),item("flight_number","ABC123",1),item("flight_number","ABC123",2),item("service_date","07.11.2026",1),item("service_date","07.11.2026",2),item("period_start","01.11.2026",1),item("period_end","20.11.2026",1),item("exchange_rate","5.00",1,"EUR","RON"),item("foreign_line_net","40.00",1,"EUR",null,0),item("handling_basic","30.00",2,"EUR"),item("handling_additional_total","10.00",2,"EUR"),item("handling_total","40.00",2,"EUR",null,0),item("airport_landing","0",2,"EUR"),item("airport_lighting","0",2,"EUR"),item("airport_passenger","0",2,"EUR"),item("airport_security","0",2,"EUR"),item("airport_parking","0",2,"EUR"),item("airport_total","0",2,"EUR"),item("charge_note_grand_total","48.40",2,"EUR")];
@@ -548,4 +548,32 @@ test("Explicit taxi note recovery does not claim independent visual verification
   const conflict={notes:["NR.AUTO SU-78-TDH","NR.AUTO B-123-ABC"]};
   assert.equal(ctx.taxiNotes(conflict,"taxi_receipt").length,0);
   assert.equal(ctx.taxiNotes({notes:doc.notes},"handling_invoice").length,0);
+});
+
+test("Semantic shadow retains raw evidence, recognizes ambiguous numbers and dates, and does not change normalization",()=>{
+  const doc={supplier_name:"Synthetic PFA",supplier_tax_id:"39584746",merchant_city:"SUCEAVA",currency:"LEI",issue_date:"03-12-26",trip_distance_km:"12,682",trip_duration_minutes:"33:32",lines:[{quantity:"1.000",unit_price:"3,50",gross_amount:"3,50"}]};
+  const region=(field_path,transcription)=>({field_path,transcription,page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const regions=["supplier_name","supplier_tax_id","merchant_city","issue_date","trip_distance_km","trip_duration_minutes"].map(k=>region(k,doc[k]));
+  regions.push(region("lines[0].quantity","1.000"));
+  const context={issuer_country:"RO",country_basis:"inferred",date_order:"DMY",decimal_separator:",",thousands_separator:".",evidence_paths:["supplier_name","merchant_city","supplier_tax_id"]};
+  const item=(field_path,kind,raw,value,format,unit=null)=>({field_path,kind,raw,value,format,unit});
+  const candidates=[item("issue_date","date","03-12-26","2026-12-03","DMY"),item("trip_distance_km","number","12,682","12.682","decimal_comma","km"),item("trip_duration_minutes","duration","33:32","33.533333","MM:SS","min"),item("lines[0].quantity","number","1.000","1","decimal_dot")];
+  const norm=ctx.normalize(doc,"invoice","taxi_receipt",regions,"ro"),before=JSON.stringify(norm),original=JSON.stringify(doc);
+  const audit=ctx.semantic(doc,regions,context,candidates,norm,"ro");
+  assert.equal(audit.context.country_status,"context_candidate");
+  assert.equal(audit.candidates.length,4);
+  assert.equal(audit.candidates[0].status,"compatible");
+  assert.equal(audit.candidates[1].interpreted,12.682);
+  assert.ok(Math.abs(audit.candidates[2].interpreted-(33+32/60))<1e-8);
+  assert.equal(audit.candidates[3].status,"agree");
+  assert.equal(JSON.stringify(norm),before);
+  assert.equal(JSON.stringify(doc),original);
+  assert.equal(ctx.semantic(doc,regions,context,candidates,norm,"ro",true).status,"skipped_layout");
+  assert.equal(ctx.semantic(doc,regions,null,null,norm,"ro").status,"unavailable");
+  const bad=ctx.semantic(doc,regions,context,[item("issue_date","date","03-12-26","2026-12-04","DMY"),item("trip_distance_km","number","12,682","9999","decimal_comma"),item("trip_duration_minutes","duration","33:32","33.533333","MM:SS","h"),item("card_last4","number","1234","1234","explicit")],norm,"ro");
+  assert.equal(bad.counts.rejected,3);
+  assert.equal(bad.candidates.length,3);
+  const wrong=ctx.semantic(doc,regions,context,[item("lines[0].quantity","number","1.000","1000","grouped_dot")],norm,"ro");
+  assert.equal(wrong.counts.conflict,1);
+  assert.equal(ctx.semantic(doc,regions.filter(r=>r.field_path!=="issue_date"),context,candidates.slice(0,1),norm,"ro").counts.rejected,1);
 });
