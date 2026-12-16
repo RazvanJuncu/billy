@@ -34,7 +34,7 @@
     supplier_name:"Supplier",supplier_tax_id:"Supplier tax ID",invoice_issuer:"Invoice issuer",issuer_tax_id:"Issuer tax ID",commercial_brand:"Brand",
     customer_name:"Customer",customer_tax_id:"Customer tax ID",supplier_email:"Supplier email",invoice_number:"Invoice number",
     issue_date:"Issue date",due_date:"Due date",payment_date:"Payment date",currency:"Currency",
-    subtotal:"Subtotal",vat_total:"Tax",vat_summary_treatment:"Printed VAT classification",vat_excluded_base:"Excluded VAT base",grand_total:"Grand total",
+    subtotal:"Subtotal",vat_total:"Tax",tax_rate:"VAT rate",vat_summary_treatment:"Printed VAT classification",vat_excluded_base:"Excluded VAT base",grand_total:"Grand total",
     payment_method:"Payment method",payment_amount:"Amount paid / debited",payment_evidence:"Printed payment evidence",card_last4:"Card ending",
     card_brand:"Card brand",transaction_reference:"Payment reference",
     transaction_status:"Payment outcome",transaction_type:"Transaction type",authorization_code:"Authorization code",transaction_time:"Transaction time (local)",terminal_id:"Terminal ID",merchant_identifier:"Merchant identifier",bank_reference:"Bank reference",pos_transaction_number:"POS transaction number",fiscal_disclaimer:"Printed fiscal disclaimer"

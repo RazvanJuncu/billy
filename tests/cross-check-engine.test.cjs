@@ -783,3 +783,73 @@ test("029 elapsed format and hourly taxi tariff normalize without issuer corrobo
   const wrongRegions=regions.map(r=>r.field_path==="lines[2].gross_amount"?{...r,transcription:"8,00"}:r);
   assert.equal(run(candidate,wrongRegions,wrong).normalized.fields["lines[2].quantity"].status,"invalid");
 });
+
+
+// Synthetic post-tax card fee: exact printed checkpoint and fee region evidence.
+const postTaxFixture=()=>({currency:"EUR",subtotal:"517.30",vat_total:"108.63",grand_total:"644.71",
+  lines:[
+    {description:"Services",net_amount:"482.02"},
+    {description:"Third party",net_amount:"31.50"},
+    {description:"Disbursement fee (12%)",net_amount:"3.78"},
+    {description:"Credit Card Fee (3%)",gross_amount:"18.78",net_amount:null,vat_rate:null,vat_amount:null}
+  ]});
+const postTaxRegions=()=>[
+  hRegion("subtotal","517.30",[641,868,650,912]),
+  hRegion("vat_total","108.63",[658,868,668,912]),
+  hRegion("lines[3].description","Credit Card Fee (3%)",[679,412,690,558]),
+  hRegion("lines[3].gross_amount","18.78",[676,876,686,912]),
+  hRegion("grand_total","644.71",[695,853,706,906])
+];
+test("Post-tax card fee extends the hierarchy, not the pre-tax net ledger",()=>{
+  const doc=postTaxFixture(),before=JSON.stringify(doc),report=arun(doc,postTaxRegions());
+  assert.equal(report.hierarchical_shadow.structure,"post_tax_payment_fee");
+  assert.equal(report.hierarchical_shadow.status,"consistent_candidate");
+  assert.equal(report.hierarchical_arbitration.status,"source_layout_corroborated");
+  assert.equal(report.hierarchical_arbitration.fee_path,"lines[3].gross_amount");
+  assert.equal(byId(report,"invoice_subtotal_plus_vat").status,"superseded");
+  assert.equal(report.warnings.length,0);
+  assert.equal(byId(report.hierarchical_shadow,"post_tax_payment_fee_percentage").expected_minor,1878);
+  assert.equal(JSON.stringify(doc),before);
+});
+test("Post-tax interpretation cannot suppress uncertain layout, competing arithmetic or wrong fee rate",()=>{
+  for(const change of [
+    r=>r.pop(),
+    r=>r[1].visual_clarity="slight_uncertainty",
+    r=>r[2].box_2d=[630,412,640,558],
+    r=>r[3].transcription="18.79",
+    r=>r[3].page=2,
+    r=>r.push({...r[0]})
+  ]){
+    const regions=postTaxRegions();change(regions);
+    const report=arun(postTaxFixture(),regions);
+    assert.equal(report.hierarchical_arbitration,undefined);
+    assert.equal(byId(report,"invoice_subtotal_plus_vat").status,"conflict");
+  }
+  for(const change of [
+    d=>d.grand_total="644.72",
+    d=>d.lines[3].description="Credit Card Fee (4%)",
+    d=>{d.lines[3].gross_amount="18.79";d.grand_total="644.72";},
+    d=>d.lines[0].net_amount="482.03",
+    d=>d.lines[3].net_amount="18.78",
+    d=>d.lines[3].gross_amount="18.78 USD",
+    d=>d.lines[0].quantity="1", // handled separately below
+    d=>d.lines.push({...d.lines[3]})
+  ]){
+    const doc=postTaxFixture();change(doc);
+    if(doc.lines[0].quantity){doc.lines[0].unit_price="480.00";}
+    const report=arun(doc,postTaxRegions());
+    assert.equal(report.hierarchical_arbitration,undefined);
+    assert.equal(byId(report,"invoice_subtotal_plus_vat").status,"conflict");
+  }
+});
+test("Post-tax fee evidence is evaluated in the original page coordinate space",()=>{
+  const regions=postTaxRegions().map(r=>{const [y1,x1,y2,x2]=r.box_2d;return {...r,box_2d:[x1,1000-y2,x2,1000-y1]};});
+  const report=arun(postTaxFixture(),regions);
+  assert.equal(report.hierarchical_arbitration.source_reading_rotation,270);
+  assert.equal(report.warnings.length,0);
+});
+test("Invoice extraction schema includes document VAT rate and keeps city tax semantics",()=>{
+  assert.match(edge,/\.\.\.\(!NON_EXPENSE_PROFILES\.includes\(profile\)\?\["tax_rate"\]:\[\]\)/);
+  assert.match(edge,/city_tax_receipt:\["property_name","guest_name","stay_start","stay_end","night_count","tax_rate"\]/);
+  assert.match(fs.readFileSync(path.join(__dirname,"../site/ramp-review.js"),"utf8"),/tax_rate:"VAT rate"/);
+});

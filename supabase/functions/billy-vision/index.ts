@@ -133,6 +133,7 @@ function cleanPreviewRotations(raw,mime){
 }
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
+    ...(!NON_EXPENSE_PROFILES.includes(profile)?["tax_rate"]:[]),
     ...(PROFILE_FIELDS[profile]||[]),...CARD_EVIDENCE_FIELDS])];
   return {type:"object",properties:{...props(fields),
     lines:arraySchema(LINE_FIELDS,props(LINE_FIELDS)),
@@ -3341,8 +3342,97 @@ function lineVatTreatments(doc,regions=[]){
 // legacy checks, warnings, confidence promotions, or approval requirements.
 // Recognize explicit fee roles before doing arithmetic; never search subsets
 // of line amounts to force a subtotal to match. Unknown structures abstain.
-const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.1";
+const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.2";
+// A separately stated, terminal card surcharge after VAT is not a net line.
+function postTaxPaymentFeeShadow(doc,type,profile){
+  if(type!=="invoice"||["payment_slip","supplier_statement","generic_document","city_tax_receipt"].includes(profile))return null;
+  const rows=Array.isArray(doc?.lines)?doc.lines:[];
+  if(rows.length<2||rows.length>200)return null;
+  const fold=v=>String(v??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase().replace(/\s+/g," ");
+  const label=v=>fold(v).match(/^(?:(?:credit|debit) card fee|card payment fee|card processing fee|payment card surcharge|comision plata cu cardul|comision card)\s*(?:\(\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%\s*\)|[: -]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%)?$/);
+  const fees=rows.flatMap((r,i)=>label(r?.description)?[{i,match:label(r.description)}]:[]);
+  if(fees.length!==1||fees[0].i!==rows.length-1)return null;
+  const index=fees[0].i,fee=rows[index],has=v=>v!=null&&String(v).trim()!=="";
+  if(!has(fee.gross_amount)||[fee.net_amount,fee.vat_amount,fee.vat_rate,fee.quantity,fee.unit_price].some(has))return null;
+  // Do not infer the meaning of gross-only rows, a mixed tax layout, or a fee
+  // percentage that was not actually printed.
+  const currency=canonicalCurrency(doc.currency).value;
+  if(!["EUR","RON","USD","CHF","GBP","CAD","AUD","PLN","CZK","RSD","MDL","BGN","TRY"].includes(currency))return null;
+  const minor=raw=>{
+    if(!has(raw))return null;
+    const c=printedAmountCurrency(raw),p=canonicalNumber(raw);
+    if(c&&c!==currency||p.status!=="ok"||typeof p.value!=="number"||!Number.isFinite(p.value)||Math.abs(p.value)>1e8)return null;
+    const n=Math.round(p.value*100);
+    return Number.isSafeInteger(n)&&Math.abs(p.value*100-n)<1e-5?n:null;
+  };
+  const subtotal=minor(doc.subtotal),vat=minor(doc.vat_total),total=minor(doc.grand_total),amount=minor(fee.gross_amount);
+  if([subtotal,vat,total,amount].some(n=>!Number.isSafeInteger(n)||n<=0))return null;
+  // Require a complete net charge ledger and do not infer missing amounts.
+  const net=rows.slice(0,-1).map(r=>minor(r.net_amount));
+  if(net.some(n=>n===null||n<0)||rows.slice(0,-1).some(r=>has(r.gross_amount)))return null;
+  // If complete line tax is printed, the existing independent tax sum must
+  // still agree; never replace it. Partial tax is not a competing total.
+  const rawRate=fees[0].match[1]??fees[0].match[2];
+  const rate=rawRate==null?null:Number(rawRate.replace(",","."));
+  const bps=rate>0&&rate<=100?Math.round(rate*100):null;
+  if(bps===null)return null;
+  const base=subtotal+vat;
+  if(!Number.isSafeInteger(base*bps))return null;
+  const feePath="lines["+index+"].gross_amount",labelPath="lines["+index+"].description";
+  const checks=[
+    ["pre_tax_line_net_sum",subtotal,net.reduce((a,b)=>a+b,0),["subtotal",...net.map((_,i)=>"lines["+i+"].net_amount")]],
+    ["tax_inclusive_base_plus_payment_fee",total,base+amount,["subtotal","vat_total",feePath,"grand_total"]],
+    ["post_tax_payment_fee_percentage",amount,Math.floor((base*bps+5000)/10000),["subtotal","vat_total",labelPath,feePath]]
+  ].map(([id,actual,expected,paths])=>({id,status:actual===expected?"consistent":"conflict",actual_minor:actual,expected_minor:expected,difference_minor:actual-expected,currency,paths}));
+  // A printed single document VAT rate is additional evidence, not a basis
+  // for guessing tax on mixed/exempt rows. Only the fee equation is replaced.
+  const ok=checks.every(c=>c.status==="consistent");
+  return {version:HIERARCHICAL_RECONCILIATION_VERSION,mode:"shadow",structure:"post_tax_payment_fee",status:ok?"consistent_candidate":"conflict",checks,limitations:["source_layout_required_before_activation"],legacy_candidates:ok?["invoice_subtotal_plus_vat"]:[]};
+}
+function postTaxPaymentFeeArbitration(doc,shadow,legacy,regions){
+  if(shadow?.structure!=="post_tax_payment_fee"||shadow.status!=="consistent_candidate")return null;
+  const old=legacy?.checks?.find(c=>c.id==="invoice_subtotal_plus_vat"&&c.status==="conflict");
+  if(!old||legacy.checks.some(c=>c.status==="conflict"&&c!==old))return null;
+  const rows=doc.lines,index=rows.length-1,feePath="lines["+index+"].gross_amount",labelPath="lines["+index+"].description";
+  const currency=canonicalCurrency(doc.currency).value;
+  const minor=raw=>{
+    if(raw==null||String(raw).trim()==="")return null;
+    const c=printedAmountCurrency(raw),p=canonicalNumber(raw);
+    if(c&&c!==currency||p.status!=="ok"||typeof p.value!=="number")return null;
+    const n=Math.round(p.value*100);
+    return Number.isSafeInteger(n)&&Math.abs(p.value*100-n)<1e-5?n:null;
+  };
+  const fold=v=>String(v??"").normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
+  const exact=(path,value,parse)=>{
+    const matches=regions.filter(r=>r.field_path===path);
+    const expected=parse(value),r=matches[0];
+    if(expected===null||expected===""||matches.length!==1||r.visual_clarity!=="clear"||r.script_type!=="printed"||
+       !Array.isArray(r.alternate_readings)||r.alternate_readings.length||!Number.isInteger(r.page)||r.page<1||
+       !Array.isArray(r.box_2d)||r.box_2d.length!==4||r.box_2d.some(v=>!Number.isInteger(v)||v<0||v>1000)||
+       r.box_2d[0]>=r.box_2d[2]||r.box_2d[1]>=r.box_2d[3]||parse(r.transcription)!==expected)return null;
+    return r;
+  };
+  const subtotal=exact("subtotal",doc.subtotal,minor),vat=exact("vat_total",doc.vat_total,minor),
+    total=exact("grand_total",doc.grand_total,minor),fee=exact(feePath,rows[index].gross_amount,minor),label=exact(labelPath,rows[index].description,fold);
+  if(!subtotal||!vat||!total||!fee||!label||[vat,total,fee,label].some(r=>r.page!==subtotal.page))return null;
+  // The original evidence is not rotated or rewritten. Check for a single
+  // reading direction in which all checkpoints and the fee row agree.
+  const rotate=([y1,x1,y2,x2],angle)=>angle===90?[x1,1000-y2,x2,1000-y1]:angle===180?[1000-y2,1000-x2,1000-y1,1000-x1]:angle===270?[1000-x2,y1,1000-x1,y2]:[y1,x1,y2,x2];
+  const directions=[0,90,180,270].filter(angle=>{
+    const [s,v,t,f,l]=[subtotal,vat,total,fee,label].map(r=>rotate(r.box_2d,angle));
+    return s[2]<v[0]&&v[2]<Math.min(f[0],l[0])&&Math.max(f[2],l[2])<t[0]&&
+      Math.min(f[2],l[2])>Math.max(f[0],l[0])&&l[3]<=f[1];
+  });
+  if(directions.length!==1||old.difference!==minor(rows[index].gross_amount)/100)return null;
+  const replaced_warning="Cross-check discrepancy: "+old.paths.join(", ")+" — invoice subtotal plus vat; verify the original.";
+  if(!legacy.warnings.includes(replaced_warning))return null;
+  return {version:HIERARCHICAL_ARBITRATION_VERSION,status:"source_layout_corroborated",check_id:old.id,fee_path:feePath,label_path:labelPath,
+    review_path:null,replaced_warning,replacement_warning:null,source_layout_corroborated:true,source_reading_rotation:directions[0],
+    legacy_check:old,checkpoints:[subtotal,vat,total],fee_evidence:[label,fee],proof_checks:shadow.checks};
+}
 function hierarchicalFinancialShadow(doc,type,profile){
+  const postTax=postTaxPaymentFeeShadow(doc,type,profile);
+  if(postTax)return postTax;
   const report={version:HIERARCHICAL_RECONCILIATION_VERSION,mode:"shadow",status:"not_applicable",checks:[],limitations:[],legacy_candidates:[]};
   const rows=Array.isArray(doc?.lines)?doc.lines:[];
   if(type!=="invoice"||!rows.length||rows.length>300)return report;
@@ -3449,6 +3539,7 @@ function hierarchicalFinancialShadow(doc,type,profile){
 // fee remains an explicit human review item. No other warning is removed.
 const HIERARCHICAL_ARBITRATION_VERSION="1.0";
 function hierarchicalArbitration(doc,type,shadow,legacy,regions=[]){
+  if(type==="invoice"&&shadow?.structure==="post_tax_payment_fee")return postTaxPaymentFeeArbitration(doc,shadow,legacy,regions);
   if(type!=="invoice"||shadow?.status!=="consistent_candidate"||
      !shadow.legacy_candidates?.includes("invoice_line_net_sum"))return null;
   const rows=doc.lines||[],index=rows.length-1,feePath="lines["+index+"].net_amount",labelPath="lines["+index+"].description";
