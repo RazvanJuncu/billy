@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   let overlay=null,previousFocus=null,originalUrl=null;
-  const collapsedPanes=new Set();
+  const collapsedPanes=new Set(["source","settings"]);
   const node=(tag,cls,value)=>{
     const n=document.createElement(tag);
     if(cls)n.className=cls;
@@ -73,6 +73,7 @@
       const closed=collapsedPanes.has(key);
       pane.classList.toggle("is-collapsed",closed);
       content.hidden=closed;
+      pane.hidden=closed;
       toggle.setAttribute("aria-expanded",String(!closed));
       toggle.setAttribute("aria-label",(closed?"Expand ":"Collapse ")+label);
       glyph.textContent=closed?"+":"−";
@@ -81,12 +82,14 @@
       if(collapsedPanes.has(key))collapsedPanes.delete(key);else collapsedPanes.add(key);
       sync();
     });
-    sync();pane.append(toggle,content);
-    return {pane,content};
+    sync();pane.append(content);
+    return {pane,content,toggle};
   }
   function open(record){
     if(!record||!record.id)return;
     close();
+    collapsedPanes.clear();
+    collapsedPanes.add("source");collapsedPanes.add("settings");
     previousFocus=document.activeElement;
     const doc=record.reviewed_data||record.extracted_data||{};
     const classification=record.review_metadata?.classification||{};
@@ -114,6 +117,10 @@
     const body=node("div","billy-preview-body billy-preview-workspace");
     const source=workspacePane("source","Original document"),data=workspacePane("data","Extracted data"),settings=workspacePane("settings","Operator settings");
     body.append(source.pane,data.pane,settings.pane);
+    const toolbar=node("div","billy-preview-toolbar");
+    toolbar.setAttribute("aria-label","Preview panels");
+    toolbar.append(source.toggle,settings.toggle);
+    header.append(toolbar,exit);
     if(record.is_duplicate&&record.duplicate_of&&!record.parent_document_id){
       const duplicate=node("div","billy-preview-duplicate");
       const mark=node("img","billy-preview-duplicate-piggy");
