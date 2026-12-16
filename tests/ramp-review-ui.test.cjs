@@ -322,7 +322,8 @@ test("Independent completeness audit handles expense and fuel profiles without o
   const regions=backend.slice(backend.indexOf("const editPath ="),backend.indexOf("function parseAmount"));
   const helpers=backend.slice(backend.indexOf("const COMPLETENESS_PROFILE_FIELDS"),backend.indexOf("async function recheckMissingFields"));
   const audit={};
-  vm.runInNewContext(schema+"\n"+regions+"\n"+helpers+"\nthis.targets=completenessTargets;this.merge=mergeCompletenessReadings;",audit);
+  const fiscalHelpers=backend.slice(backend.indexOf("function fiscalNoteValue("),backend.indexOf("function italianDomesticVatChecksum("));
+  vm.runInNewContext(schema+"\n"+regions+"\n"+fiscalHelpers+"\n"+helpers+"\nthis.targets=completenessTargets;this.merge=mergeCompletenessReadings;",audit);
   const doc={supplier_name:"Example",grand_total:"8.20",currency:"EUR",issue_date:"03/04/26",authorization_code:"654321"};
   const evidence=[];
   const row={field_path:"transaction_reference",value:"021 003 000921",transcription:"021 003 000921",role:"context_candidate",page:1,box_2d:[100,100,150,300],script_type:"printed"};
@@ -339,6 +340,9 @@ test("Independent completeness audit handles expense and fuel profiles without o
   assert.equal(audit.merge({},[],"invoice","generic_invoice",["invoice_number"],[{...row,field_path:"invoice_number"}]).length,0);
   assert.equal(audit.merge({},[],"invoice","payment_slip",["transaction_reference"],[{...row,box_2d:[0,0,0,0]}]).length,0);
   assert.ok(audit.targets({supplier_name:"Example"},"invoice","handling_invoice").includes("invoice_number"));
+  const receipt={issue_date:"02/12/2026",notes:["Document heading: BON FISCAL","Fiscal heading visibility: clear"]};
+  assert.ok(!audit.targets(receipt,"invoice","crew_expense_receipt").includes("service_date"));
+  assert.ok(audit.targets({...receipt,notes:[]},"invoice","crew_expense_receipt").includes("service_date"));
   assert.ok(audit.targets({supplier_name:"Example"},"fuel_release","fuel_release").includes("delivery_date"));
   const fuel={supplier_tax_id:"RO 13069275",airport:"BBU"};
   const fuelTargets=["fuel_service_operator_tax_id","delivery_document_issuer_tax_id","delivery_station_code"];
