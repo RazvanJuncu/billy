@@ -2370,12 +2370,6 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
       language:typeof language==="string"&&/^[a-z]{2,3}$/.test(language)?language:null,evidence_paths:anchors};
   }
   report.status="complete";
-  const duplicatePaths=new Set(),candidatePaths=new Set();
-  for(const c of (Array.isArray(candidates)?candidates:[]).slice(0,24)){
-    if(typeof c?.field_path!=="string")continue;
-    if(candidatePaths.has(c.field_path))duplicatePaths.add(c.field_path);
-    candidatePaths.add(c.field_path);
-  }
   const seen=new Set(),allowedNumeric=new Set(["grand_total","subtotal","vat_total","payment_amount","outstanding_balance","trip_distance_km","trip_duration_minutes","fuel_quantity","delivered_quantity","requested_quantity","reported_quantity","night_count","number_of_nights","meal_count","item_count","meter_start","meter_finish","tax_rate"]);
   for(const candidate of (Array.isArray(candidates)?candidates:[]).slice(0,24)){
     if(!candidate||typeof candidate!=="object")continue;
@@ -2387,7 +2381,7 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
       (k==="vat_treatment"&&(p==="fiscal_disclaimer"||p==="vat_summary_treatment"||p==="tax_rate"||/^lines\[\d{1,3}\]\.vat_rate$/.test(p)))))continue;
     seen.add(p);
     let result=null,reason="unverified_conversion";
-    if(duplicatePaths.has(p)){reason="multiple_semantic_candidates";}
+    if(candidates.slice(0,24).filter(c=>c?.field_path===p).length>1){reason="multiple_semantic_candidates";}
     else if(raw!==clean(source(p))||!localized(p,raw)){reason="source_mismatch_or_uncertain";}
     else if(k==="date"){
       const m=raw.match(/^(\d{1,2})([./-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
@@ -2446,52 +2440,6 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
   }
   return report;
 }
-// Semantic candidates are independently conversion-checked by semanticShadow.
-// Keep compatible but unproven readings visible without authorizing accounting.
-function semanticReviewSuggestions(normalized,audit,regions=[],operatorVerified=new Set()){
-  if(!normalized||audit?.status!=="complete")return normalized;
-  audit.decisions=[];
-  for(const row of audit.candidates||[]){
-    const p=row.field_path,field=normalized.fields?.[p];
-    const accepted=(audit.applied||[]).some(a=>a.field_path===p&&a.value===row.interpreted);
-    const decision=(status,reason)=>audit.decisions.push({field_path:p,kind:row.kind,status,reason});
-    if(operatorVerified.has(p)){decision("operator_verified","human_confirmation");continue;}
-    if(accepted||row.status==="agree"){decision("accepted",accepted?"corroborated":"baseline_agreement");continue;}
-    if(row.status==="rejected"||row.interpreted==null){decision("rejected",row.reason);continue;}
-    if(row.status==="conflict"){
-      decision("conflict",row.reason);
-      if(field&&row.baseline!=null&&!field.semantic_conflict){
-        const reason="AI interpretation differs from the independently normalized value. Verify the original.";
-        field.semantic_conflict={value:row.interpreted,baseline:row.baseline,kind:row.kind,source:"semantic_interpretation"};
-        if(!(normalized.issues||[]).some(i=>i.field_path===p&&i.code==="semantic_conflict"))
-          normalized.issues.push({field_path:p,code:"semantic_conflict",message:reason});
-      }
-      continue;
-    }
-    decision("review","not_independently_corroborated");
-    if(!field||!["date","number","duration"].includes(row.kind)||row.status!=="compatible"||
-       field.status!=="ambiguous"||field.value!==null||field.suggested_value!=null||
-       !(normalized.issues||[]).some(i=>i.field_path===p&&i.code==="ambiguous"&&i.requires_review!==false)||
-       (normalized.issues||[]).some(i=>i.field_path===p&&i.code!=="ambiguous")||
-       audit.context?.country_status==="conflict")continue;
-    if(row.kind==="date"){
-      const ctx=audit.context;
-      if(!ctx||!["printed_match","context_candidate"].includes(ctx.country_status)||
-         !["DMY","MDY"].includes(row.format)||ctx.date_order!==row.format||
-         regions.some(r=>r.field_path===p&&(r.date_layout||r.weekday_marker))||
-         !ctx.evidence_paths?.some(k=>regions.some(r=>r.field_path===k&&regions.some(t=>t.field_path===p&&t.page===r.page))))continue;
-    }
-    const reason="AI interpretation matches a possible conversion of the localized source; confirm before using it.";
-    field.suggested_value=row.interpreted;
-    field.semantic_suggestion={kind:row.kind,format:row.format,unit:row.unit||null,source:"semantic_interpretation",decision:"review"};
-    field.reason=reason;
-    for(const i of normalized.issues||[])if(i.field_path===p&&i.code==="ambiguous"){
-      i.suggested_value=row.interpreted;i.message=reason;
-    }
-  }
-  normalized.status=(normalized.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
-  return normalized;
-}
 function semanticNormalizedDocument(doc,type,profile,regions,language,postalContext,context,candidates,scope,operatorVerified=new Set()){
   const baseline=normalizeDocument(doc,type,profile,regions,language,postalContext);
   const audit=semanticShadow(doc,regions,context,candidates,baseline,language,scope?.blocked===true,scope);
@@ -2510,7 +2458,7 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
       ["format_valid","checksum_valid"].includes(tax.status)&&tax.country===country&&
       ctx.evidence_paths.includes("merchant_city")&&clear("merchant_city",doc.merchant_city)&&
       localLanguages[country]?.includes(String(language??"").split("-")[0]));
-  const hints={};
+  const hints={},suggestions={};
   const numberOptions=(raw)=>{
     const parsed=canonicalNumber(raw);
     if(parsed.status==="ok")return [parsed.value];
@@ -2552,11 +2500,36 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
       }
     }
     if(proof)hints[p]={value:row.interpreted,status:"ok",resolution:proof};
+    // A clear, valid conversion is useful even when independent proof is
+    // unavailable. Keep it as a suggestion, not an accepted inventory value.
+    else if(["date","number","duration"].includes(row.kind)&&row.interpreted!=null&&
+      audit.candidates.filter(c=>c.field_path===p).length===1&&
+      (row.kind!=="date"||(ctx&&["printed_match","context_candidate"].includes(ctx.country_status)&&
+        ctx.date_order===row.format&&["DMY","MDY"].includes(row.format)&&
+        (!expectedOrder||expectedOrder===row.format)&&clear(p,doc[p])&&
+        !trusted.some(r=>r.field_path===p&&(r.date_layout||r.weekday_marker))&&
+        ctx.evidence_paths.some(k=>samePage(k,p))&&
+        ![...DATE_FIELDS].some(k=>{
+          if(k===p||!clear(k,doc[k]))return false;
+          const m=String(doc[k]).trim().match(/^(\d{1,2})([./-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
+          return m&&(row.format==="DMY"?+m[3]>12:+m[1]>12);
+        }))))suggestions[p]=row.interpreted;
   }
   const normalized=Object.keys(hints).length?normalizeDocument(doc,type,profile,regions,language,postalContext,hints):baseline;
   for(const [p,hint] of Object.entries(hints)){
     if(normalized.fields[p]?.resolution===hint.resolution&&normalized.fields[p]?.value===hint.value)
       audit.applied.push({field_path:p,resolution:hint.resolution,value:hint.value});
+  }
+  for(const [p,value] of Object.entries(suggestions)){
+    const field=normalized.fields[p];
+    if(field?.status!=="ambiguous"||field.value!==null||field.suggested_value!=null||
+      normalized.issues.some(i=>i.field_path===p&&i.code!=="ambiguous"))continue;
+    const issue=normalized.issues.find(i=>i.field_path===p&&i.code==="ambiguous"&&i.requires_review!==false);
+    if(!issue)continue;
+    field.suggested_value=value;
+    field.suggestion_source="semantic_interpretation";
+    field.reason="Gemini interpretation matches the source; confirm the proposed value.";
+    issue.suggested_value=value;issue.message=field.reason;
   }
   // Explicit supplier declaration is distinct from a zero-rated supply.
   const vat=audit.candidates.find(r=>r.kind==="vat_treatment"&&r.field_path==="fiscal_disclaimer"&&r.status==="compatible"&&r.interpreted==="supplier_not_vat_registered");
@@ -2569,7 +2542,6 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
     audit.applied.push({field_path:"fiscal_disclaimer",value:vat.interpreted,resolution:"ai_explicit_non_vat_declaration_and_zero_vat"});
   }
   if(issuerProof&&ctx.country_status!=="conflict")normalized.issuer_context={country,source:ctx.country_status==="printed_match"?"printed":"ai_inferred_corroborated",evidence_paths:ctx.evidence_paths};
-  semanticReviewSuggestions(normalized,audit,trusted,operatorVerified);
   return {normalized,audit};
 }
 // Reconstruct only sanitized candidates from server-stored audit and original
@@ -10481,11 +10453,23 @@ function pendingSemanticNormalization(record,base){
     }
     result.values.vat_document_treatment="excluded";
   }
-  // Rebuild suggestions from saved source and sanitized candidates, not stale client state.
+  // Existing pending records can reuse the same semantic normalizer without
+  // re-extraction. Only copy suggestions; retain all stored proof/issue states.
   const semantic=storedSemanticInputs(record,doc);
-  if(semantic.candidates){
-    const audit=semanticShadow(doc,regions,semantic.context,semantic.candidates,result,record.translation_metadata?.source_language,semantic.scope?.blocked===true,semantic.scope);
-    semanticReviewSuggestions(result,audit,regions);
+  if(semantic.candidates?.length){
+    const {normalized:current}=semanticNormalizedDocument(doc,record.document_type,record.review_metadata?.classification?.profile,
+      regions,record.translation_metadata?.source_language,record.review_metadata?.normalization?.postal_date_context,
+      semantic.context,semantic.candidates,semantic.scope);
+    for(const [p,field] of Object.entries(current.fields||{})){
+      const target=result.fields?.[p];
+      if(field.suggestion_source!=="semantic_interpretation"||target?.status!=="ambiguous"||
+        target.raw!==field.raw||target.suggested_value!=null||
+        (result.issues||[]).some(i=>i.field_path===p&&i.code!=="ambiguous"))continue;
+      const issue=result.issues?.find(i=>i.field_path===p&&i.code==="ambiguous"&&i.requires_review!==false);
+      if(!issue)continue;
+      target.suggested_value=field.suggested_value;target.suggestion_source=field.suggestion_source;target.reason=field.reason;
+      issue.suggested_value=field.suggested_value;issue.message=field.reason;
+    }
   }
   result.status=(result.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
   return result;
