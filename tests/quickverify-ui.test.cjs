@@ -117,6 +117,13 @@ function simulate(options={}){
     container.className="legacy-review";
     const approve=dom.make("button");approve.className="review-approve";
     container.append(approve);
+    if(options.originalViewer){
+      const visual=dom.make("section");visual.className="review-visual";
+      for(const cls of ["review-visual-heading","review-evidence-pages","review-preview-scroll","review-preview-status","review-evidence-editor","review-evidence-legend","review-risk-legend","review-region-list"]){
+        const node=dom.make("div");node.className=cls;visual.append(node);
+      }
+      container.append(visual);
+    }
     for(const key of Object.keys(copied)){
       const input=dom.make("input");
       input.dataset.evidencePath=key;
@@ -513,4 +520,29 @@ test("Original drawer supports horizontal drag and suppresses duplicate click",(
   pointer("pointerdown",20);pointer("pointerup",22);
   handle.click();
   assert.equal(evidence.hidden,false);
+});
+
+test("Original drawer uses a clean viewer, preserves evidence and toggles zoom and highlights",()=>{
+  const {find,dom}=simulate({originalViewer:true});
+  const handle=find("ramp-source-handle"),visual=find("review-visual");
+  assert.equal(visual.dataset.viewer,"compact");
+  assert.equal(visual.dataset.highlights,"false");
+  assert.equal(visual.dataset.zoom,"fit");
+  assert.equal(find("ramp-viewer-diagnostics").tagName,"DETAILS");
+  assert.ok(find("ramp-viewer-diagnostics").contains(find("review-region-list")));
+  assert.ok(find("ramp-viewer-toolbar").contains(find("review-evidence-pages")));
+  assert.ok(visual.contains(find("review-evidence-editor")));
+  handle.click();
+  const [zoom,highlights]=dom.root.querySelectorAll(".ramp-viewer-control");
+  highlights.click();
+  assert.equal(visual.dataset.highlights,"true");
+  assert.equal(highlights.attrs["aria-pressed"],"true");
+  zoom.click();
+  assert.equal(visual.dataset.zoom,"enlarged");
+  assert.equal(zoom.textContent,"150%");
+  handle.click();handle.click();
+  assert.equal(visual.dataset.highlights,"true");
+  zoom.click();highlights.click();
+  assert.equal(visual.dataset.zoom,"fit");
+  assert.equal(visual.dataset.highlights,"false");
 });
