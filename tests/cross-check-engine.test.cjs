@@ -6,7 +6,7 @@ const ctx={};
 vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
   edge.slice(edge.indexOf("function safeRecoveredText("),edge.indexOf("function mergeCompletenessReadings("))+
   edge.slice(edge.indexOf("function sameApprovalEvidence("),edge.indexOf("\n}",edge.indexOf("function sameApprovalEvidence("))+2)+
-  "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;this.taxiNotes=taxiFiscalNoteCandidates;this.semantic=semanticShadow;this.semanticScope=semanticEvidenceScope;this.hybrid=semanticNormalizedDocument;this.storedSemantic=storedSemanticInputs;",ctx);
+  "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;this.taxiNotes=taxiFiscalNoteCandidates;this.semantic=semanticShadow;this.semanticScope=semanticEvidenceScope;this.hybrid=semanticNormalizedDocument;this.storedSemantic=storedSemanticInputs;this.staleSemantic=staleSemanticProof;",ctx);
 const invoice={currency:"RON",subtotal:"200.00",vat_total:"42.00",grand_total:"242.00",aircraft_registration:"YR-ABC",flight_number:"ABC123",service_date:"07.11.2026",lines:[{description:"Synthetic handling",quantity:"1",unit_price:"200.00",net_amount:"200.00",vat_rate:"21%",vat_amount:"42.00"}]};
 const item=(role,value,page=2,currency=null,target_currency=null,line_index=null)=>({role,value,page,currency,target_currency,line_index,box_2d:[1,1,2,2]});
 const evidence=[item("aircraft_registration","YR-ABC",1),item("aircraft_registration","YR ABC",2),item("flight_number","ABC123",1),item("flight_number","ABC123",2),item("service_date","07.11.2026",1),item("service_date","07.11.2026",2),item("period_start","01.11.2026",1),item("period_end","20.11.2026",1),item("exchange_rate","5.00",1,"EUR","RON"),item("foreign_line_net","40.00",1,"EUR",null,0),item("handling_basic","30.00",2,"EUR"),item("handling_additional_total","10.00",2,"EUR"),item("handling_total","40.00",2,"EUR",null,0),item("airport_landing","0",2,"EUR"),item("airport_lighting","0",2,"EUR"),item("airport_passenger","0",2,"EUR"),item("airport_security","0",2,"EUR"),item("airport_parking","0",2,"EUR"),item("airport_total","0",2,"EUR"),item("charge_note_grand_total","48.40",2,"EUR")];
@@ -620,7 +620,12 @@ test("Hybrid normalization uses corroborated issuer context and jointly reconcil
   assert.equal(normalized.issuer_context.country,"FR");
   assert.equal(audit.applied.length,3);
   assert.equal(JSON.stringify(doc),original);
-  const source={extracted_data:doc,review_metadata:{semantic_shadow:audit,semantic_scope:scope}};
+  const source={document_type:"invoice",extracted_data:doc,regions_data:regions,translation_metadata:{source_language:"fr"},review_metadata:{classification:{profile:"generic_invoice"},semantic_shadow:audit,semantic_scope:scope}};
+  assert.equal(ctx.staleSemantic(source,doc),null);
+  assert.equal(ctx.staleSemantic(source,{...doc,issue_date:"2026-03-12"}),"issue_date");
+  assert.equal(ctx.staleSemantic(source,{...doc,merchant_city:"OTHER CITY"}),"issue_date");
+  assert.equal(ctx.staleSemantic(source,{...doc,issue_date:"2026-12-03"}),null);
+  assert.equal(ctx.staleSemantic(source,{...doc,issue_date:"2026-03-12"},new Set(["issue_date"])),null);
   const replay=ctx.storedSemantic(source,doc);
   assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions,"fr",null,replay.context,replay.candidates,replay.scope).normalized.values.issue_date,"2026-12-03");
   const changed={...doc,issue_date:"2026-03-12"};
@@ -629,4 +634,16 @@ test("Hybrid normalization uses corroborated issuer context and jointly reconcil
   assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions,"fr",null,{...context,issuer_country:"US"},candidates,scope).normalized.fields.issue_date.status,"ambiguous");
   const badFare={...doc,grand_total:"9,50",lines:[{...doc.lines[0],gross_amount:"9,50"}]};
   assert.equal(ctx.hybrid(badFare,"invoice","generic_invoice",regions,"fr",null,context,candidates,scope).normalized.fields["lines[0].quantity"].status,"ambiguous");
+});
+
+test("Explicit non-VAT registration remains separate from zero-rating and is not inferred from a missing tax",()=>{
+  const doc={currency:"EUR",grand_total:"12.00",vat_total:"0.00",fiscal_disclaimer:"Not registered for VAT",lines:[]};
+  const r=(field_path)=>({field_path,transcription:doc[field_path],page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const regions=["vat_total","fiscal_disclaimer"].map(r);
+  const candidates=[{field_path:"fiscal_disclaimer",kind:"vat_treatment",raw:doc.fiscal_disclaimer,value:"supplier_not_vat_registered",format:"explicit",unit:null}];
+  const result=ctx.hybrid(doc,"invoice","generic_invoice",regions,"en",null,null,candidates,null);
+  assert.equal(result.normalized.values.vat_document_treatment,"supplier_not_vat_registered");
+  assert.equal(result.audit.applied[0].resolution,"ai_explicit_non_vat_declaration_and_zero_vat");
+  assert.equal(ctx.hybrid({...doc,tax_rate:"20%"},"invoice","generic_invoice",regions,"en",null,null,candidates,null).normalized.values.vat_document_treatment,undefined);
+  assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions.slice(1),"en",null,null,candidates,null).normalized.values.vat_document_treatment,undefined);
 });
