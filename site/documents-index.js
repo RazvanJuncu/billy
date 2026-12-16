@@ -303,6 +303,31 @@
     if(notice){notice.textContent=result;notice.hidden=false;}
     updateSelection();
   }
+  function applyCollectionLabel(button,record){
+    const collection=collectionLabel(record);
+    const existing=button?.querySelector(".billy-doc-payment-copy");
+    const name=button?.querySelector(".simple-document-name");
+    if(existing){
+      if(collection){
+        const warning=existing.querySelector(".billy-doc-payment-warning");
+        if(warning)warning.textContent=collection;
+      }else if(name)existing.replaceWith(name);
+    }else if(collection&&name){
+      const copy=el("span","billy-doc-payment-copy");
+      name.replaceWith(copy);
+      copy.append(name,el("span","billy-doc-payment-warning",collection));
+    }
+  }
+  function refreshCollection(id,collectionState){
+    let changed=false;
+    for(const row of state.records){
+      if(row.__billyRecordId!==id||!row.__billyRecord)continue;
+      row.__billyRecord.invoice_collection_state=collectionState;
+      const button=row.matches("button")?row:row.querySelector(".simple-document-item");
+      applyCollectionLabel(button,row.__billyRecord);changed=true;
+    }
+    if(changed)refresh();
+  }
   function tag(node,record){
     node.dataset.docEntry="1";node.__billyDocument=info(record);
     const button=node.matches("button")?node:node.querySelector(".simple-document-item");
@@ -313,15 +338,7 @@
     const profile=record.review_metadata?.classification?.profile;
     const icon=node.__billyDocument.icon;
     if(button)button.prepend(serviceIcon(icon));
-    const collection=collectionLabel(record);
-    if(collection){
-      const name=button?.querySelector(".simple-document-name");
-      if(name){
-        const copy=el("span","billy-doc-payment-copy");
-        name.replaceWith(copy);
-        copy.append(name,el("span","billy-doc-payment-warning",collection));
-      }
-    }
+    applyCollectionLabel(button,record);
     bindSelection(node,button);
     if(profile==="public_transport_ticket"&&record.state==="approved"){
       const norm=record.review_metadata?.normalization?.approved;
@@ -703,5 +720,5 @@
     refresh();
   }
   window.BillyDocumentsIndex={tag,session,label,end,info,registration,navigate,back,start,serviceIcon,
-    groupFamilies,groupMonths,archiveDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,rememberVendorAlias,awaitingInvoice,collectionLabel};
+    groupFamilies,groupMonths,archiveDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,refreshCollection,rememberVendorAlias,awaitingInvoice,collectionLabel};
 })();

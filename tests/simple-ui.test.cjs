@@ -629,3 +629,20 @@ test("Standalone approved payments show their service icon and category title wi
   assert.equal(api.info({...row,state:"extracted"}).icon,"Payment");
   assert.match(read("site/documents-index.js"),/const icon=node\.__billyDocument\.icon/);
 });
+
+test("Saved document review has independent collapsible source, data and settings panes",()=>{
+  const preview=read("site/document-preview.js"),index=read("site/documents-index.js"),css=read("site/simple.css");
+  assert.match(preview,/workspacePane\("source","Original document"\),data=workspacePane\("data","Extracted data"\),settings=workspacePane\("settings","Operator settings"\)/);
+  assert.match(preview,/body.append\(source.pane,data.pane,settings.pane\)/);
+  assert.match(preview,/content.hidden=closed/);
+  assert.match(preview,/aria-expanded/);
+  assert.match(preview,/source.content.append\(viewer\)/);
+  assert.match(preview,/data.content.append\(details\)/);
+  assert.match(preview,/settings.content.append\(financial\)/);
+  assert.match(preview,/if\(request.can_update\)/);
+  assert.match(preview,/refreshCollection\?\.\(record.id,request.state\)/);
+  assert.match(index,/function refreshCollection\(id,collectionState\)/);
+  assert.match(index,/applyCollectionLabel\(button,row.__billyRecord\)/);
+  assert.match(css,/\.billy-preview-pane.is-collapsed/);
+  assert.match(css,/@media\(max-width:900px\)/);
+});

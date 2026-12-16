@@ -1654,3 +1654,50 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 #simpleUploaded .billy-doc-payment-copy{display:flex;flex-direction:column;align-items:flex-start;gap:4px;flex:1;min-width:0;overflow:hidden}
 #simpleUploaded .billy-doc-payment-copy .simple-document-name{max-width:100%;flex:none}
 #simpleUploaded .billy-doc-payment-warning{font-size:11px;font-weight:500;line-height:1.2;color:#e5b85c}
+
+/* Document review workspace: independently collapsible original, extraction
+   and operator controls; preserve the same authenticated source viewer. */
+.billy-preview-overlay{padding:18px}
+.billy-preview-panel{width:min(1640px,100%);height:min(92dvh,1080px);max-height:92dvh;border:0;border-radius:12px}
+.billy-preview-header{padding:16px 20px;align-items:center}
+.billy-preview-heading h2{font-size:18px}
+.billy-preview-workspace.billy-preview-body{display:flex;flex:1;min-height:0;overflow:hidden;padding:0;gap:0}
+.billy-preview-pane{display:flex;flex-direction:column;min-width:0;min-height:0;flex:1 1 0;background:#17191b}
+.billy-preview-pane+.billy-preview-pane{border-left:1px solid #2e3033}
+.billy-preview-pane-source{flex:1.35 1 0}
+.billy-preview-pane-data{flex:1 1 0}
+.billy-preview-pane-settings{flex:.8 1 0}
+.billy-preview-pane-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;width:100%;min-height:45px;padding:12px 16px;border:0;background:#1e2022;color:#e3e5e8;cursor:pointer;text-align:left;font-size:12px;font-weight:650}
+.billy-preview-pane-toggle:hover{background:#27292c}
+.billy-preview-pane-glyph{color:#a1a5aa;font-size:18px;line-height:1;font-weight:400}
+.billy-preview-pane-content{flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;padding:16px}
+.billy-preview-pane-content[hidden]{display:none!important}
+.billy-preview-pane.is-collapsed{flex:0 0 42px;min-width:42px}
+.billy-preview-pane.is-collapsed .billy-preview-pane-toggle{height:100%;width:42px;flex-direction:column;justify-content:flex-start;padding:15px 10px;gap:14px}
+.billy-preview-pane.is-collapsed .billy-preview-pane-title{writing-mode:vertical-rl}
+.billy-preview-pane-source .billy-preview-pane-content{display:flex;flex-direction:column;gap:9px}
+.billy-preview-pane-source .billy-preview-original{flex:1;display:flex;flex-direction:column;min-height:220px;margin:0;padding:0;background:#111214;border-radius:6px;overflow:auto}
+.billy-preview-pane-source .billy-preview-pdf{flex:1;min-height:220px;height:auto;width:100%;background:#fff}
+.billy-preview-pane-source .billy-preview-image{flex:1;min-height:0;width:100%;max-height:none;object-fit:contain;object-position:top center}
+.billy-preview-pane-source .billy-preview-original>a{flex:none;padding:9px 12px;margin:0}
+.billy-preview-pane-source .billy-preview-source-note{margin:0}
+.billy-preview-pane-settings .billy-preview-financial{padding:0;margin:0;background:transparent;gap:18px}
+.billy-preview-pane-settings .billy-preview-financial-row{align-items:flex-start;flex-direction:column;background:#202224;border-radius:8px;padding:13px;gap:12px}
+.billy-preview-pane-settings .billy-preview-financial-copy{width:100%;overflow-wrap:anywhere}
+.billy-preview-pane-settings .billy-preview-financial-actions{width:100%;align-items:center}
+.billy-preview-pane-settings select.billy-preview-financial-action{flex:1;min-width:0;max-width:100%;background:#292c2e!important}
+.billy-preview-pane-settings select.billy-preview-financial-action option{background:#252729;color:#eee}
+.billy-preview-collection-status{font-weight:650;color:#e5b85c!important}
+.billy-preview-settings-feedback{flex-basis:100%;color:#a8b8ac;font-size:11px}
+.billy-preview-footer{padding:10px 20px}
+@media(max-width:900px){
+ .billy-preview-overlay{padding:0;align-items:stretch}
+ .billy-preview-panel{height:100dvh;max-height:100dvh;border-radius:0}
+ .billy-preview-workspace.billy-preview-body{display:block;overflow-y:auto}
+ .billy-preview-pane+.billy-preview-pane{border-left:0;border-top:1px solid #2e3033}
+ .billy-preview-pane.is-collapsed .billy-preview-pane-toggle{width:100%;height:auto;flex-direction:row;justify-content:space-between;padding:12px 16px}
+ .billy-preview-pane.is-collapsed .billy-preview-pane-title{writing-mode:horizontal-tb}
+ .billy-preview-pane-content{overflow:visible}
+ .billy-preview-pane-source .billy-preview-original{height:54dvh;flex:none}
+ .billy-preview-pane-source .billy-preview-image{max-height:calc(54dvh - 38px)}
+}

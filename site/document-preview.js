@@ -2,6 +2,7 @@
 (() => {
   "use strict";
   let overlay=null,previousFocus=null,originalUrl=null;
+  const collapsedPanes=new Set();
   const node=(tag,cls,value)=>{
     const n=document.createElement(tag);
     if(cls)n.className=cls;
@@ -52,12 +53,36 @@
   function onKey(event){
     if(event.key==="Escape"){event.preventDefault();close();}
     if(event.key==="Tab"&&overlay){
-      const focusable=[...overlay.querySelectorAll("button:not([disabled])")];
+      const focusable=[...overlay.querySelectorAll("button:not([disabled]),a[href],select:not([disabled]),input:not([disabled]),textarea:not([disabled]),iframe")].filter(el=>!el.closest("[hidden]")&&el.getClientRects().length);
       if(!focusable.length)return;
       const first=focusable[0],last=focusable[focusable.length-1];
       if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
       else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
     }
+  }
+  function workspacePane(key,label){
+    const pane=node("section","billy-preview-pane billy-preview-pane-"+key);
+    const toggle=node("button","billy-preview-pane-toggle");toggle.type="button";
+    const caption=node("span","billy-preview-pane-title",label);
+    const glyph=node("span","billy-preview-pane-glyph");glyph.setAttribute("aria-hidden","true");
+    toggle.append(caption,glyph);
+    const content=node("div","billy-preview-pane-content");
+    content.id="billy-preview-pane-"+key;
+    toggle.setAttribute("aria-controls",content.id);
+    const sync=()=>{
+      const closed=collapsedPanes.has(key);
+      pane.classList.toggle("is-collapsed",closed);
+      content.hidden=closed;
+      toggle.setAttribute("aria-expanded",String(!closed));
+      toggle.setAttribute("aria-label",(closed?"Expand ":"Collapse ")+label);
+      glyph.textContent=closed?"+":"−";
+    };
+    toggle.addEventListener("click",()=>{
+      if(collapsedPanes.has(key))collapsedPanes.delete(key);else collapsedPanes.add(key);
+      sync();
+    });
+    sync();pane.append(toggle,content);
+    return {pane,content};
   }
   function open(record){
     if(!record||!record.id)return;
@@ -86,7 +111,9 @@
     cross.setAttribute("d","M6 6l12 12M18 6L6 18");closeIcon.append(cross);exit.append(closeIcon);
     exit.title="Close preview";exit.setAttribute("aria-label","Close preview");
     exit.addEventListener("click",close);header.append(heading,exit);
-    const body=node("div","billy-preview-body");
+    const body=node("div","billy-preview-body billy-preview-workspace");
+    const source=workspacePane("source","Original document"),data=workspacePane("data","Extracted data"),settings=workspacePane("settings","Operator settings");
+    body.append(source.pane,data.pane,settings.pane);
     if(record.is_duplicate&&record.duplicate_of&&!record.parent_document_id){
       const duplicate=node("div","billy-preview-duplicate");
       const mark=node("img","billy-preview-duplicate-piggy");
@@ -122,18 +149,18 @@
         });
         duplicate.append(go);
       }
-      body.append(duplicate);
+      data.content.append(duplicate);
     }
     const hasOriginal=record.state==="approved"&&record.has_original===true;
     const note=node("p","billy-preview-source-note",hasOriginal
-      ?"Original archived securely. Approved fields below."
+      ?"Original archived securely."
       :"Saved data preview. Original PDF/photo is not archived.");
     // The archive row can predate a successful retry. Ask the authenticated
     // original endpoint for current availability instead of trusting a stale flag.
     if(record.state==="approved"){
       const viewer=node("section","billy-preview-original");
       const loading=node("p","billy-preview-original-loading","Loading original…");
-      viewer.append(loading);body.append(viewer);
+      viewer.append(loading);source.content.append(viewer);
       // Fetch bytes with team authorization. Never create public URLs for private documents.
       let busy=false;
       const load=async()=>{
@@ -149,11 +176,11 @@
             media.title="Original PDF";
             media.setAttribute("loading","eager");
           }else media.alt="Original uploaded document";
-          media.src=url;
+          media.src=mime==="application/pdf"?url+"#view=Fit&navpanes=0":url;
           const direct=node("a","billy-preview-source-note","Open original");
           direct.href=url;direct.target="_blank";direct.rel="noopener noreferrer";
           viewer.replaceChildren(media,direct);
-          note.textContent="Original archived securely. Approved fields below.";
+          note.textContent="Original archived securely.";
         }catch{
           if(overlay===shade){
             loading.textContent="Original unavailable in preview.";
@@ -166,7 +193,7 @@
       // Run after the overlay is mounted (open() assigns overlay near its end).
       Promise.resolve().then(load);
     }
-    body.append(note);
+    source.content.append(note);
     const documentLabel=item=>{
       const profile=item.review_metadata?.classification?.profile||item.document_type||"Document";
       const names={handling_invoice:"Handling Invoice",fuel_release:"Fuel Release",
@@ -184,7 +211,7 @@
         openParent.addEventListener("click",()=>open(parent));
         relation.append(openParent);
       }else relation.append(node("p","billy-preview-source-note","Parent document unavailable"));
-      body.append(relation);
+      data.content.append(relation);
     }
     if(Array.isArray(record.nested_children)&&record.nested_children.length){
       const children=node("section","billy-preview-nested");
@@ -195,17 +222,18 @@
         openChild.addEventListener("click",()=>open(child));
         children.append(openChild);
       }
-      body.append(children);
+      data.content.append(children);
     }
     // Financial link is distinct from the visual 'Attached documents' family.
     // Fetch only authorized links; the same POS must never add a second expense.
     if(record.state==="approved"){
       const financial=node("section","billy-preview-financial");
-      financial.hidden=true;body.append(financial);
+      financial.append(node("p","billy-preview-source-note","Loading document settings…"));
+      settings.content.append(financial);
       void (async()=>{
         try{
           const api=window.BILLY_AUTH_CONFIG?.apiUrl;
-          if(!api||!window.BillyAccounts?.active?.())return;
+          if(!api||!window.BillyAccounts?.active?.())throw Error("Sign in to view document settings");
           const headers=await window.BillyAccounts.sessionHeaders();
           const response=await fetch(api+"/api/vision/financial?record_id="+
             encodeURIComponent(record.id),{headers,cache:"no-store"});
@@ -218,7 +246,8 @@
             const strip=node("div","billy-preview-financial-row");
             const copy=node("div","billy-preview-financial-copy");
             const labels={unassessed:"Not assessed",to_request:"Invoice to request",requested:"Requested · awaiting invoice",received:"Invoice received",not_required:"No invoice required"};
-            copy.append(node("strong","","Invoice collection"),node("small","",labels[request.state]||"Not assessed"));
+            const currentStatus=node("small","billy-preview-collection-status",labels[request.state]||"Not assessed");
+            copy.append(node("strong","","Invoice collection"),currentStatus);
             const roles={payment_evidence:"Payment evidence",delivery_evidence:"Delivery evidence",statement:"Supplier statement",non_final:"Non-final document",invoice_heading:"Invoice heading observed",receipt_heading:"Receipt heading observed",transport_ticket:"Transport ticket",unverified:"Fiscal purpose not verified"};
             const fiscal=request.fiscal_assessment;
             if(fiscal)copy.append(node("small","",roles[fiscal.role]||"Fiscal purpose not verified"));
@@ -241,7 +270,7 @@
               const save=node("button","billy-preview-financial-action","Save");
               save.type="button";save.disabled=true;
               select.addEventListener("change",()=>{save.disabled=select.value===request.state||select.value==="unassessed";});
-              const feedback=node("small","","");feedback.setAttribute("role","status");
+              const feedback=node("small","billy-preview-settings-feedback","");feedback.setAttribute("role","status");
               save.addEventListener("click",async()=>{
                 if(select.value==="received"&&!window.confirm("Confirm that the required invoice has actually been received and verified?"))return;
                 if(select.value==="to_request"&&!window.confirm("Confirm that an invoice is required and not already available in the source records?"))return;
@@ -254,7 +283,10 @@
                   });
                   const result=await r.json();
                   if(!r.ok||result.saved!==true)throw Error(result.detail||"Invoice request update failed");
-                  if(overlay===shade)open(record);
+                  request.state=select.value;
+                  record.invoice_collection_state=request.state;
+                  window.BillyDocumentsIndex?.refreshCollection?.(record.id,request.state);
+                  if(overlay===shade){currentStatus.textContent=labels[request.state];feedback.textContent="Saved";select.disabled=false;save.disabled=true;}
                   void window.BillyFinancial?.refresh?.();
                 }catch(e){feedback.textContent=e.message||"Unable to save";save.disabled=false;select.disabled=false;}
               });
@@ -399,11 +431,12 @@
               }catch(e){confirm.disabled=false;confirm.title=e.message||"Shared payment could not be linked";}
             });actions.append(confirm);strip.append(copy,actions);financial.append(strip);
           }
-          financial.hidden=!financial.childElementCount;
+          if(!financial.childElementCount)financial.append(node("p","billy-preview-source-note","No collection or payment actions available for this document."));
+          financial.hidden=false;
         }catch{
           if(overlay===shade){
             financial.hidden=false;financial.replaceChildren(
-              node("span","billy-preview-financial-unavailable","Payment links unavailable. Reopen to retry."));
+              node("span","billy-preview-financial-unavailable","Document settings unavailable. Reopen to retry."));
           }
         }
       })();
@@ -422,7 +455,8 @@
     addField(brief,"Amount",doc.grand_total?String(norm.grand_total??doc.grand_total)+(doc.currency?" "+(norm.currency||doc.currency):""):null);
     addField(brief,"Fuel quantity",doc.delivered_quantity||doc.fuel_quantity);
     addField(brief,"Fuel unit",doc.quantity_unit||doc.fuel_unit);
-    body.append(brief);
+    if(record.state!=="approved")settings.content.append(node("p","billy-preview-source-note","Operator settings become available after approval."));
+    data.content.append(brief);
     const details=node("section","billy-preview-details");
     details.append(node("h3","","Extracted fields"));
     const fields=node("dl","billy-preview-fields");
@@ -454,7 +488,7 @@
       doc.notes.filter(v=>display(v)).forEach(v=>notes.append(node("li","",v)));
       details.append(notes);
     }
-    body.append(details);
+    data.content.append(details);
     const footer=node("footer","billy-preview-footer");
     const download=node("button","billy-preview-export","↓  Export JSON");download.type="button";
     download.addEventListener("click",()=>exportJSON(record));
