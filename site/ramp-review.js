@@ -588,8 +588,9 @@
     if(receiptPayment||receiptTax){
       const ctx=create("details","ramp-attachment-row ramp-relationship");
       const header=create("summary","ramp-attachment-header ramp-relationship-header");
-      header.append(create("span","ramp-attachment-title","Receipt & payment context"));
-      const status=create("span","ramp-attachment-status ramp-attachment-attention","Review only");
+      header.append(create("span","ramp-attachment-title",receiptPayment&&receiptTax?"Payment & VAT details":receiptPayment?"Payment details":"VAT details"));
+      const status=create("span","ramp-attachment-status","");
+      status.hidden=true;
       header.append(status);ctx.append(header);
       const content=create("div","ramp-relationship-content");
       const fmt=(minor,currency)=>Number.isSafeInteger(minor)&&/^[A-Z]{3}$/.test(currency||"")?
@@ -618,7 +619,8 @@
       attachmentRefresh.push(()=>{
         const edited=["grand_total","subtotal","vat_total","vat_summary_treatment","gratuity_offer","payment_amount","currency","supplier_name","commercial_brand","merchant_city","issue_date","payment_date","payment_method","transaction_type","transaction_status"].some(k=>String(doc[k]??"")!==String(source[k]??""))||JSON.stringify(doc.lines||[])!==JSON.stringify(source.lines||[]);
         content.hidden=edited;
-        status.textContent=edited?"Saved evidence changed · reopen to recalculate":"Review only";
+        status.hidden=!edited;
+        status.textContent=edited?"Saved evidence changed · reopen to recalculate":"";
       });
     }
     for(const estimate of result.supporting_estimates||[]){
