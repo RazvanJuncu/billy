@@ -344,6 +344,29 @@ test("Close independent papers never acquire intersecting padded crops",()=>{
   const result=split([{x1:10,y1:100,x2:400,y2:800},{x1:419,y1:100,x2:900,y2:800}]);
   assert.ok(result[0].x2<=result[1].x1);
 });
+test("Tiny classifier edge overlaps are snapped to a nonintersecting seam without splitting real overlays",()=>{
+  const geometry=backend.slice(backend.indexOf("function validDocumentBox("),backend.indexOf("function documentBoxes("));
+  const split=vm.runInNewContext(geometry+"\n"+block+"\n;input=>photoSplitBoxes(input,validDocumentBox)",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const original=[{label:"crew_expense_receipt",x1:11,y1:1,x2:580,y2:1000},{label:"payment_slip",x1:579,y1:188,x2:990,y2:788}];
+  const saved=JSON.stringify(original);
+  const result=split(original);
+  assert.equal(result[0].x2,580);
+  assert.equal(result[1].x1,580);
+  assert.equal(JSON.stringify(original),saved);
+  assert.equal(result[0].label,"crew_expense_receipt");
+  assert.equal(result[1].label,"payment_slip");
+  const reversed=split([...original].reverse());
+  assert.equal(reversed[0].x1,reversed[1].x2);
+  const vertical=split([{x1:30,y1:10,x2:900,y2:501},{x1:100,y1:498,x2:800,y2:990}]);
+  assert.equal(vertical[0].y2,vertical[1].y1);
+  assert.equal(split([original[0],{...original[1],x1:576}]),null);
+  assert.equal(split([{x1:0,y1:0,x2:900,y2:900},{x1:899,y1:899,x2:1000,y2:1000}]),null);
+  assert.equal(split([{x1:0,y1:0,x2:900,y2:900},{x1:200,y1:200,x2:800,y2:800}]),null);
+  assert.equal(split([{x1:0,y1:0,x2:80,y2:900},{x1:79,y1:10,x2:200,y2:800}]),null);
+  const three=split([{x1:0,y1:10,x2:333,y2:900},{x1:332,y1:10,x2:666,y2:900},{x1:665,y1:10,x2:999,y2:900}]);
+  assert.equal(three.length,3);
+  assert.ok(three[0].x2<=three[1].x1&&three[1].x2<=three[2].x1);
+});
 test("Separated photos use stronger classification and conflict with the original box label stops automatic extraction",()=>{
   assert.match(backend,/form\.set\("classification_mode",job\.batch_id\?"flash":"adaptive"\)/);
   assert.match(backend,/photoHint&&PROFILE_NAMES\.includes\(photoHint\)&&photoHint!==classification\.profile/);
