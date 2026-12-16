@@ -11099,7 +11099,7 @@ function pendingIntelligenceSnapshot(record,storedReport){
   try{
     const legacyShadow=hierarchicalFinancialShadow(record.extracted_data,record.document_type,
       record.review_metadata?.classification?.profile);
-    const structured=structuredFinancialShadow(record.extracted_data,record.document_type,record.review_metadata?.classification?.profile,record.review_metadata?.financial_structure,record.regions_data||[]);
+    const structured=record.review_metadata?.financial_structure?structuredFinancialShadow(record.extracted_data,record.document_type,record.review_metadata?.classification?.profile,record.review_metadata?.financial_structure,record.regions_data||[]):null;
     const shadow=structured?.status==="consistent_candidate"&&structured.legacy_candidates.length&&legacyShadow.status!=="consistent_candidate"?structured:legacyShadow;
     return {version:shadow.version,previous_version:previous,
       refreshed:previous!==shadow.version,mode:"shadow",status:shadow.status,
