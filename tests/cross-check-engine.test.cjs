@@ -5,7 +5,8 @@ const edge=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-visi
 const ctx={};
 vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
   edge.slice(edge.indexOf("function safeRecoveredText("),edge.indexOf("function mergeCompletenessReadings("))+
-  "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;this.taxiNotes=taxiFiscalNoteCandidates;this.semantic=semanticShadow;this.semanticScope=semanticEvidenceScope;",ctx);
+  edge.slice(edge.indexOf("function sameApprovalEvidence("),edge.indexOf("\n}",edge.indexOf("function sameApprovalEvidence("))+2)+
+  "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;this.taxiNotes=taxiFiscalNoteCandidates;this.semantic=semanticShadow;this.semanticScope=semanticEvidenceScope;this.hybrid=semanticNormalizedDocument;this.storedSemantic=storedSemanticInputs;",ctx);
 const invoice={currency:"RON",subtotal:"200.00",vat_total:"42.00",grand_total:"242.00",aircraft_registration:"YR-ABC",flight_number:"ABC123",service_date:"07.11.2026",lines:[{description:"Synthetic handling",quantity:"1",unit_price:"200.00",net_amount:"200.00",vat_rate:"21%",vat_amount:"42.00"}]};
 const item=(role,value,page=2,currency=null,target_currency=null,line_index=null)=>({role,value,page,currency,target_currency,line_index,box_2d:[1,1,2,2]});
 const evidence=[item("aircraft_registration","YR-ABC",1),item("aircraft_registration","YR ABC",2),item("flight_number","ABC123",1),item("flight_number","ABC123",2),item("service_date","07.11.2026",1),item("service_date","07.11.2026",2),item("period_start","01.11.2026",1),item("period_end","20.11.2026",1),item("exchange_rate","5.00",1,"EUR","RON"),item("foreign_line_net","40.00",1,"EUR",null,0),item("handling_basic","30.00",2,"EUR"),item("handling_additional_total","10.00",2,"EUR"),item("handling_total","40.00",2,"EUR",null,0),item("airport_landing","0",2,"EUR"),item("airport_lighting","0",2,"EUR"),item("airport_passenger","0",2,"EUR"),item("airport_security","0",2,"EUR"),item("airport_parking","0",2,"EUR"),item("airport_total","0",2,"EUR"),item("charge_note_grand_total","48.40",2,"EUR")];
@@ -600,4 +601,32 @@ test("Semantic analysis follows individual document boundaries for nested and sp
   assert.equal(ctx.semanticScope({multiple_documents_visible:true},false,[],null).blocked,true);
   assert.equal(ctx.semanticScope({multiple_documents_visible:false},true,[],null).blocked,true);
   assert.equal(ctx.semanticScope({multiple_documents_visible:false},false,[],null).kind,"individual_document");
+});
+
+test("Hybrid normalization uses corroborated issuer context and jointly reconciles ambiguous line quantity and price",()=>{
+  const doc={supplier_tax_id:"FR22531680445",merchant_city:"NANTERRE",supplier_name:"Synthetic issuer",issue_date:"03-12-26",currency:"EUR",grand_total:"2,50",lines:[{description:"Synthetic item",quantity:"1.000",unit_price:"2.500",gross_amount:"2,50"}]};
+  const r=(field_path,transcription)=>({field_path,transcription,page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const regions=["supplier_tax_id","merchant_city","supplier_name","issue_date","grand_total"].map(k=>r(k,doc[k]));
+  for(const k of ["quantity","unit_price","gross_amount"])regions.push(r("lines[0]."+k,doc.lines[0][k]));
+  const context={issuer_country:"FR",country_basis:"inferred",date_order:"DMY",decimal_separator:",",thousands_separator:".",evidence_paths:["supplier_tax_id","merchant_city","supplier_name"]};
+  const item=(field_path,kind,raw,value,format)=>({field_path,kind,raw,value,format,unit:null});
+  const candidates=[item("issue_date","date","03-12-26","2026-12-03","DMY"),item("lines[0].quantity","number","1.000","1","decimal_dot"),item("lines[0].unit_price","number","2.500","2.5","decimal_dot")];
+  const scope=ctx.semanticScope({multiple_documents_visible:false},false,[],null);
+  const original=JSON.stringify(doc);
+  const {normalized,audit}=ctx.hybrid(doc,"invoice","generic_invoice",regions,"fr",null,context,candidates,scope);
+  assert.equal(normalized.values.issue_date,"2026-12-03");
+  assert.equal(normalized.line_items[0].values.quantity,1);
+  assert.equal(normalized.line_items[0].values.unit_price.value,2.5);
+  assert.equal(normalized.issuer_context.country,"FR");
+  assert.equal(audit.applied.length,3);
+  assert.equal(JSON.stringify(doc),original);
+  const source={extracted_data:doc,review_metadata:{semantic_shadow:audit,semantic_scope:scope}};
+  const replay=ctx.storedSemantic(source,doc);
+  assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions,"fr",null,replay.context,replay.candidates,replay.scope).normalized.values.issue_date,"2026-12-03");
+  const changed={...doc,issue_date:"2026-03-12"};
+  const manual=new Set(["issue_date"]),manualInput=ctx.storedSemantic(source,changed,manual);
+  assert.equal(ctx.hybrid(changed,"invoice","generic_invoice",regions,"fr",null,manualInput.context,manualInput.candidates,manualInput.scope,manual).normalized.values.issue_date,"2026-03-12");
+  assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions,"fr",null,{...context,issuer_country:"US"},candidates,scope).normalized.fields.issue_date.status,"ambiguous");
+  const badFare={...doc,grand_total:"9,50",lines:[{...doc.lines[0],gross_amount:"9,50"}]};
+  assert.equal(ctx.hybrid(badFare,"invoice","generic_invoice",regions,"fr",null,context,candidates,scope).normalized.fields["lines[0].quantity"].status,"ambiguous");
 });
