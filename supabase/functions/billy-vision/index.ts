@@ -6544,7 +6544,7 @@ async function approve(req,principal){
     console.warn("Billy financial reconciliation deferred",String(e?.message||"unavailable").slice(0,100));
     financialLinking="pending";
   }
-  if(!source.parent_document_id){
+  if(!source.parent_document_id&&!["fuel_release","supplier_statement","generic_document"].includes(financialProfile(source))){
     try{
       const independent=await reconcileIndependentPayment(principal,source.id);
       if(independent==="linked")financialLinking=independent;
@@ -7715,7 +7715,7 @@ function crossPhotoDateEvidence(expense,payment){
 function crossPhotoLocationEvidence(expense,payment){
   const a=expense.reviewed_data||{},b=payment.reviewed_data||{};
   const city=x=>String(x||"").normalize("NFKC").trim().replace(/\s+/g," ").toUpperCase();
-  const country=x=>{const k=city(x);return ["GR","GRC","GREECE","ΕΛΛΑΔΑ"].includes(k)?"GR":k;};
+  const country=x=>{const k=city(x);const aliases={GRC:"GR",GREECE:"GR","ΕΛΛΑΔΑ":"GR",ROU:"RO",DEU:"DE",FRA:"FR",ITA:"IT",ESP:"ES",CHE:"CH",AUT:"AT",GBR:"GB",NLD:"NL",BEL:"BE",PRT:"PT",IRL:"IE"};return aliases[k]||(typeof dateIssuerCountry==="function"?dateIssuerCountry(k):null)||k;};
   const ca=city(a.merchant_city),cb=city(b.merchant_city),oa=country(a.merchant_country),ob=country(b.merchant_country);
   return {same_city:Boolean(ca&&cb&&ca===cb),same_country:Boolean(oa&&ob&&oa===ob),
     conflict:Boolean(ca&&cb&&ca!==cb||oa&&ob&&oa!==ob),greek:oa==="GR"&&ob==="GR"};
@@ -7758,7 +7758,9 @@ function crossPhotoCandidate(expense,payment){
   if(!dates||!vendor)return null;
   const expenseDate=dates.expense_day||dates.day,paymentDate=dates.day;
   const location=crossPhotoLocationEvidence(expense,payment);
-  if(location.conflict)return null;
+  // A location conflict blocks automatic matching; retain the existing
+  // exact-date manual proposal rules for legacy records with location variants.
+  if(location.conflict&&dates.basis==="departure_date")return null;
   // Conflicting verified operational identity is contrary evidence.
   for(const key of ["registration","flight","airport"]){
     const a=assistantValue(expense,key),b=assistantValue(payment,key);
@@ -7769,7 +7771,7 @@ function crossPhotoCandidate(expense,payment){
   const slip=payment.reviewed_data||{};
   // Automatic reconciliation is stricter than a suggestion. The actual
   // transaction must be approved and carry identifiable card/terminal evidence.
-  const automaticEligible=outcome==="confirmed"&&expense.created_by===payment.created_by&&
+  const automaticEligible=outcome==="confirmed"&&!location.conflict&&expense.created_by===payment.created_by&&
     location.same_city&&location.same_country&&/^\d{4}$/.test(slip.card_last4||"")&&
     /^[A-Z0-9]{4,40}$/i.test(String(slip.transaction_reference||slip.pos_transaction_number||""))&&
     /^[A-Z0-9]{4,12}$/i.test(String(slip.authorization_code||""))&&
@@ -7812,7 +7814,13 @@ function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[]){
   }
   return possible.filter(row=>
     invoiceCounts.get(row.expense_document_id)===1&&
-    paymentCounts.get(row.payment_document_id)===1);
+    paymentCounts.get(row.payment_document_id)===1).map(row=>{
+      const p=payments.find(x=>x.id===row.payment_document_id)?.reviewed_data||{};
+      const reference=p.transaction_reference||p.pos_transaction_number;
+      const duplicate=reference&&payments.some(other=>{const d=other.reviewed_data||{};return other.id!==row.payment_document_id&&
+        (d.transaction_reference||d.pos_transaction_number)===reference&&d.card_last4===p.card_last4;});
+      return {...row,automatic_eligible:row.automatic_eligible&&!duplicate};
+    });
 }
 async function crossPhotoSnapshot(principal){
   const [{rows,partial},proofs,active,revoked,allocations]=await Promise.all([
@@ -7847,6 +7855,8 @@ async function reconcileIndependentPayment(principal,recordId){
   const record=(await database(principal,"GET","document_records",{...scope,id:"eq."+recordId,select:"id,created_by,state,parent_document_id",limit:"1"}))[0];
   if(!record||record.state!=="approved"||record.parent_document_id||
     (!canReviewIntake(principal)&&record.created_by!==principal.user_id))return "skipped";
+  const prior=await database(principal,"GET","billy_financial_links",{...scope,select:"id",or:"(expense_document_id.eq."+recordId+",payment_document_id.eq."+recordId+")",limit:"1"});
+  if(prior.length)return "already_assessed";
   const snapshot=await crossPhotoSnapshot(principal);
   if(!snapshot.complete)return "incomplete";
   const pair=snapshot.suggestions.find(s=>s.automatic_eligible&&
