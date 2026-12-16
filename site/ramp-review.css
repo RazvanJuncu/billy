@@ -277,7 +277,7 @@ body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){m
 @media(max-width:900px){
  .ramp-review-workspace[data-source-open="true"]{flex-direction:column;gap:8px}
  .ramp-review-workspace>.ramp-evidence,.ramp-review-workspace>.ramp-ui{width:100%;flex:auto}
- .ramp-review-workspace>.ramp-source-handle,.ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{position:relative;left:auto;top:auto;transform:none;width:44px;height:24px;min-height:24px;margin:0 auto 2px;cursor:ns-resize}
+ .ramp-review-workspace>.ramp-source-handle,.ramp-review-workspace[data-source-open="true"]>.ramp-source-handle{position:relative;order:-1;left:auto;top:auto;transform:none;width:44px;height:24px;min-height:24px;margin:0 auto 2px;cursor:ns-resize}
  .ramp-source-handle .ramp-source-grip{transform:rotate(135deg);margin:0 0 3px}
  .ramp-source-handle[aria-expanded="true"] .ramp-source-grip{transform:rotate(-45deg);margin:3px 0 0}
  .ramp-review-workspace>.ramp-evidence .review-preview-scroll{max-height:55dvh}
