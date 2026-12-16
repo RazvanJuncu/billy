@@ -243,6 +243,32 @@ test("PDF preflight keeps single documents intact and atomically stages complete
   map.groups=[{first_page:1,last_page:4}];assert.equal((await preflight(A,job,bytes)).kind,"single");
 });
 
+test("reviewed PDF partition skips the paid map and transient failures remain bounded",async()=>{
+  const create=vm.runInNewContext(block+"\n;createIntakePdfPreflight",{File,FormData,Request,Response,Uint8Array,atob,Date});
+  const bytes=Uint8Array.from([37,80,68,70,45]),hash="a".repeat(64),job={id:ID,filename:"batch.pdf",source_sha256:hash,lease_token:"lease",attempts:1};
+  let mapped=0,status=429,calls=[];
+  const preflight=create({loadPdf:async()=>({getPageCount:()=>2,slice:async()=>bytes,scanJpeg:async()=>bytes}),
+    mapPdf:async()=>{mapped++;return new Response(null,{status});},
+    sha256:async()=>hash,b64:()=>"pdf",maxBytes:100,database:async(...args)=>{calls.push(args);return true;}});
+  await assert.rejects(preflight(A,job,bytes),e=>e.httpStatus===429);
+  assert.equal((await preflight(A,{...job,attempts:3},bytes)).kind,"attention");
+  status=422;
+  assert.equal((await preflight(A,job,bytes)).kind,"attention");
+  const manual={confirmed:true,source_sha256:hash,page_count:2,groups:[{first_page:1,last_page:2}]};
+  const reviewed={...job,classification:{pdf_manual_grouping:manual}};
+  const before=mapped;
+  assert.equal((await preflight(A,reviewed,bytes)).kind,"single");
+  assert.equal(mapped,before);assert.equal(calls.length,0);
+  assert.equal((await preflight(A,{...reviewed,classification:{pdf_manual_grouping:{...manual,groups:[{first_page:2,last_page:2}]}}},bytes)).kind,"attention");
+  assert.equal(mapped,before);
+  assert.equal((await preflight(A,{...reviewed,classification:{pdf_manual_grouping:{...manual,groups:[{first_page:1,last_page:1},{first_page:2,last_page:2}]}}},bytes)).kind,"split");
+  assert.equal(mapped,before);assert.equal(calls[0][2],"rpc/billy_split_intake_pdf");
+  assert.equal((await preflight(A,{...reviewed,classification:{pdf_manual_grouping:{...manual,source_sha256:"bad"}}},bytes)).kind,"attention");
+  assert.equal(mapped,before+1);
+  assert.equal((await preflight(A,{...reviewed,classification:{pdf_manual_grouping:manual,pdf_layout:{overlay_pages:[1]}}},bytes)).kind,"attention");
+  assert.equal(mapped,before+2);
+});
+
 test("confident nested photos stage exact derived children before parent extraction",async()=>{
   const create=vm.runInNewContext(block+"\n;createIntakeNestedPlanner",{File,FormData,Request,Response,Uint8Array,atob,Date});
   const box={x1:100,y1:100,x2:400,y2:500},classification={status:"confident",profile:"handling_invoice",expense_category:"handling",multiple_documents_visible:true,nested_documents:[box]};
