@@ -3,6 +3,8 @@
   "use strict";
   let overlay=null,previousFocus=null,originalUrl=null;
   const collapsedPanes=new Set();
+  const linkedPreviewUrls=new Set();
+  let linkedPdfLibrary=null;
   const node=(tag,cls,value)=>{
     const n=document.createElement(tag);
     if(cls)n.className=cls;
@@ -46,6 +48,8 @@
     if(!overlay)return;
     const closing=overlay;overlay=null;closing.remove();
     if(originalUrl){URL.revokeObjectURL(originalUrl);originalUrl=null;}
+    for(const url of linkedPreviewUrls)URL.revokeObjectURL(url);
+    linkedPreviewUrls.clear();
     document.removeEventListener("keydown",onKey);
     document.body.classList.remove("billy-preview-open");
     previousFocus?.focus?.();previousFocus=null;
@@ -59,6 +63,48 @@
       if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
       else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
     }
+  }
+  // Small, real first-page previews from the same authorized archive as the full viewer.
+  // Never publish document bytes or use an external thumbnail service.
+  async function loadLinkedThumbnail(id,slot,shade){
+    if(!id||overlay!==shade)return;
+    let task=null;
+    try{
+      const {blob,mime}=await window.BillyOriginals.retrieve(id);
+      if(overlay!==shade)return;
+      if(mime==="application/pdf"){
+        linkedPdfLibrary=linkedPdfLibrary||import("https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.mjs").then(lib=>{
+          lib.GlobalWorkerOptions.workerSrc="https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.worker.min.mjs";
+          return lib;
+        }).catch(error=>{linkedPdfLibrary=null;throw error;});
+        const lib=await linkedPdfLibrary;
+        const bytes=new Uint8Array(await blob.arrayBuffer());
+        if(overlay!==shade)return;
+        task=lib.getDocument({data:bytes,isEvalSupported:false,enableScripting:false});
+        const pdf=await task.promise;
+        if(overlay!==shade)return;
+        const page=await pdf.getPage(1),base=page.getViewport({scale:1});
+        const viewport=page.getViewport({scale:Math.min(1,240/base.width,320/base.height)});
+        const canvas=node("canvas","billy-preview-linked-media");
+        canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+        canvas.setAttribute("role","img");canvas.setAttribute("aria-label","First page of linked document");
+        const ctx=canvas.getContext("2d",{alpha:false});
+        if(!ctx)throw Error("Thumbnail unavailable");
+        await page.render({canvasContext:ctx,viewport}).promise;
+        if(overlay===shade)slot.replaceChildren(canvas);
+      }else{
+        const img=node("img","billy-preview-linked-media");
+        img.alt="Linked document preview";
+        const url=URL.createObjectURL(blob);linkedPreviewUrls.add(url);
+        img.addEventListener("error",()=>{
+          URL.revokeObjectURL(url);linkedPreviewUrls.delete(url);
+          if(overlay===shade)slot.replaceChildren(node("span","billy-preview-linked-placeholder","Preview unavailable"));
+        },{once:true});
+        img.src=url;slot.replaceChildren(img);
+      }
+    }catch{
+      if(overlay===shade)slot.replaceChildren(node("span","billy-preview-linked-placeholder","Preview unavailable"));
+    }finally{if(task)try{await task.destroy();}catch{}}
   }
   function workspacePane(key,label){
     const pane=node("section","billy-preview-pane billy-preview-pane-"+key);
@@ -301,16 +347,25 @@
             }
             financial.append(strip);
           }
+          const linkedDocuments=node("section","billy-preview-linked-documents");
+          if(payload.links.length){
+            linkedDocuments.append(node("h3","billy-preview-section-title","Linked documents"));
+            financial.append(linkedDocuments);
+          }
           for(const link of payload.links){
             const isExpense=link.expense_document_id===record.id;
             const verified=link.payment_result==="confirmed";
             const related=link.related||{};
-            const strip=node("div","billy-preview-financial-row");
+            const strip=node("article","billy-preview-linked-card");
+            const summary=node("div","billy-preview-linked-summary");
+            const thumb=node("div","billy-preview-linked-thumbnail");
+            thumb.append(node("span","billy-preview-linked-placeholder",related.id?"Loading preview…":"Preview unavailable"));
             const label=node("div","billy-preview-financial-copy");
-            const heading=isExpense?
-              (verified?"Paid":"Payment linked"):
-              "Pays linked invoice";
+            const heading=isExpense?"Payment slip":"Linked invoice";
             label.append(node("strong","",heading));
+            if(related.vendor)label.append(node("small","",related.vendor));
+            summary.append(thumb,label);
+            if(related.id)void loadLinkedThumbnail(related.id,thumb,shade);
             const currency=link.currency||"",amount=Number(link.amount_minor)/100;
             const amountText=Number.isFinite(amount)?amount.toFixed(2)+" "+currency:"";
             const digits=isExpense?related.card_last4:record.reviewed_data?.card_last4;
@@ -318,7 +373,6 @@
               verified?"Transaction approved":"Transaction status not independently confirmed"]
               .filter(Boolean).join(" · ");
             label.append(node("small","",detail));
-            if(related.vendor)label.append(node("small","",related.vendor));
             if(!isExpense&&related.operational_context){
               const op=related.operational_context;
               const own=record.reviewed_data||{};
@@ -328,8 +382,7 @@
             }
             const actions=node("div","billy-preview-financial-actions");
             if(related.id){
-              const jump=node("button","billy-preview-financial-action",
-                isExpense?"Open slip":"Open invoice");
+              const jump=node("button","billy-preview-financial-action billy-preview-linked-go","Go to document");
               jump.type="button";
               jump.addEventListener("click",async()=>{
                 jump.disabled=true;
@@ -339,7 +392,8 @@
                     encodeURIComponent(related.id),{headers:h,cache:"no-store"});
                   if(!r.ok)throw Error("Source unavailable");
                   const result=await r.json();
-                  if(result.record&&overlay===shade)open(result.record);
+                  if(!result.record||result.record.id!==related.id)throw Error("Source unavailable");
+                  if(overlay===shade)open(result.record);
                 }catch{jump.title="Could not open linked document";}
                 finally{jump.disabled=false;}
               });
@@ -365,7 +419,7 @@
               });
               actions.append(remove);
             }
-            strip.append(label,actions);financial.append(strip);
+            strip.append(summary,actions);linkedDocuments.append(strip);
           }
           if(!payload.links.length&&payload.suggested_link&&
               [payload.suggested_link.expense_document_id,payload.suggested_link.payment_document_id].includes(record.id)){
