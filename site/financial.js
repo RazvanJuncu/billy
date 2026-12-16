@@ -86,8 +86,9 @@
     invoice_match_candidate:"Potential invoice in archive",
     invoice_request_candidate:"Invoice requirement review",
     payment_evidence_review:"Review payment evidence",
-    final_invoice_review:"Review final invoice",
-    fuel_invoice_review:"Review fuel invoice",
+    final_invoice_review:"Awaiting invoice",
+    fuel_invoice_review:"Awaiting invoice",
+    fiscal_verification_needed:"Invoice verification needed",
     fuel_invoice_candidate:"Potential fuel invoice in archive",
     invoice_receipt_review:"Matching invoice available · verify receipt"
   };

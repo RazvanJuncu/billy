@@ -216,12 +216,15 @@ test("Archive labels only confirmed unmatched approved payment slips",()=>{
 test("Archive displays explicit collection state on documents and family roots, not inferred requests",()=>{
   const label=ctx.window.BillyDocumentsIndex.collectionLabel;
   const release={state:"approved",invoice_collection_state:"unassessed",fiscal_assessment:{role:"delivery_evidence"}};
-  assert.equal(label(release),"Review fuel invoice");
+  assert.equal(label(release),"Awaiting invoice");
   assert.equal(label({...release,invoice_collection_state:"to_request"}),"Invoice to request");
   assert.equal(label({...release,invoice_collection_state:"requested"}),"Invoice requested");
   assert.equal(label({...release,invoice_collection_state:"received"}),"");
   assert.equal(label({...release,invoice_collection_state:undefined}),"");
   assert.equal(label({...release,is_duplicate:true}),"");
   assert.equal(label({...release,fiscal_assessment:{role:"unverified"}}),"");
+  assert.equal(label({...release,fiscal_assessment:{role:"unverified",needs_verification:true}}),"Invoice verification needed");
+  assert.equal(label({...release,fiscal_assessment:{role:"non_final"}}),"Awaiting invoice");
+  assert.equal(label({...release,invoice_collection_state:"not_required",fiscal_assessment:{role:"unverified",needs_verification:true}}),"");
   assert.match(index,/collectionLabel\(root\.__billyRecord\)/);
 });
