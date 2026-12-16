@@ -2370,6 +2370,12 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
       language:typeof language==="string"&&/^[a-z]{2,3}$/.test(language)?language:null,evidence_paths:anchors};
   }
   report.status="complete";
+  const duplicatePaths=new Set(),candidatePaths=new Set();
+  for(const c of (Array.isArray(candidates)?candidates:[]).slice(0,24)){
+    if(typeof c?.field_path!=="string")continue;
+    if(candidatePaths.has(c.field_path))duplicatePaths.add(c.field_path);
+    candidatePaths.add(c.field_path);
+  }
   const seen=new Set(),allowedNumeric=new Set(["grand_total","subtotal","vat_total","payment_amount","outstanding_balance","trip_distance_km","trip_duration_minutes","fuel_quantity","delivered_quantity","requested_quantity","reported_quantity","night_count","number_of_nights","meal_count","item_count","meter_start","meter_finish","tax_rate"]);
   for(const candidate of (Array.isArray(candidates)?candidates:[]).slice(0,24)){
     if(!candidate||typeof candidate!=="object")continue;
@@ -2381,7 +2387,8 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
       (k==="vat_treatment"&&(p==="fiscal_disclaimer"||p==="vat_summary_treatment"||p==="tax_rate"||/^lines\[\d{1,3}\]\.vat_rate$/.test(p)))))continue;
     seen.add(p);
     let result=null,reason="unverified_conversion";
-    if(raw!==clean(source(p))||!localized(p,raw)){reason="source_mismatch_or_uncertain";}
+    if(duplicatePaths.has(p)){reason="multiple_semantic_candidates";}
+    else if(raw!==clean(source(p))||!localized(p,raw)){reason="source_mismatch_or_uncertain";}
     else if(k==="date"){
       const m=raw.match(/^(\d{1,2})([./-]|\s+)(\d{1,2})\2(\d{2}|\d{4})$/);
       if(m&&["DMY","MDY"].includes(fmt)&&(m[4].length===4||+m[4]<=49)){
@@ -2443,10 +2450,26 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
 // Keep compatible but unproven readings visible without authorizing accounting.
 function semanticReviewSuggestions(normalized,audit,regions=[],operatorVerified=new Set()){
   if(!normalized||audit?.status!=="complete")return normalized;
+  audit.decisions=[];
   for(const row of audit.candidates||[]){
     const p=row.field_path,field=normalized.fields?.[p];
-    if(!field||operatorVerified.has(p)||row.interpreted===null||row.interpreted===undefined||
-       !["date","number","duration"].includes(row.kind)||row.status!=="compatible"||
+    const accepted=(audit.applied||[]).some(a=>a.field_path===p&&a.value===row.interpreted);
+    const decision=(status,reason)=>audit.decisions.push({field_path:p,kind:row.kind,status,reason});
+    if(operatorVerified.has(p)){decision("operator_verified","human_confirmation");continue;}
+    if(accepted||row.status==="agree"){decision("accepted",accepted?"corroborated":"baseline_agreement");continue;}
+    if(row.status==="rejected"||row.interpreted==null){decision("rejected",row.reason);continue;}
+    if(row.status==="conflict"){
+      decision("conflict",row.reason);
+      if(field&&row.baseline!=null&&!field.semantic_conflict){
+        const reason="AI interpretation differs from the independently normalized value. Verify the original.";
+        field.semantic_conflict={value:row.interpreted,baseline:row.baseline,kind:row.kind,source:"semantic_interpretation"};
+        if(!(normalized.issues||[]).some(i=>i.field_path===p&&i.code==="semantic_conflict"))
+          normalized.issues.push({field_path:p,code:"semantic_conflict",message:reason});
+      }
+      continue;
+    }
+    decision("review","not_independently_corroborated");
+    if(!field||!["date","number","duration"].includes(row.kind)||row.status!=="compatible"||
        field.status!=="ambiguous"||field.value!==null||field.suggested_value!=null||
        !(normalized.issues||[]).some(i=>i.field_path===p&&i.code==="ambiguous"&&i.requires_review!==false)||
        (normalized.issues||[]).some(i=>i.field_path===p&&i.code!=="ambiguous")||
@@ -2458,7 +2481,7 @@ function semanticReviewSuggestions(normalized,audit,regions=[],operatorVerified=
          regions.some(r=>r.field_path===p&&(r.date_layout||r.weekday_marker))||
          !ctx.evidence_paths?.some(k=>regions.some(r=>r.field_path===k&&regions.some(t=>t.field_path===p&&t.page===r.page))))continue;
     }
-    const reason="AI interpretation is consistent with the localized source, but needs operator confirmation.";
+    const reason="AI interpretation matches a possible conversion of the localized source; confirm before using it.";
     field.suggested_value=row.interpreted;
     field.semantic_suggestion={kind:row.kind,format:row.format,unit:row.unit||null,source:"semantic_interpretation",decision:"review"};
     field.reason=reason;
@@ -2466,6 +2489,7 @@ function semanticReviewSuggestions(normalized,audit,regions=[],operatorVerified=
       i.suggested_value=row.interpreted;i.message=reason;
     }
   }
+  normalized.status=(normalized.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
   return normalized;
 }
 function semanticNormalizedDocument(doc,type,profile,regions,language,postalContext,context,candidates,scope,operatorVerified=new Set()){
