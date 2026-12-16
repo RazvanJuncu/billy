@@ -12,7 +12,7 @@ const CARD_EVIDENCE_FIELDS = ["payment_method","card_last4","card_brand",
 const PROFILE_FIELDS = {
   fuel_invoice:["aircraft_registration","flight_number","airport_icao","service_date","fuel_quantity","fuel_unit","fuel_density"],
   handling_invoice:["aircraft_registration","flight_number","airport_icao","service_date","aircraft_type","service_reference","arrival_airport","departure_destination","arrival_flight_number","departure_flight_number","arrival_datetime","departure_datetime","arrival_pax","departure_pax","outstanding_balance","aircraft_mtow","aircraft_reported_weight"],
-  taxi_receipt:["service_date","route_from","route_to","pickup_city","dropoff_city","pickup_country","dropoff_country","payment_method","merchant_city","merchant_postcode","merchant_country","licensing_municipality","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate"],
+  taxi_receipt:["service_date","route_from","route_to","pickup_city","dropoff_city","pickup_country","dropoff_country","payment_method","merchant_city","merchant_postcode","merchant_country","licensing_municipality","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate","vehicle_registration"],
   public_transport_ticket:["route_from","route_to","route_via","ticket_reference","ticket_valid_from","ticket_valid_until","travel_class","fare_type","transport_mode","journey_type","pickup_city","dropoff_city","pickup_country","dropoff_country","tax_rate"],
   city_tax_receipt:["property_name","guest_name","stay_start","stay_end","night_count","tax_rate"],
   catering_bill:["service_date","delivery_location","flight_number","aircraft_registration","service_reference","meal_count"],
@@ -43,7 +43,7 @@ const PROFILE_INSTRUCTIONS = {
   fuel_release:"Read the fuel delivery ticket itself; capture meters, delivered fuel and handwriting. Never derive unreadable meter digits.",
   fuel_invoice:"Fuel invoice: extract invoice totals, line items, delivered volume, unit, density, aircraft, flight and airport ONLY if printed.",
   handling_invoice:"Aviation handling invoice: extract services, charges, aircraft, flight, ICAO airport and service date ONLY if printed. Keep the billed station separate from inbound origin (arrival_airport) and outbound destination (departure_destination). A movement row labelled Arrival followed by an airport code normally names the inbound origin when the issuing airport provides arrival/landing services; preserve the printed code in arrival_airport, never copy it into airport_icao. If the service station is explicitly named rather than coded, preserve its full printed name for catalog resolution. Never infer the station from a supplier address alone. Capture the handling reference as service_reference, aircraft type, separately labelled inbound and outbound callsigns in arrival_flight_number and departure_flight_number respectively (never concatenate them or replace one with the other; retain a single legacy flight_number only when explicitly identified, or as the separately printed inbound identifier), separately labelled arrival/departure dates and times (preserve the printed timezone, do not infer it), respective passenger counts, and the explicit remaining unpaid balance separately from the grand total only when explicitly identified as outstanding or remaining after payments or credits. A printed Total Due, Total Due By Credit Card, Net To Pay or Amount Payable by itself is the original charge total, not proof of the current unpaid balance. Payment settlement is independently calculated from reviewed payment evidence. Preserve ETA/ETD versus ATA/ATD labels in notes; never imply an estimated movement actually occurred. Read an explicitly labelled maximum takeoff weight into aircraft_mtow, and a distinct printed movement, reported or billing weight into aircraft_reported_weight; retain the exact printed number and unit (or null when not printed), with separate source regions. Never substitute fleet data or assume the reported weight is MTOW. Never use a receipt transaction reference as the invoice or handling reference. A bare numeric movement identifier printed beside arrival/departure details is a service_reference candidate, not an assigned operational flight number. Keep the printed identifier and movement context in notes. Do not invent a flight number from a registration.",
-  taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration (preserve exact printed minutes or hours:minutes), and single explicit VAT percentage as tax_rate in their own fields. Extract pickup_city and dropoff_city only when separately identifiable from printed route endpoints; preserve route_from/route_to verbatim, including printed airport names and codes. Capture pickup_country/dropoff_country only when printed. Do not copy the merchant address into the trip endpoints or infer a flight. Do not invent a trip location when the route is blank.",
+  taxi_receipt:"Taxi/transport receipt: extract vendor, receipt number as invoice_number, transaction date, currency, total, route and payment method if printed. VAT and invoice number can be absent. Capture merchant address city and postcode separately from the explicitly labelled taxi licensing municipality, not as the trip origin or destination. Capture printed local departure and arrival times, distance in km, explicitly printed duration (preserve exact printed minutes, hours:minutes or minutes:seconds; do not assume two-component durations are hours:minutes), and single explicit VAT percentage as tax_rate in their own fields. Capture the printed taxi vehicle registration in vehicle_registration (not aircraft_registration). Transcribe an explicit non-VAT-registered supplier declaration verbatim into fiscal_disclaimer with its own localized region; never confuse it with zero-rating or exempt supplies. Extract pickup_city and dropoff_city only when separately identifiable from printed route endpoints; preserve route_from/route_to verbatim, including printed airport names and codes. Capture pickup_country/dropoff_country only when printed. Do not copy the merchant address into the trip endpoints or infer a flight. Do not invent a trip location when the route is blank.",
   public_transport_ticket:"Public transport ticket (rail, metro, bus, tram or ferry): preserve exact operator, ticket_reference (complete printed ticket identifier, not article/product code or invoice number), route_from, route_to, route_via, printed validity start and end as ticket_valid_from/ticket_valid_until including local time, travel_class, fare_type, transport_mode and journey_type when shown. Validity is not proof of actual travel, payment date or departure/arrival. Leave issue_date and service_date absent unless independently printed as such. Read fare as gross_amount and grand_total, explicitly included VAT rate in tax_rate and corresponding line vat_rate; never invent net or VAT amount. For two tickets each crop has its own identity and fare.",
   city_tax_receipt:"City / tourist tax charge: extract accommodation property, guest if printed, stay dates, taxable nights, rate, amount and currency. Do not mistake the whole hotel bill for a standalone tax; never duplicate a hotel expense.",
   catering_bill:"Aviation catering bill or receipt: extract items, service date, delivery location, flight and aircraft only if printed. A delivery charge line naming a city, station or airport is direct evidence for delivery_location: transcribe the actual place with a tight region, not an inferred airport code. Do not copy the supplier registered office or customer address as delivery location. Inspect repeated footer dates, invoice identifiers and registration. Meal count is NOT passenger count unless explicitly stated.",
@@ -696,15 +696,15 @@ function canonicalDate(raw){
     if(+m[1]<=12&&+m[2]<=12&&+m[1]!==+m[2])
       return {value:null,status:"ambiguous",reason:"Slash date could be DD/MM or MM/DD; confirm the source."};
     const a=+m[1],b=+m[2];day=b>12?b:a;month=b>12?a:b;year=+m[3];
-  }else if((m=text.match(/^(\d{1,2})([/.])(\d{1,2})\2(\d{2})$/))){
+  }else if((m=text.match(/^(\d{1,2})([/.-])(\d{1,2})\2(\d{2})$/))){
     // Short years on contemporary operational receipts: 00..49 => 2000..2049.
     // Older short years remain ambiguous instead of silently assuming a century.
     const first=+m[1],second=+m[3],shortYear=+m[4];
     if(shortYear>49)
       return {value:null,status:"ambiguous",reason:"Two-digit year does not establish the century; confirm the source."};
-    if(m[2]==="/"&&first<=12&&second<=12&&first!==second)
+    if(m[2]!=="."&&first<=12&&second<=12&&first!==second)
       return {value:null,status:"ambiguous",reason:"Slash date could be DD/MM or MM/DD; confirm the source."};
-    day=m[2]==="/"&&second>12?second:first;month=m[2]==="/"&&second>12?first:second;year=2000+shortYear;
+    day=m[2]!=="."&&second>12?second:first;month=m[2]!=="."&&second>12?first:second;year=2000+shortYear;
   }else if((m=text.match(/^(\d{1,2})\s+(\d{1,2})\s+(\d{2}|\d{4})$/))){
     const first=+m[1],second=+m[2];
     if(first<=12&&second<=12&&first!==second)
@@ -1330,12 +1330,48 @@ function canonicalLineMeasure(raw,kind){
   if(result.status!=="ok")return result;
   return {value:result.value,status:"ok",...(unit?{unit}:{}),...(currency?{currency}:{})};
 }
-function canonicalTripDuration(raw){
+function canonicalTripDuration(raw,doc=null,regions=[],language=null){
   const source=String(raw??"").trim();
-  const hm=source.match(/^(\d{1,3}):(\d{2})$/);
-  if(hm&&+hm[2]<60)return {value:+hm[1]*60 + +hm[2],unit:"min",status:"ok"};
+  const hms=source.match(/^(\d{1,3}):([0-5]\d):([0-5]\d)$/);
+  if(hms)return {value:+hms[1]*60 + +hms[2]+ +hms[3]/60,unit:"min",status:"ok",resolution:"explicit_three_component_elapsed_time"};
+  const hm=source.match(/^(\d{1,3}):([0-5]\d)$/);
+  if(hm){
+    const hours=+hm[1]*60 + +hm[2],minutes=+hm[1]+ +hm[2]/60;
+    const clock=v=>{const m=String(v??"").match(/^([01]?\d|2[0-3]):([0-5]\d)$/);return m?+m[1]*60 + +m[2]:null;};
+    const start=clock(doc?.trip_departure_time),end=clock(doc?.trip_arrival_time);
+    if(start!==null&&end!==null&&end>=start){
+      if(Math.abs(end-start-minutes)<1e-8&&hours!==minutes)return {value:minutes,unit:"min",status:"ok",resolution:"elapsed_time_matches_printed_clocks"};
+      return {value:hours,unit:"min",status:"ok",resolution:"elapsed_hours_minutes_clock_context"};
+    }
+    const waiting=(doc?.lines||[]).map((row,i)=>taxiWaitingQuantity(row,doc,i,regions)).filter(Boolean);
+    if(doc&&romanianReceiptContext(doc,regions,language)&&dateEvidenceClear(regions,"trip_duration_minutes",raw)&&waiting.length===1&&minutes>=waiting[0].value*60)
+      return {value:minutes,unit:"min",status:"ok",resolution:"romanian_taximeter_elapsed_time_context"};
+    return {value:null,status:"ambiguous",reason:"Two-component elapsed time could be hours:minutes or minutes:seconds; confirm the unit."};
+  }
   const parsed=canonicalNumber(source.replace(/\s*(?:min|minutes?)$/i,""));
   return parsed.status==="ok"&&Number.isInteger(parsed.value)&&parsed.value>=0?{...parsed,unit:"min"}:{value:null,status:"ambiguous",reason:"Verify the printed elapsed time."};
+}
+function taxiWaitingQuantity(row,doc,i,regions){
+  if(!row||!/\b(?:waiting|stationary|stationare|staționare)\b/i.test(String(row.description??"")))return null;
+  const m=String(row.quantity??"").trim().match(/^(\d{1,3}):([0-5]\d)$/);
+  const rate=canonicalLineMeasure(row.unit_price,"unit_price"),gross=canonicalNumber(row.gross_amount).value;
+  if(!m||rate.status!=="ok"||rate.value<=0||gross===null||(rate.unit&&rate.unit!=="h")||
+    !["quantity","unit_price","gross_amount"].every(k=>dateEvidenceClear(regions,"lines["+i+"]."+k,row[k])))return null;
+  const hours=(+m[1]*60 + +m[2])/3600,alternative=+m[1]+ +m[2]/60;
+  if(Math.abs(hours*rate.value-gross)>.00501||Math.abs(alternative*rate.value-gross)<=.00501)return null;
+  return {value:hours,unit:"h",status:"ok",resolution:"elapsed_minutes_seconds_times_hourly_rate"};
+}
+function taxiDistanceProof(doc,regions){
+  const raw=String(doc.trip_distance_km??"").trim();
+  if(!dateEvidenceClear(regions,"trip_distance_km",raw))return null;
+  const currency=canonicalCurrency(doc.currency).value;
+  const matches=(doc.lines||[]).flatMap((row,i)=>{
+    if(!/\b(?:km|kilomet(?:er|re)s?|distance|distanta|distanță)\b/i.test(String(row.description??""))||
+      String(row.quantity??"").trim()!==raw||!["quantity","unit_price","gross_amount"].every(k=>dateEvidenceClear(regions,"lines["+i+"]."+k,row[k])))return [];
+    const proof=resolveLineQuantity(row,doc,currency);
+    return proof&&proof.value>=0?[proof]:[];
+  });
+  return matches.length===1?{...matches[0],unit:"km",resolution:"distance_matches_reconciled_meter_fare"}:null;
 }
 function canonicalLineUnit(raw){
   const text=String(raw).toLowerCase().trim().replace(/\s+/g," ");
@@ -1693,7 +1729,7 @@ function romanianFiscalDateProof(doc,regions,path,language){
   if(String(language??"").toLowerCase().split("-")[0]!=="ro"||
     fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||
     !/^bon fiscal$/i.test(fiscalNoteValue(doc,"Document heading")||"")||
-    !/^bf\.?$/i.test(fiscalNoteValue(doc,"Document reference label")||""))return null;
+    !/^bf[.:]?$/i.test(fiscalNoteValue(doc,"Document reference label")||""))return null;
   const tax=taxIdAssessment(doc.supplier_tax_id);
   if(tax.country!=="RO"||tax.status!=="checksum_valid"||!dateEvidenceClear(regions,"supplier_tax_id",doc.supplier_tax_id))return null;
   if(doc.merchant_country&&dateIssuerCountry(doc.merchant_country)!=="RO")return null;
@@ -1713,6 +1749,25 @@ function romanianFiscalDateProof(doc,regions,path,language){
   const hits=regions.filter(r=>keys.includes(r.field_path));
   if(new Set(hits.map(r=>r.page)).size!==1||!hits.every(r=>evidenceBoxValid(r.box_2d)))return null;
   return {value:iso,status:"ok",resolution:"anaf_fiscal_receipt_identifier_and_printed_clock"};
+}
+// A local fiscal receipt can establish issuer context without a full unique ID.
+ // Require independent printed fields, not just language/currency or user locale.
+function romanianReceiptContext(doc,regions,language){
+  if(String(language??"").toLowerCase().split("-")[0]!=="ro"||
+    fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||
+    !/^bon fiscal$/i.test(fiscalNoteValue(doc,"Document heading")||"")||
+    !/^bf[.:]?$/i.test(fiscalNoteValue(doc,"Document reference label")||"")||
+    canonicalCurrency(doc.currency).value!=="RON"||
+    (doc.merchant_country&&dateIssuerCountry(doc.merchant_country)!=="RO"))return false;
+  const raw=String(doc.supplier_tax_id??"").trim();
+  const tax=taxIdAssessment(/^\d{2,10}$/.test(raw)?"RO"+raw:raw);
+  if(tax.country!=="RO"||tax.status!=="checksum_valid")return false;
+  if(!/^\d{1,5}$/.test(String(doc.invoice_number??"").trim())||
+    !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(String(doc.transaction_time??"").trim()))return false;
+  const keys=["supplier_tax_id","merchant_city","invoice_number","transaction_time"];
+  return keys.every(k=>dateEvidenceClear(regions,k,doc[k]))&&
+    new Set(regions.filter(r=>keys.includes(r.field_path)).map(r=>r.page)).size===1&&
+    regions.filter(r=>keys.includes(r.field_path)).every(r=>evidenceBoxValid(r.box_2d));
 }
 function verifiedDateOrder(document,regions,path,language=null,postalContext=null,profile=null,type="invoice"){
   const raw=String(document[path]??"").trim();
@@ -1737,6 +1792,10 @@ function verifiedDateOrder(document,regions,path,language=null,postalContext=nul
   const fiscalDate=type==="invoice"?romanianFiscalDateProof(document,regions,path,language):null;
   if(fiscalDate){
     country="ro";resolution=fiscalDate.resolution;
+  }else if(type==="invoice"&&["issue_date","service_date","payment_date"].includes(path)&&
+    !fiscalNoteValue(document,"ID UNIC")&&romanianReceiptContext(document,regions,language)&&
+    targetRows.every(r=>evidenceBoxValid(r.box_2d)&&regions.some(a=>a.field_path==="invoice_number"&&a.page===r.page))){
+    country="ro";resolution="corroborated_romanian_fiscal_receipt_date_order";
   }else if(country&&clear("merchant_country",document.merchant_country)){
     // The independently localized issuer country supports the format.
   }else if(type==="invoice"&&profile==="handling_invoice"&&country&&clear("airport_icao",document.airport_icao)&&clear("supplier_name",document.supplier_name)&&!regions.some(r=>r.field_path==="merchant_country")){
@@ -2004,6 +2063,23 @@ function receiptLineAmountGaps(doc,profile){
 // Notes are model output, not original evidence. Recover only uniquely matched
 // explicitly labelled amounts that reconcile to the independently read total.
 // The candidate always requires human verification; missing VAT is not zero.
+function taxiFiscalNoteCandidates(doc,profile){
+  if(profile!=="taxi_receipt")return [];
+  const notes=(Array.isArray(doc.notes)?doc.notes:[]).filter(n=>typeof n==="string");
+  const distinct=a=>[...new Set(a)];
+  const registrations=distinct(notes.flatMap(n=>{
+    const m=n.trim().match(/^NR\.?\s*AUTO\s*:?\s*([A-Z]{1,2}[- ]\d{2,3}[- ][A-Z]{3})$/i);
+    return m?[m[1]]:[];
+  }));
+  const declarations=distinct(notes.filter(n=>/^(?:neplatitor\s+tva|neplatitoare\s+tva)$/i.test(n.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[<>]/g,"").trim())));
+  const corrections=[];
+  for(const [field_path,items] of [["vehicle_registration",registrations],["fiscal_disclaimer",declarations]]){
+    if(doc[field_path]||items.length!==1)continue;
+    doc[field_path]=items[0];
+    corrections.push({field_path,original:null,value:items[0],reason:"labelled_note_candidate"});
+  }
+  return corrections;
+}
 function receiptReferenceNoteCandidate(doc,profile){
   if(!["crew_expense_receipt","generic_receipt","taxi_receipt","parking_receipt","city_tax_receipt","pax_gifts_receipt","other_expense","catering_bill","hotel_bill"].includes(profile)||doc.invoice_number)return [];
   const heading=fiscalNoteValue(doc,"Document heading"),label=fiscalNoteValue(doc,"Document reference label"),value=fiscalNoteValue(doc,"Document reference");
@@ -2304,8 +2380,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       if(+match[2]>23||+match[3]>59||(match[4]!==undefined&&+match[4]>59))return {value:null,status:"ambiguous",reason:"Invalid validity time."};
       return {value:day.value+"T"+match[2].padStart(2,"0")+":"+match[3]+(match[4]===undefined?"":":"+match[4]),status:"ok"};
     });
-    else if(name==="trip_duration_minutes")add(name,raw,canonicalTripDuration);
-    else if(name==="trip_distance_km")add(name,raw,v=>{const parsed=canonicalLineMeasure(v,"quantity");return parsed.status==="ok"&&parsed.value>=0&&(!parsed.unit||parsed.unit==="km")?{...parsed,unit:"km"}:{value:null,status:"ambiguous",reason:"Verify the printed distance in kilometres."};});
+    else if(name==="trip_duration_minutes")add(name,raw,v=>canonicalTripDuration(v,document,regions,language));
+    else if(name==="trip_distance_km")add(name,raw,v=>{const parsed=canonicalLineMeasure(v,"quantity");return parsed.status==="ok"&&parsed.value>=0&&(!parsed.unit||parsed.unit==="km")?{...parsed,unit:"km"}:profile==="taxi_receipt"&&taxiDistanceProof(document,regions)||{value:null,status:"ambiguous",reason:"Verify the printed distance in kilometres."};});
     else if(name==="fuel_density"){
       add(name,raw,canonicalDensity);
       // A clearly transcribed, unitless density is useful raw data, but not a
@@ -2522,6 +2598,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     fields[path]={raw:"",value:null,status:"ambiguous",reason:"Item amount missing; verify the source."};
   }
   const vatTreatments=lineVatTreatments(document,regions);
+  if(type==="invoice"&&/^(?:neplatitor\s+tva|neplatitoare\s+tva)$/i.test(String(document.fiscal_disclaimer??"").normalize("NFKD").replace(/\p{M}/gu,"").replace(/[<>]/g,"").trim())&&
+    canonicalNumber(document.vat_total).value===0&&dateEvidenceClear(regions,"fiscal_disclaimer",document.fiscal_disclaimer))
+    values.vat_document_treatment="supplier_not_vat_registered";
   // Preserve the invoice-level fiscal classification separately from the
   // numeric rate printed on each row. Do not equate exclusion with zero-rating.
   if(type==="invoice"&&/^excluded$/i.test(String(document.vat_summary_treatment??"").trim())&&
@@ -2556,6 +2635,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       }
       let parsed=name==="quantity"||name==="unit_price"?
         canonicalLineMeasure(text,name):canonicalNumber(text);
+      if(name==="quantity"&&profile==="taxi_receipt"&&parsed.status!=="ok")
+        parsed=taxiWaitingQuantity(raw,document,i,regions)||parsed;
       if(name==="quantity"&&parsed.status==="ambiguous")
         parsed=resolveLineQuantity(raw,document,currency)||parsed;
       if(name==="unit_price"&&parsed.status==="ambiguous")
@@ -3219,7 +3300,7 @@ function documentCrossChecks(doc,type,profile,evidence=[],regions=[]){
   if(profile==="taxi_receipt"){
     const clock=v=>{const m=String(v??"").match(/^(\d{1,2}):(\d{2})$/);return m&&+m[1]<24&&+m[2]<60?+m[1]*60 + +m[2]:null;};
     const start=clock(doc.trip_departure_time),end=clock(doc.trip_arrival_time);
-    if(doc.trip_duration_minutes!=null)money("taxi_duration",canonicalTripDuration(doc.trip_duration_minutes).value,start!==null&&end!==null&&end>=start?end-start:null,["trip_departure_time","trip_arrival_time","trip_duration_minutes"],0,[],null,true);
+    if(doc.trip_duration_minutes!=null)money("taxi_duration",canonicalTripDuration(doc.trip_duration_minutes,doc,regions).value,start!==null&&end!==null&&end>=start?end-start:null,["trip_departure_time","trip_arrival_time","trip_duration_minutes"],0,[],null,true);
     const rate=String(doc.tax_rate??"").trim();const pct=rate.endsWith("%")?number(rate.slice(0,-1)):null;
     if(valid(pct)&&pct>=0&&pct<=100)money("taxi_printed_vat_rate",vat,valid(subtotal)?subtotal*pct/100:null,["subtotal","tax_rate","vat_total"],.01,[],currency);
   }
@@ -4290,7 +4371,7 @@ const COMPLETENESS_PROFILE_FIELDS={
   generic_invoice:["invoice_number","subtotal","vat_total","due_date"],
   fuel_invoice:["invoice_number","fuel_quantity","fuel_unit","aircraft_registration","flight_number","airport_icao","service_date"],
   handling_invoice:["invoice_number","aircraft_registration","flight_number","airport_icao","service_date"],
-  taxi_receipt:["payment_amount","payment_evidence","payment_method","service_date","licensing_municipality","merchant_city","merchant_postcode","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate","route_from","route_to"],
+  taxi_receipt:["payment_amount","payment_evidence","payment_method","service_date","licensing_municipality","merchant_city","merchant_postcode","trip_departure_time","trip_arrival_time","trip_distance_km","trip_duration_minutes","tax_rate","route_from","route_to","vehicle_registration","fiscal_disclaimer"],
   public_transport_ticket:["ticket_reference","route_from","route_to","route_via","ticket_valid_from","ticket_valid_until","travel_class","fare_type","transport_mode","journey_type","tax_rate"],
   city_tax_receipt:["property_name","night_count","tax_rate"],
   catering_bill:["service_date","delivery_location","airport_icao","flight_number","aircraft_registration"],
@@ -5196,7 +5277,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     }
   }
   semanticCorrections.push(...lineNoteCorrections);
-  if(type==="invoice"&&!blockedLayout)semanticCorrections.push(...receiptReferenceNoteCandidate(fields,profile));
+  if(type==="invoice"&&!blockedLayout)semanticCorrections.push(...receiptReferenceNoteCandidate(fields,profile),...taxiFiscalNoteCandidates(fields,profile));
   if(type==="invoice")semanticCorrections.push(...reconcileNamedAccountDebit(fields,regions));
   if(type==="invoice")semanticCorrections.push(...separatePosTransactionType(fields,regions));
   if(profile==="handling_invoice")semanticCorrections.push(...reconcileHandlingMovement(fields,regions));

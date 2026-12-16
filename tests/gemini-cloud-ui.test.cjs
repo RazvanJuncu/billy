@@ -355,7 +355,7 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
   const fuelDoc={
     release_number:"29097",supplier_name:"THE PENNSYLVANIA STATE UNIVERSITY",
     operator_name:"NET JETS",airport:"KUNV",aircraft_registration:"N776QS",
-    flight_number:null,delivery_date:"04-13-24",fuel_type:"JET A",
+    flight_number:null,delivery_date:"04-03-24",fuel_type:"JET A",
     requested_quantity:null,delivered_quantity:"1417",quantity_unit:"GAL",
     truck_identifier:null,fueler_name:null,receiver_name:null,
     meter_start:"4301809",meter_finish:"4303226",
@@ -393,7 +393,7 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
   assert.equal(unresolvedDate.status,409,"An ambiguous fuel date must not pass approval");
   assert.match((await unresolvedDate.json()).detail,/YYYY-MM-DD/);
   assert.equal(source.state,"extracted");
-  const reviewed={...prediction.fuel_release,meter_finish:"4303225",delivery_date:"2024-04-13"};
+  const reviewed={...prediction.fuel_release,meter_finish:"4303225",delivery_date:"2024-04-03"};
   const approval=await handler(call("/api/vision/approve","POST",{
     headers:{...authHeaders,"Content-Type":"application/json"},
     body:JSON.stringify({extraction_id:prediction.extraction_id,document_type:"fuel_release",document:reviewed,confirmed:true,manual_confirmations:["aircraft_registration"]})
@@ -402,8 +402,8 @@ test("Fuel Release meter arithmetic is independent of OCR certainty and preserve
   assert.ok((await approval.json()).validation_warnings.some(w=>w.includes("Meter mismatch")));
   assert.equal(source.extracted_data.meter_finish,"4303226");
   assert.equal(source.reviewed_data.meter_finish,"4303225");
-  assert.equal(source.extracted_data.delivery_date,"04-13-24");
-  assert.equal(source.review_metadata.normalization.approved.values.delivery_date,"2024-04-13");
+  assert.equal(source.extracted_data.delivery_date,"04-03-24");
+  assert.equal(source.review_metadata.normalization.approved.values.delivery_date,"2024-04-03");
   const records=await handler(call("/api/vision/records"));
   const record=(await records.json()).records[0];
   assert.equal(record.extracted_data.meter_finish,"4303226");
