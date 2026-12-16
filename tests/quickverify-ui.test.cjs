@@ -491,7 +491,10 @@ test("Original drawer starts collapsed, toggles without resetting the active Jar
   const handle=find("ramp-source-handle"),evidence=find("ramp-evidence");
   assert.equal(evidence.hidden,true);
   assert.equal(handle.attrs["aria-expanded"],"false");
+  assert.ok(find("ramp-field-detail").contains(handle));
+  assert.equal(find("ramp-field-detail").hidden,true);
   segment("invoice_number").click();
+  assert.equal(find("ramp-field-detail").hidden,false);
   find("ramp-edit").click();
   find("ramp-field-input").value="INV-88";
   handle.click();
@@ -506,8 +509,9 @@ test("Original drawer starts collapsed, toggles without resetting the active Jar
   assert.deepEqual([...window.BillyReview.rampAudit().manual_confirmations],["invoice_number"]);
 });
 test("Original drawer supports horizontal drag and suppresses duplicate click",()=>{
-  const {find}=simulate();
+  const {find,segment}=simulate();
   const handle=find("ramp-source-handle"),evidence=find("ramp-evidence");
+  segment("invoice_number").click();
   const pointer=(type,x,y=10)=>handle.dispatchEvent({type,pointerId:1,button:0,clientX:x,clientY:y,preventDefault(){}});
   pointer("pointerdown",20);pointer("pointerup",90);
   assert.equal(evidence.hidden,false);
@@ -523,7 +527,8 @@ test("Original drawer supports horizontal drag and suppresses duplicate click",(
 });
 
 test("Original drawer uses a clean viewer, preserves evidence and toggles zoom and highlights",()=>{
-  const {find,dom}=simulate({originalViewer:true});
+  const {find,dom,segment}=simulate({originalViewer:true});
+  segment("invoice_number").click();
   const handle=find("ramp-source-handle"),visual=find("review-visual");
   assert.equal(visual.dataset.viewer,"compact");
   assert.equal(visual.dataset.highlights,"false");
@@ -545,4 +550,19 @@ test("Original drawer uses a clean viewer, preserves evidence and toggles zoom a
   zoom.click();highlights.click();
   assert.equal(visual.dataset.zoom,"fit");
   assert.equal(visual.dataset.highlights,"false");
+});
+
+test("Contextual original control disappears and closes the viewer when the active field is closed",()=>{
+  const {find,segment}=simulate();
+  const detail=find("ramp-field-detail"),handle=find("ramp-source-handle"),evidence=find("ramp-evidence");
+  assert.equal(detail.hidden,true);
+  assert.ok(detail.contains(handle));
+  segment("invoice_number").click();
+  assert.equal(detail.hidden,false);
+  handle.click();
+  assert.equal(evidence.hidden,false);
+  find("ramp-close").click();
+  assert.equal(detail.hidden,true);
+  assert.equal(evidence.hidden,true);
+  assert.equal(handle.attrs["aria-expanded"],"false");
 });
