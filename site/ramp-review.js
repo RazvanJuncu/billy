@@ -464,7 +464,8 @@
     toggleEvidence.setAttribute("aria-controls",evidence.id);
     const grip=create("span","ramp-source-grip");
     grip.setAttribute("aria-hidden","true");
-    toggleEvidence.append(grip);
+    const sourceLabel=create("span","ramp-source-label","Original");
+    toggleEvidence.append(grip,sourceLabel);
     let sourceOpen=false;
     const setSourceOpen=open=>{
       sourceOpen=Boolean(open);
@@ -474,8 +475,8 @@
       const label=sourceOpen?"Hide original document":"Show original document and colored regions";
       toggleEvidence.title=label;
       toggleEvidence.setAttribute("aria-label",label);
+      scheduleSourceHandleLayout();
     };
-    setSourceOpen(false);
     // Pointer drag snaps the drawer open or closed. A click (including
     // keyboard activation) remains the accessible equivalent.
     let drag=null,suppressClick=false;
@@ -506,7 +507,7 @@
       suppressClick=false;
       setSourceOpen(!sourceOpen);
     });
-    workspace.append(evidence,toggleEvidence,compact);
+    workspace.append(evidence,compact);
     root.append(workspace,advanced);
     const intro=create("div","ramp-header");
     intro.append(
@@ -701,9 +702,56 @@
     inspectOriginal.type="button";
     minorActions.append(fieldNotPresent,inspectOriginal,fieldCancel);
     fieldButtons.append(fieldConfirm,fieldEdit);
-    detail.append(fieldTitle,sourceTitle,sourceCrop,currentCaption,
+    const fieldHeading=create("div","ramp-field-heading");
+    fieldHeading.append(fieldTitle,toggleEvidence);
+    detail.append(fieldHeading,sourceTitle,sourceCrop,currentCaption,
       currentValue,fieldInput,calendarMode,reason,normalizedHint,onlinePanel,fieldButtons,minorActions);
     compact.append(detail);
+    // Keep the handle visually attached to the active card, outside the
+    // clipped result scroller. Narrow layouts use an inline header control.
+    const resultScroller=root.closest?.(".result-body");
+    let sourceFrame=null;
+    function layoutSourceHandle(){
+      sourceFrame=null;
+      if(!reviewActive||detail.hidden)return;
+      const rect=detail.getBoundingClientRect?.();
+      const bounds=resultScroller?.getBoundingClientRect?.();
+      const viewport=window.innerWidth||0;
+      const leftOffset=sourceOpen?59:80;
+      const gutter=Boolean(rect&&viewport>=901&&rect.left>=leftOffset+8);
+      toggleEvidence.dataset.gutter=String(gutter);
+      if(!gutter){
+        toggleEvidence.dataset.inView="true";
+        toggleEvidence.style.left="";
+        toggleEvidence.style.top="";
+        return;
+      }
+      const top=Math.max(rect.top+16,(bounds?.top??0)+6,6);
+      const bottom=Math.min(rect.bottom,bounds?.bottom??window.innerHeight,window.innerHeight);
+      toggleEvidence.dataset.inView=String(top+72<=bottom);
+      toggleEvidence.style.left=(rect.left-leftOffset)+"px";
+      toggleEvidence.style.top=top+"px";
+    }
+    function scheduleSourceHandleLayout(){
+      if(sourceFrame!==null)return;
+      if(typeof window.requestAnimationFrame==="function")sourceFrame=window.requestAnimationFrame(layoutSourceHandle);
+      else layoutSourceHandle();
+    }
+    const sourceObserver=typeof ResizeObserver==="function"?new ResizeObserver(scheduleSourceHandleLayout):null;
+    sourceObserver?.observe(detail);
+    sourceObserver?.observe(workspace);
+    window.addEventListener("scroll",scheduleSourceHandleLayout,true);
+    window.addEventListener("resize",scheduleSourceHandleLayout);
+    const previousDispose=disposeActiveCrop;
+    disposeActiveCrop=()=>{
+      previousDispose?.();
+      sourceObserver?.disconnect();
+      window.removeEventListener?.("scroll",scheduleSourceHandleLayout,true);
+      window.removeEventListener?.("resize",scheduleSourceHandleLayout);
+      if(sourceFrame!==null)window.cancelAnimationFrame?.(sourceFrame);
+      sourceFrame=null;
+    };
+    setSourceOpen(false);
     const feedback=create("p","ramp-feedback");
     feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
     compact.append(feedback);
@@ -912,7 +960,7 @@
       onlinePanel.hidden=true;
       cropper?.cancel();
       sourceCrop.replaceChildren();
-      detail.hidden=true;paint();
+      detail.hidden=true;setSourceOpen(false);paint();
     }
     function nextAttention(afterPath){
       // Keep the user's place: next unresolved segment, wrapping if needed.
@@ -1079,6 +1127,7 @@
           create("p","ramp-crop-status","Source crop unavailable · inspect the original document."));
       }
       detail.hidden=false;
+      scheduleSourceHandleLayout();
       setEditMode(false);
       paint();
       detail.scrollIntoView?.({block:"nearest",behavior:"smooth"});
