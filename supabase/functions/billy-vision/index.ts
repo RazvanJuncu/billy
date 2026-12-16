@@ -1729,7 +1729,7 @@ function romanianFiscalDateProof(doc,regions,path,language){
   if(String(language??"").toLowerCase().split("-")[0]!=="ro"||
     fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||
     !/^bon fiscal$/i.test(fiscalNoteValue(doc,"Document heading")||"")||
-    !/^bf\.?$/i.test(fiscalNoteValue(doc,"Document reference label")||""))return null;
+    !/^bf[.:]?$/i.test(fiscalNoteValue(doc,"Document reference label")||""))return null;
   const tax=taxIdAssessment(doc.supplier_tax_id);
   if(tax.country!=="RO"||tax.status!=="checksum_valid"||!dateEvidenceClear(regions,"supplier_tax_id",doc.supplier_tax_id))return null;
   if(doc.merchant_country&&dateIssuerCountry(doc.merchant_country)!=="RO")return null;
@@ -1756,7 +1756,7 @@ function romanianReceiptContext(doc,regions,language){
   if(String(language??"").toLowerCase().split("-")[0]!=="ro"||
     fiscalNoteValue(doc,"Fiscal heading visibility")?.toLowerCase()!=="clear"||
     !/^bon fiscal$/i.test(fiscalNoteValue(doc,"Document heading")||"")||
-    !/^bf\.?$/i.test(fiscalNoteValue(doc,"Document reference label")||"")||
+    !/^bf[.:]?$/i.test(fiscalNoteValue(doc,"Document reference label")||"")||
     canonicalCurrency(doc.currency).value!=="RON"||
     (doc.merchant_country&&dateIssuerCountry(doc.merchant_country)!=="RO"))return false;
   const raw=String(doc.supplier_tax_id??"").trim();
@@ -2063,6 +2063,23 @@ function receiptLineAmountGaps(doc,profile){
 // Notes are model output, not original evidence. Recover only uniquely matched
 // explicitly labelled amounts that reconcile to the independently read total.
 // The candidate always requires human verification; missing VAT is not zero.
+function taxiFiscalNoteCandidates(doc,profile){
+  if(profile!=="taxi_receipt")return [];
+  const notes=(Array.isArray(doc.notes)?doc.notes:[]).filter(n=>typeof n==="string");
+  const distinct=a=>[...new Set(a)];
+  const registrations=distinct(notes.flatMap(n=>{
+    const m=n.trim().match(/^NR\.?\s*AUTO\s*:?\s*([A-Z]{1,2}[- ]\d{2,3}[- ][A-Z]{3})$/i);
+    return m?[m[1]]:[];
+  }));
+  const declarations=distinct(notes.filter(n=>/^(?:neplatitor\s+tva|neplatitoare\s+tva)$/i.test(n.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[<>]/g,"").trim())));
+  const corrections=[];
+  for(const [field_path,items] of [["vehicle_registration",registrations],["fiscal_disclaimer",declarations]]){
+    if(doc[field_path]||items.length!==1)continue;
+    doc[field_path]=items[0];
+    corrections.push({field_path,original:null,value:items[0],reason:"labelled_note_candidate"});
+  }
+  return corrections;
+}
 function receiptReferenceNoteCandidate(doc,profile){
   if(!["crew_expense_receipt","generic_receipt","taxi_receipt","parking_receipt","city_tax_receipt","pax_gifts_receipt","other_expense","catering_bill","hotel_bill"].includes(profile)||doc.invoice_number)return [];
   const heading=fiscalNoteValue(doc,"Document heading"),label=fiscalNoteValue(doc,"Document reference label"),value=fiscalNoteValue(doc,"Document reference");
@@ -5260,7 +5277,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
     }
   }
   semanticCorrections.push(...lineNoteCorrections);
-  if(type==="invoice"&&!blockedLayout)semanticCorrections.push(...receiptReferenceNoteCandidate(fields,profile));
+  if(type==="invoice"&&!blockedLayout)semanticCorrections.push(...receiptReferenceNoteCandidate(fields,profile),...taxiFiscalNoteCandidates(fields,profile));
   if(type==="invoice")semanticCorrections.push(...reconcileNamedAccountDebit(fields,regions));
   if(type==="invoice")semanticCorrections.push(...separatePosTransactionType(fields,regions));
   if(profile==="handling_invoice")semanticCorrections.push(...reconcileHandlingMovement(fields,regions));
