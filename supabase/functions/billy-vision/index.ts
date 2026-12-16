@@ -2439,6 +2439,35 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
   }
   return report;
 }
+// Semantic candidates are independently conversion-checked by semanticShadow.
+// Keep compatible but unproven readings visible without authorizing accounting.
+function semanticReviewSuggestions(normalized,audit,regions=[],operatorVerified=new Set()){
+  if(!normalized||audit?.status!=="complete")return normalized;
+  for(const row of audit.candidates||[]){
+    const p=row.field_path,field=normalized.fields?.[p];
+    if(!field||operatorVerified.has(p)||row.interpreted===null||row.interpreted===undefined||
+       !["date","number","duration"].includes(row.kind)||row.status!=="compatible"||
+       field.status!=="ambiguous"||field.value!==null||field.suggested_value!=null||
+       !(normalized.issues||[]).some(i=>i.field_path===p&&i.code==="ambiguous"&&i.requires_review!==false)||
+       (normalized.issues||[]).some(i=>i.field_path===p&&i.code!=="ambiguous")||
+       audit.context?.country_status==="conflict")continue;
+    if(row.kind==="date"){
+      const ctx=audit.context;
+      if(!ctx||!["printed_match","context_candidate"].includes(ctx.country_status)||
+         !["DMY","MDY"].includes(row.format)||ctx.date_order!==row.format||
+         regions.some(r=>r.field_path===p&&(r.date_layout||r.weekday_marker))||
+         !ctx.evidence_paths?.some(k=>regions.some(r=>r.field_path===k&&regions.some(t=>t.field_path===p&&t.page===r.page))))continue;
+    }
+    const reason="AI interpretation is consistent with the localized source, but needs operator confirmation.";
+    field.suggested_value=row.interpreted;
+    field.semantic_suggestion={kind:row.kind,format:row.format,unit:row.unit||null,source:"semantic_interpretation",decision:"review"};
+    field.reason=reason;
+    for(const i of normalized.issues||[])if(i.field_path===p&&i.code==="ambiguous"){
+      i.suggested_value=row.interpreted;i.message=reason;
+    }
+  }
+  return normalized;
+}
 function semanticNormalizedDocument(doc,type,profile,regions,language,postalContext,context,candidates,scope,operatorVerified=new Set()){
   const baseline=normalizeDocument(doc,type,profile,regions,language,postalContext);
   const audit=semanticShadow(doc,regions,context,candidates,baseline,language,scope?.blocked===true,scope);
@@ -2516,6 +2545,7 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
     audit.applied.push({field_path:"fiscal_disclaimer",value:vat.interpreted,resolution:"ai_explicit_non_vat_declaration_and_zero_vat"});
   }
   if(issuerProof&&ctx.country_status!=="conflict")normalized.issuer_context={country,source:ctx.country_status==="printed_match"?"printed":"ai_inferred_corroborated",evidence_paths:ctx.evidence_paths};
+  semanticReviewSuggestions(normalized,audit,trusted,operatorVerified);
   return {normalized,audit};
 }
 // Reconstruct only sanitized candidates from server-stored audit and original
@@ -10426,6 +10456,12 @@ function pendingSemanticNormalization(record,base){
       result.issues=(result.issues||[]).filter(i=>!(i.field_path===path&&i.code==="rate_unit_missing"));
     }
     result.values.vat_document_treatment="excluded";
+  }
+  // Rebuild suggestions from saved source and sanitized candidates, not stale client state.
+  const semantic=storedSemanticInputs(record,doc);
+  if(semantic.candidates){
+    const audit=semanticShadow(doc,regions,semantic.context,semantic.candidates,result,record.translation_metadata?.source_language,semantic.scope?.blocked===true,semantic.scope);
+    semanticReviewSuggestions(result,audit,regions);
   }
   result.status=(result.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
   return result;
