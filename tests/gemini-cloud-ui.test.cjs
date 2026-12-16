@@ -1217,3 +1217,13 @@ test("Extraction stores semantic context as private shadow evidence without chan
   assert.equal(prediction.invoice.semantic_interpretations,undefined);
   assert.ok(googlePrompts.some(p=>p.includes("semantic_interpretations SEPARATELY")));
 });
+
+test("Semantic response grammar avoids provider-side bounded arrays and enum expansion",()=>{
+  const schema=code.slice(code.indexOf("const SEMANTIC_CONTEXT_SCHEMA="),code.indexOf("const SEMANTIC_PROMPT="));
+  assert.doesNotMatch(schema,/maxItems|enum:/);
+  assert.match(schema,/issuer_country/);
+  assert.match(schema,/field_path/);
+  assert.match(code,/\.slice\(0,24\)/);
+  assert.match(code,/\.slice\(0,8\)/);
+  assert.match(code,/schema_complexity/);
+});
