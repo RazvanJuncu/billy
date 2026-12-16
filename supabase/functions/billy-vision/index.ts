@@ -219,7 +219,7 @@ const INSTRUCTIONS =
   "dates, meter readings, currency codes, numeric values, quantities, brands or fuel grades. " +
   "For invoices issued on behalf of another party, supplier_name and supplier_tax_id belong to the legal supplier, not the intermediary or buyer. Capture the distinct invoice_issuer and issuer_tax_id only if explicitly identified, and commercial_brand only when visibly printed; never guess a brand or combine tax IDs. The merchant address belongs to the legal supplier, not the intermediary. "+
   "For all tax identifiers read the exact printed country prefix and digits from the specific entity block, with a separate tight evidence region per identifier. Do not repair digits to make a checksum pass, infer a country prefix, or borrow a number from another entity. "+
-  "In notes, preserve the exact printed PRIMARY document heading as one entry prefixed Document heading: (for example Pro forma invoice, Facture, Order confirmation, Delivery note). Do not infer a heading from the selected expense profile. Omit if absent or unreadable. On fuel invoices, preserve each explicitly labelled delivery ticket/release reference as a separate notes entry prefixed Fuel delivery reference: followed by the exact printed identifier; do not infer references. "+
+  "In notes, preserve the exact printed PRIMARY document heading as one entry prefixed Document heading: (for example Pro forma invoice, Facture, Order confirmation, Delivery note). Do not infer a heading from the selected expense profile. Omit if absent or unreadable. Add exactly one notes entry Fiscal heading visibility: clear, obscured, illegible, or absent (use obscured if another document or crop covers the title; never guess). If a document identifier is visible, preserve its actual printed label separately as Document reference label: followed by the literal label (e.g. Ground Handling Charge Note No., Doc, Invoice No., Order No.); never invent an invoice label. Preserve the printed charge-note, order, estimate or delivery reference in service_reference where available, not as invoice_number; if the profile has no service_reference use a note Document reference: followed by the literal identifier. A receipt number may still use the existing receipt field convention. Payment confirmation, a tax ID, an itemized total and the expense profile do not establish that a document is a final invoice. Keep fiscal evidence within the existing notes limit and never include payment secrets. On fuel invoices, preserve each explicitly labelled delivery ticket/release reference as a separate notes entry prefixed Fuel delivery reference: followed by the exact printed identifier; do not infer references. "+
   "For every invoice or receipt, inspect only the PRIMARY document for printed payment evidence. Capture an explicit estimate-not-final-invoice disclaimer verbatim in fiscal_disclaimer with a tight printed evidence region; do not treat an estimate as a fiscal invoice. "+
   "For an explicitly printed card payment fee or percentage surcharge after a subtotal, preserve the original row order and literal description including percentage. Provide separate tight source regions for the fee row description and amount and the printed subtotal and grand total. Do not invent an amount, percentage or source region. Distinguish fee rows from tax and discounts. "+
   "For every populated line VAT rate, include a tight localized region with its exact printed transcription. Do not omit repeated identical zeros. For a printed paid sentence localize the full payment_evidence and the individual date, method and amount where visible. " +
@@ -7175,18 +7175,46 @@ function invoiceRequestEligible(record){
 function fiscalDocumentAssessment(record){
   const d=record?.reviewed_data||{},profile=financialProfile(record);
   const fold=v=>String(v||"").normalize("NFKC").toLowerCase().replace(/\s+/g," ").trim();
-  const headings=[...new Set((Array.isArray(d.notes)?d.notes:[]).filter(n=>typeof n==="string"&&/^Document heading:\s*\S/i.test(n)).map(n=>n.replace(/^Document heading:\s*/i,"").trim()))];
-  const heading=headings.length===1?headings[0]:null,h=fold(heading),disclaimer=fold(d.fiscal_disclaimer);
+  const notes=Array.isArray(d.notes)?d.notes:[];
+  const one=prefix=>{
+    const values=[...new Set(notes.filter(n=>typeof n==="string"&&n.toLowerCase().startsWith(prefix.toLowerCase()+":")).map(n=>n.slice(prefix.length+1).trim()).filter(Boolean))];
+    return values.length===1?values[0]:null;
+  };
+  // An independently reviewed source is advisory evidence only. Bind it
+  // to the archived source hash; do not overwrite approved extraction values.
+  const audit=record?.review_metadata?.fiscal_source_review;
+  const reviewed=audit?.source==="audit_visual_review"&&Boolean(record.source_sha256)&&audit.record_source_sha256===record.source_sha256;
+  const heading=reviewed?(typeof audit.heading==="string"?audit.heading:null):one("Document heading");
+  const rawVisibility=reviewed?audit.heading_visibility:one("Fiscal heading visibility");
+  const visibility=["clear","obscured","illegible","absent"].includes(fold(rawVisibility))?fold(rawVisibility):(heading?"clear":"unknown");
+  const referenceLabel=reviewed?(typeof audit.reference_label==="string"?audit.reference_label:null):one("Document reference label");
+  const h=fold(heading),label=fold(referenceLabel),disclaimer=fold(d.fiscal_disclaimer);
+  const refKind=/\bcharge note\b|\b(?:handling|service) (?:report|statement)\b/.test(label)?"charge_note":
+    /\b(?:invoice|facture|rechnung|fattura|factur[ăa])\b/.test(label)&&!/\bpro[ -]?forma\b/.test(label)?"invoice":
+    /\b(?:order|commande|bestellung|pro[ -]?forma|estimate|quotation|delivery|lieferschein|devis)\b/.test(label)?"supporting_reference":
+    /\b(?:doc|document)\b/.test(label)?"document":"unknown";
+  const evidence={heading,heading_visibility:visibility,reference_label:referenceLabel,reference_kind:refKind,
+    ...(reviewed?{evidence_origin:"audit_visual_review"}:{evidence_origin:"reviewed_extraction"})};
+  const result=(role,source,reason,needs_verification=false)=>({...evidence,role,source,reason,needs_verification});
   const nonFinal=/\bnon[- ]fiscal receipt\b|\bno financial value\b|\bnot (?:a |an )?(?:final |tax |fiscal )?invoice\b|\b(?:cannot|can not|must not|does not constitute|should not)\b.{0,60}\b(?:final|fiscal|tax)?\s*invoice\b/.test(disclaimer);
-  if(profile==="payment_slip")return {role:"payment_evidence",heading,source:"profile"};
-  if(profile==="fuel_release")return {role:"delivery_evidence",heading,source:"profile"};
-  if(profile==="supplier_statement")return {role:"statement",heading,source:"profile"};
-  if(nonFinal)return {role:"non_final",heading,source:"printed_disclaimer"};
-  if(/\bpro[ -]?forma\b|\b(?:devis|kostenvoranschlag|offerta|preventivo)\b|\b(?:order confirmation|booking confirmation|confirmation de commande|bestellbestätigung|delivery note|bon de livraison|lieferschein|aviz de însoțire|charge estimate|handling estimate|quotation)\b/.test(h))return {role:"non_final",heading,source:"heading"};
-  if(/^(?:(?:tax |commercial |final |fuel |handling )?invoice|facture(?: fiscale)?|rechnung|fattura|factur[ăa](?: fiscal[ăa])?|factura)(?:\s*(?:no\.?|n[°º]|nr\.?|#|:).*)?$/.test(h))return {role:"invoice_heading",heading,source:"heading"};
-  if(/^(?:fiscal receipt|bon fiscal|tax receipt|kassenbon|quittung)(?:\s*(?:no\.?|nr\.?|#|:).*)?$/.test(h))return {role:"receipt_heading",heading,source:"heading"};
-  if(profile==="public_transport_ticket")return {role:"transport_ticket",heading,source:"profile"};
-  return {role:"unverified",heading,source:heading?"heading":"insufficient_evidence"};
+  if(profile==="payment_slip")return result("payment_evidence","profile","Payment evidence alone does not identify a final invoice.");
+  if(profile==="fuel_release")return result("delivery_evidence","profile","Fuel delivery evidence is not a supplier invoice.");
+  if(profile==="supplier_statement")return result("statement","profile","Supplier statement is not an individual invoice.");
+  if(nonFinal)return result("non_final","printed_disclaimer","Printed wording explicitly indicates non-final or non-fiscal evidence.");
+  if(visibility==="clear"&&/\bpro[ -]?forma\b|\b(?:devis|kostenvoranschlag|offerta|preventivo)\b|\b(?:order confirmation|booking confirmation|confirmation de commande|bestellbestätigung|delivery note|bon de livraison|lieferschein|aviz de însoțire|charge estimate|handling estimate|quotation|charge note|handling report|service report)\b/.test(h))
+    return result("non_final","heading","Printed heading identifies a supporting document rather than a final invoice.");
+  if(profile==="public_transport_ticket")return result("transport_ticket","profile","Transport ticket; acceptance depends on company policy.");
+  if(["obscured","illegible"].includes(visibility))return result("unverified","heading_visibility","Fiscal title is "+visibility+". Obtain a clearer original before deciding whether a new invoice is required.",true);
+  if(visibility==="clear"&&/^(?:(?:tax |commercial |final |fuel |handling )?invoice|facture(?: fiscale)?|rechnung|fattura|factur[ăa](?: fiscal[ăa])?|factura)(?:\s*(?:no\.?|n[°º]|nr\.?|#|:).*)?$/.test(h))
+    return result("invoice_heading","heading","Invoice heading observed; this alone does not certify legal or tax validity.");
+  if(visibility==="clear"&&/^(?:fiscal receipt|bon fiscal|tax receipt|kassenbon|quittung)(?:\s*(?:no\.?|nr\.?|#|:).*)?$/.test(h))
+    return result("receipt_heading","heading","Receipt heading observed; acceptance depends on company policy.");
+  // Do not generate warnings for legacy records solely because the older
+  // extraction schema never asked for a heading. Explicit uncertainty is
+  // different from an unassessed historical record.
+  const assessed=reviewed||Boolean(rawVisibility);
+  return result("unverified",heading?"heading":"insufficient_evidence",
+    assessed?"Fiscal purpose cannot be established from the visible heading. Review the original and supporting documents.":"Historical fiscal evidence not assessed.",assessed);
 }
 // Consolidated fuel invoices may mention several delivery serials. Propose
 // each explicitly referenced release independently; never create a link.
@@ -7212,7 +7240,7 @@ function fuelInvoiceCandidates(release,invoices){
 }
 async function invoiceRequestStatus(principal,id){
   const record=(await database(principal,"GET","document_records",{
-    select:"id,state,parent_document_id,document_type,created_by,review_metadata,reviewed_data",
+    select:"id,state,parent_document_id,document_type,created_by,source_sha256,review_metadata,reviewed_data",
     organization_id:"eq."+principal.organization_id,id:"eq."+id,limit:"1"
   }))[0];
   if(!invoiceRequestEligible(record))return null;
@@ -7374,6 +7402,14 @@ function financialRelationshipIntelligence(roots,proofs,links,allocations,ops,re
           "Fuel delivery evidence is not a supplier invoice. Check billing cycle, source archive and supplier before requesting an invoice."}));
       continue;
     }
+    const fiscal=fiscalDocumentAssessment(r);
+    if(fiscal.needs_verification){
+      const key=financialFingerprint(r)||r.id;
+      if(supportSeen.has(key))continue;supportSeen.add(key);
+      mergeIssue(entry(r,["fiscal_verification_needed"],{
+        relationship_reason:fiscal.reason}));
+      continue;
+    }
     if(!["payment_slip","fuel_release","supplier_statement"].includes(profile)&&nonFiscal(r)){
       const anchor=approvedEstimateAnchor(r);
       if(anchor&&byId.get(anchor)?.state==="approved")continue;
@@ -7383,7 +7419,7 @@ function financialRelationshipIntelligence(roots,proofs,links,allocations,ops,re
       // invoice, not proof it is absent from the source system.
       mergeIssue(entry(r,["final_invoice_review"],{
         collection_candidate:Boolean(reviewer)&&invoiceRequestEligible(r),
-        relationship_reason:"Reviewed heading or disclaimer indicates a non-final document. Check whether a final invoice is already available."}));
+        relationship_reason:fiscal.reason+" Check whether a final invoice is already available."}));
     }
   }
   // A verified, specifically linked final invoice is evidence that a
