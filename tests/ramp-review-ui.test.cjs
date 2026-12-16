@@ -528,8 +528,10 @@ test("Operational summaries preserve uncertainty and keep full explanations coll
 
 test("Relationship cards are closed native disclosures in one shared list, retaining evidence and visible exceptions",()=>{
  const start=ramp.indexOf("    const attachmentRefresh=[];"),end=ramp.indexOf("    if(externalChecks.length)",start),group=ramp.slice(start,end);
- assert.equal((group.match(/create\("details","ramp-attachment-row ramp-relationship"\)/g)||[]).length,2);
- assert.equal((group.match(/create\("summary","ramp-attachment-header ramp-relationship-header"\)/g)||[]).length,2);
+ assert.equal((group.match(/create\("details","ramp-attachment-row ramp-relationship"\)/g)||[]).length,3);
+ assert.equal((group.match(/create\("summary","ramp-attachment-header ramp-relationship-header"\)/g)||[]).length,3);
+ assert.match(group,/ctx.append\(content\);relationships.append\(ctx\)/);
+ assert.match(group,/content.hidden=edited/);
  assert.doesNotMatch(group,/\.open\s*=|setAttribute\("open"/);
  assert.match(group,/checks.filter\(c=>c.status==="advisory"\)/);
  assert.match(group,/checks.filter\(c=>c.status==="inconclusive"\)/);
