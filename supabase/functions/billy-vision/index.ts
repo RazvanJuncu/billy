@@ -142,6 +142,9 @@ const FINANCIAL_STRUCTURE_SCHEMA={type:"object",properties:{
   excluded_rows:{type:"array",items:{type:"integer"}}
 },required:["groups","total_members","excluded_rows"],additionalProperties:false};
 const FINANCIAL_STRUCTURE_PROMPT=" For expense documents with independently printed intermediate totals or informational rates, return financial_structure separately from raw lines and notes. Groups are printed checkpoints, in dependency order, with verbatim label, amount, currency, source page and separate tight original-coordinate label_box and amount_box. Members are r0, r1 etc for zero-based extracted line indices, or g0, g1 etc for earlier printed groups. total_members identifies components of the printed grand_total. excluded_rows identifies displayed line amounts not included in the payable total, based on the visible section/column meaning, never by trying subsets of numbers to force a match. Keep every printed line exactly as read; do not duplicate checkpoints as charge lines. Use each charge exactly once and each group exactly once. Preserve all VAT, discounts and fee readings separately; do not invent missing amounts or use supporting payment slips. Only return a graph if membership is clear from the primary paper, and every checkpoint is actually printed and localized. Otherwise return empty groups, total_members and excluded_rows. A model-proposed exclusion will require human confirmation.";
+// Financial summary evidence must survive long itemized documents. This final
+// instruction is intentionally adjacent to the image, after profile hints.
+const FINANCIAL_FEE_EVIDENCE_PROMPT=" FINAL INVOICE EVIDENCE CHECK (mandatory for each explicitly printed financial fee, including disbursement, card/payment surcharges and separately added gratuity): after assigning the final zero-based lines array indices, put the fee evidence FIRST in regions. For each fee, include TWO distinct tightly localized regions with field_path lines[i].description (literal printed fee label including printed percentage and punctuation) and lines[i].net_amount or lines[i].gross_amount (the actual populated amount field, literal printed amount with currency if adjacent), substituting i with the actual final array index. A post-tax card fee uses gross_amount, not net_amount. Also include distinct subtotal (printed net amount), vat_total (when printed), and grand_total regions. Include each even if the arithmetic is obvious, even if the fee is below the main services table or appears only in the payment summary, and even on a long document. A financial_structure checkpoint or a note is NOT a substitute for these regions. For each region supply the original page, separate tight box_2d, exact printed transcription, script_type, visual_clarity, alternate_readings and visual_reason as required by the schema. Do not copy the same box for label and amount, use an attached POS as evidence, or invent an unreadable region. If genuinely unreadable, mark uncertainty or omit an unlocatable region; do not claim clear evidence. Check that each located fee has both required field paths in the final JSON before responding. Keep every other extracted line and evidence region.";
 const invoiceSchemaFor = profile => {
   const fields=[...new Set([...BASE_INVOICE_FIELDS,
     ...(!NON_EXPENSE_PROFILES.includes(profile)?["tax_rate"]:[]),
@@ -3354,7 +3357,7 @@ function lineVatTreatments(doc,regions=[]){
 // legacy checks, warnings, confidence promotions, or approval requirements.
 // Recognize explicit fee roles before doing arithmetic; never search subsets
 // of line amounts to force a subtotal to match. Unknown structures abstain.
-const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.4";
+const HIERARCHICAL_RECONCILIATION_VERSION="2.0-alpha.5";
 function cleanFinancialStructure(raw){
   if(!raw||!Array.isArray(raw.groups)||!Array.isArray(raw.total_members)||!Array.isArray(raw.excluded_rows)||
      !raw.groups.length||raw.groups.length>24||!raw.total_members.length||raw.total_members.length>200||raw.excluded_rows.length>200)return null;
@@ -3470,7 +3473,7 @@ function postTaxPaymentFeeShadow(doc,type,profile){
   const rows=Array.isArray(doc?.lines)?doc.lines:[];
   if(rows.length<2||rows.length>200)return null;
   const fold=v=>String(v??"").normalize("NFKD").replace(/\p{M}/gu,"").trim().toLowerCase().replace(/\s+/g," ");
-  const label=v=>fold(v).match(/^(?:(?:credit|debit) card fee|card payment fee|card processing fee|payment card surcharge|comision plata cu cardul|comision card)\s*(?:\(\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%\s*\)|[: -]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%)?$/);
+  const label=v=>fold(v).replace(/\s*:\s*$/,"").match(/^(?:(?:credit|debit) card fee|card payment fee|card processing fee|payment card surcharge|comision plata cu cardul|comision card)\s*(?:\(\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%\s*\)|[: -]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%)?$/);
   const fees=rows.flatMap((r,i)=>label(r?.description)?[{i,match:label(r.description)}]:[]);
   if(fees.length!==1||fees[0].i!==rows.length-1)return null;
   const index=fees[0].i,fee=rows[index],has=v=>v!=null&&String(v).trim()!=="";
@@ -3523,7 +3526,7 @@ function postTaxPaymentFeeArbitration(doc,shadow,legacy,regions){
     const n=Math.round(p.value*100);
     return Number.isSafeInteger(n)&&Math.abs(p.value*100-n)<1e-5?n:null;
   };
-  const fold=v=>String(v??"").normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
+  const fold=v=>String(v??"").normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ").replace(/\s*:\s*$/,"");
   const exact=(path,value,parse)=>{
     const matches=regions.filter(r=>r.field_path===path);
     const expected=parse(value),r=matches[0];
@@ -5727,7 +5730,8 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
           "Extract only the large underlying PRIMARY document. Ignore all data printed on the smaller overlaid paper. "+
           "Do not copy totals, dates, references or vendors from the overlay. Mark obscured fields uncertain rather than inventing. "+
           "Ignore content inside these normalized 0-1000 x1,y1,x2,y2 rectangles: "+
-          JSON.stringify(excludedNested.map(({x1,y1,x2,y2})=>({x1,y1,x2,y2})))+".":"")},
+          JSON.stringify(excludedNested.map(({x1,y1,x2,y2})=>({x1,y1,x2,y2})))+".":"")+
+        (type==="invoice"&&!NON_EXPENSE_PROFILES.includes(profile)?FINANCIAL_FEE_EVIDENCE_PROMPT:"")},
       {inline_data:{mime_type:mime,data:b64(bytes)}}
     ]}],
     generationConfig:{responseMimeType:"application/json",
