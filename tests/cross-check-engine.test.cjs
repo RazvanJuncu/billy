@@ -647,3 +647,38 @@ test("Explicit non-VAT registration remains separate from zero-rating and is not
   assert.equal(ctx.hybrid({...doc,tax_rate:"20%"},"invoice","generic_invoice",regions,"en",null,null,candidates,null).normalized.values.vat_document_treatment,undefined);
   assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions.slice(1),"en",null,null,candidates,null).normalized.values.vat_document_treatment,undefined);
 });
+
+test("Semantic arbitration exposes the Romanian POS date and other compatible readings without approving them",()=>{
+  const doc={supplier_name:"Synthetic restaurant SRL",merchant_city:"SUCEAVA",currency:"LEI",issue_date:"03/12/2026",payment_date:"03/12/2026",grand_total:"1.500"};
+  const r=(field_path)=>({field_path,transcription:doc[field_path],page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
+  const regions=Object.keys(doc).map(r);
+  const context={issuer_country:"RO",country_basis:"inferred",date_order:"DMY",evidence_paths:["merchant_city","currency"]};
+  const candidates=["issue_date","payment_date"].map(field_path=>({field_path,kind:"date",raw:doc[field_path],value:"2026-12-03",format:"DMY",unit:null}));
+  candidates.push({field_path:"grand_total",kind:"number",raw:"1.500",value:"1500",format:"grouped_dot",unit:null});
+  const original=JSON.stringify(doc);
+  const run=(c=context,items=candidates,rr=regions,manual=new Set())=>ctx.hybrid(doc,"invoice","payment_slip",rr,"ro",null,c,items,null,manual);
+  const {normalized,audit}=run();
+  for(const p of ["issue_date","payment_date"]){
+    assert.equal(normalized.fields[p].status,"ambiguous");
+    assert.equal(normalized.fields[p].value,null);
+    assert.equal(normalized.fields[p].suggested_value,"2026-12-03");
+    assert.equal(normalized.fields[p].suggestion_source,"semantic_interpretation");
+    assert.ok(normalized.issues.some(i=>i.field_path===p&&i.suggested_value==="2026-12-03"&&i.requires_review!==false));
+    assert.equal(normalized.values[p],undefined);
+  }
+  assert.equal(normalized.fields.grand_total.suggested_value,1500);
+  assert.equal(normalized.values.grand_total,undefined);
+  assert.equal(audit.applied.length,0);
+  assert.equal(normalized.status,"needs_review");
+  assert.equal(JSON.stringify(doc),original);
+  assert.equal(run({...context,date_order:"MDY"}).normalized.fields.issue_date.suggested_value,undefined);
+  assert.equal(run({...context,evidence_paths:["currency"]}).normalized.fields.issue_date.suggested_value,undefined);
+  assert.equal(run(context,candidates,regions.filter(r=>r.field_path!=="issue_date")).normalized.fields.issue_date.suggested_value,undefined);
+  assert.equal(run(context,candidates,regions,new Set(["issue_date"])).normalized.fields.issue_date.suggested_value,undefined);
+  const duplicate={...candidates[0],format:"MDY",value:"2026-03-12"};
+  assert.equal(run(context,[...candidates,duplicate]).normalized.fields.issue_date.suggested_value,undefined);
+  const stored={document_type:"invoice",extracted_data:doc,regions_data:regions,translation_metadata:{source_language:"ro"},review_metadata:{classification:{profile:"payment_slip"},semantic_shadow:audit}};
+  const replay=ctx.storedSemantic(stored,doc);
+  assert.equal(run(replay.context,replay.candidates).normalized.fields.issue_date.suggested_value,"2026-12-03");
+});
+
