@@ -302,11 +302,9 @@ body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){m
 .ramp-evidence .review-visual[data-viewer="compact"] .review-sheet-image canvas{width:100%;max-width:none;max-height:none;height:auto;margin:0}
 .ramp-evidence .review-visual[data-viewer="compact"][data-zoom="enlarged"] .review-sheet{width:150%}
 .ramp-evidence .review-visual[data-viewer="compact"][data-highlights="false"] .review-sheet-markers{display:none}
-.ramp-viewer-note{font-size:10px;color:#a0a4a8;margin:8px 0 0;line-height:1.45}
 .ramp-evidence .review-visual[data-viewer="compact"] .review-preview-status:empty{display:none}
 .ramp-viewer-diagnostics{margin-top:8px;color:#a6aab0;font-size:11px}
 .ramp-viewer-diagnostics summary{cursor:pointer;padding:7px 0;outline-offset:3px}
-.ramp-viewer-diagnostics .review-visual-heading{margin-top:6px}
 .ramp-viewer-diagnostics .review-region-list{max-height:240px;overflow:auto;scrollbar-width:thin}
 .ramp-viewer-diagnostics .review-region-row{background:#1c1e20}
 @media(max-width:900px){
