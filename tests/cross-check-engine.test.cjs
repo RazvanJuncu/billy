@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const edge=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-vision/index.ts"),"utf8");
 const ctx={};
 vm.runInNewContext(edge.slice(edge.indexOf("function parseAmount("),edge.indexOf("async function saveCrossCheckAudit("))+
-  "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;",ctx);
+  "\nthis.run=documentCrossChecks;this.mca=mathematicalConfidence;this.normalize=normalizeDocument;this.taxiNotes=taxiFiscalNoteCandidates;",ctx);
 const invoice={currency:"RON",subtotal:"200.00",vat_total:"42.00",grand_total:"242.00",aircraft_registration:"YR-ABC",flight_number:"ABC123",service_date:"07.11.2026",lines:[{description:"Synthetic handling",quantity:"1",unit_price:"200.00",net_amount:"200.00",vat_rate:"21%",vat_amount:"42.00"}]};
 const item=(role,value,page=2,currency=null,target_currency=null,line_index=null)=>({role,value,page,currency,target_currency,line_index,box_2d:[1,1,2,2]});
 const evidence=[item("aircraft_registration","YR-ABC",1),item("aircraft_registration","YR ABC",2),item("flight_number","ABC123",1),item("flight_number","ABC123",2),item("service_date","07.11.2026",1),item("service_date","07.11.2026",2),item("period_start","01.11.2026",1),item("period_end","20.11.2026",1),item("exchange_rate","5.00",1,"EUR","RON"),item("foreign_line_net","40.00",1,"EUR",null,0),item("handling_basic","30.00",2,"EUR"),item("handling_additional_total","10.00",2,"EUR"),item("handling_total","40.00",2,"EUR",null,0),item("airport_landing","0",2,"EUR"),item("airport_lighting","0",2,"EUR"),item("airport_passenger","0",2,"EUR"),item("airport_security","0",2,"EUR"),item("airport_parking","0",2,"EUR"),item("airport_total","0",2,"EUR"),item("charge_note_grand_total","48.40",2,"EUR")];
@@ -536,4 +536,16 @@ test("Romanian fiscal taxi dates, meter duration and decimal distance share corr
   assert.equal(ctx.normalize(badFare,"invoice","taxi_receipt",regions,"ro").fields.trip_duration_minutes.status,"ambiguous");
   assert.equal(ctx.normalize({issue_date:"23-12-26"},"invoice").values.issue_date,"2026-12-23");
   assert.equal(ctx.normalize({issue_date:"03-12-26"},"invoice").fields.issue_date.status,"ambiguous");
+});
+
+test("Explicit taxi note recovery does not claim independent visual verification",()=>{
+  const doc={notes:["NR.AUTO SU-78-TDH","<<NEPLATITOR TVA>>"]};
+  const corrections=ctx.taxiNotes(doc,"taxi_receipt");
+  assert.equal(doc.vehicle_registration,"SU-78-TDH");
+  assert.equal(doc.fiscal_disclaimer,"<<NEPLATITOR TVA>>");
+  assert.equal(corrections.length,2);
+  assert.ok(corrections.every(c=>c.reason==="labelled_note_candidate"));
+  const conflict={notes:["NR.AUTO SU-78-TDH","NR.AUTO B-123-ABC"]};
+  assert.equal(ctx.taxiNotes(conflict,"taxi_receipt").length,0);
+  assert.equal(ctx.taxiNotes({notes:doc.notes},"handling_invoice").length,0);
 });
