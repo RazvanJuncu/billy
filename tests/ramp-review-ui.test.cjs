@@ -538,3 +538,12 @@ test("Relationship cards are closed native disclosures in one shared list, retai
  assert.match(group,/if\(relationships.childElementCount\)compact.append\(relationships\)/);
  assert.match(css,/\.ramp-relationship-header:focus-visible\{/);
 });
+
+test("Collapsed source drawer does not consume Jar layout width or stretch the review card",()=>{
+  assert.match(css,/\.ramp-source-handle\{position:absolute;/);
+  assert.match(css,/\.ramp-review-workspace\[data-source-open="true"\]\{display:flex;/);
+  assert.match(css,/\.result-body:has\(\.ramp-review-workspace\)\{flex:0 1 auto;min-height:0!important\}/);
+  assert.doesNotMatch(css,/writing-mode:vertical/);
+  assert.doesNotMatch(ramp,/ramp-source-handle-label/);
+  assert.match(ramp,/toggleEvidence\.setAttribute\("aria-label",label\)/);
+});
