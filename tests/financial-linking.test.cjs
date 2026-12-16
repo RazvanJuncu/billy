@@ -558,3 +558,29 @@ test("Italian commercial receipt heading is not a supplier invoice or payment sl
   doc.reviewed_data.notes[1]="Fiscal heading visibility: obscured";
   assert.equal(fiscal(doc).role,"unverified");
 });
+
+test("Translated commercial receipt heading requires corroboration and clears derived fiscal attention without reprocessing",()=>{
+  const x=mount(),ctx=vm.createContext(x);
+  const fiscal=vm.runInNewContext("fiscalDocumentAssessment",ctx);
+  const intel=vm.runInNewContext("financialRelationshipIntelligence",ctx);
+  const doc=record(INVOICE,"crew_expense_receipt","37.00");
+  doc.reviewed_data.notes=["Document heading: COMMERCIAL DOCUMENT of sale or service","Fiscal heading visibility: clear","Document reference label: DOCUMENTO N.","Document reference: 0363-0064"];
+  doc.reviewed_data.invoice_number="0363-0064";
+  const before=JSON.stringify(doc);
+  assert.equal(fiscal(doc).role,"receipt_heading");
+  assert.equal(fiscal(doc).needs_verification,false);
+  const result=intel([doc],[],[],[],{canonical:[doc],attention:[]},{partial:false,states:new Map(),items:[]},false,true);
+  assert.equal(result.attention.some(r=>r.id===INVOICE&&r.issues.includes("fiscal_verification_needed")),false);
+  assert.equal(JSON.stringify(doc),before);
+  doc.reviewed_data.notes[0]="Document heading: Commercial document";
+  assert.equal(fiscal(doc).role,"unverified");
+  doc.reviewed_data.notes[0]="Document heading: Commercial document of sale or service";
+  doc.reviewed_data.notes[2]="Document reference label: Doc";
+  assert.equal(fiscal(doc).role,"unverified");
+  doc.reviewed_data.notes[2]="Document reference label: DOCUMENTO N.";
+  doc.reviewed_data.notes[1]="Fiscal heading visibility: obscured";
+  assert.equal(fiscal(doc).role,"unverified");
+  doc.reviewed_data.notes[1]="Fiscal heading visibility: clear";
+  doc.reviewed_data.fiscal_disclaimer="NO FINANCIAL VALUE";
+  assert.equal(fiscal(doc).role,"non_final");
+});
