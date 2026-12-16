@@ -2900,8 +2900,8 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
   for(const name of ["subtotal","vat_total","grand_total","outstanding_balance","payment_amount"]){
     if(!(name in values))continue;
     amounts[name]={value:values[name],currency};
-    const written=String(document[name]||"").match(/(?:^|\s)(CHF|EUR|RON|USD|GBP|RSD|PLN|HUF|CZK|TRY|MDL)(?:$|\s)/i);
-    if(written&&currency&&written[1].toUpperCase()!==currency)
+    const written=printedAmountCurrency(document[name]);
+    if(written&&currency&&written!==currency)
       issue(name,"currency_mismatch","Currency explicitly printed beside this amount conflicts with the document currency.");
   }
   const lines=Array.isArray(document.lines)?document.lines:[];
