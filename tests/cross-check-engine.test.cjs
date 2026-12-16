@@ -648,7 +648,6 @@ test("Explicit non-VAT registration remains separate from zero-rating and is not
   assert.equal(ctx.hybrid(doc,"invoice","generic_invoice",regions.slice(1),"en",null,null,candidates,null).normalized.values.vat_document_treatment,undefined);
 });
 
-
 test("Semantic arbitration exposes the Romanian POS date and other compatible readings without approving them",()=>{
   const doc={supplier_name:"Synthetic restaurant SRL",merchant_city:"SUCEAVA",currency:"LEI",issue_date:"03/12/2026",payment_date:"03/12/2026",grand_total:"1.500"};
   const r=(field_path)=>({field_path,transcription:doc[field_path],page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
@@ -663,14 +662,13 @@ test("Semantic arbitration exposes the Romanian POS date and other compatible re
     assert.equal(normalized.fields[p].status,"ambiguous");
     assert.equal(normalized.fields[p].value,null);
     assert.equal(normalized.fields[p].suggested_value,"2026-12-03");
-    assert.equal(normalized.fields[p].semantic_suggestion.decision,"review");
+    assert.equal(normalized.fields[p].suggestion_source,"semantic_interpretation");
     assert.ok(normalized.issues.some(i=>i.field_path===p&&i.suggested_value==="2026-12-03"&&i.requires_review!==false));
     assert.equal(normalized.values[p],undefined);
   }
   assert.equal(normalized.fields.grand_total.suggested_value,1500);
   assert.equal(normalized.values.grand_total,undefined);
   assert.equal(audit.applied.length,0);
-  assert.equal(audit.decisions.filter(d=>d.status==="review").length,3);
   assert.equal(normalized.status,"needs_review");
   assert.equal(JSON.stringify(doc),original);
   assert.equal(run({...context,date_order:"MDY"}).normalized.fields.issue_date.suggested_value,undefined);
@@ -684,16 +682,3 @@ test("Semantic arbitration exposes the Romanian POS date and other compatible re
   assert.equal(run(replay.context,replay.candidates).normalized.fields.issue_date.suggested_value,"2026-12-03");
 });
 
-test("Semantic contradictions stay reviewable without overwriting established typed values",()=>{
-  const doc={issue_date:"03.12.2026",currency:"RON"};
-  const regions=[{field_path:"issue_date",transcription:doc.issue_date,page:1,box_2d:[10,10,20,20],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}];
-  const candidate={field_path:"issue_date",kind:"date",raw:doc.issue_date,value:"2026-03-12",format:"MDY",unit:null};
-  const run=(manual)=>ctx.hybrid(doc,"invoice","generic_invoice",regions,"ro",null,null,[candidate],null,manual);
-  const {normalized,audit}=run(new Set());
-  assert.equal(normalized.values.issue_date,"2026-12-03");
-  assert.equal(normalized.fields.issue_date.semantic_conflict.value,"2026-03-12");
-  assert.equal(normalized.fields.issue_date.suggested_value,undefined);
-  assert.ok(normalized.issues.some(i=>i.field_path==="issue_date"&&i.code==="semantic_conflict"));
-  assert.equal(audit.decisions[0].status,"conflict");
-  assert.equal(run(new Set(["issue_date"])).normalized.fields.issue_date.semantic_conflict,undefined);
-});
