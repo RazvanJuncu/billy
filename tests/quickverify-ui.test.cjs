@@ -98,6 +98,15 @@ function fakeDocument(){
 }
 function simulate(options={}){
   const dom=fakeDocument(),cropped=[],disposals=[];
+  if(options.desktopGeometry){
+    dom.root.closest=()=>({getBoundingClientRect:()=>options.desktopGeometry.bounds});
+    const make=dom.document.createElement;
+    dom.document.createElement=tag=>{
+      const el=make(tag);
+      el.getBoundingClientRect=()=>options.desktopGeometry.rail;
+      return el;
+    };
+  }
   const copied={
     supplier_name:"Supplier Ltd",supplier_tax_id:null,customer_name:null,
     invoice_number:"INV-42",issue_date:null,due_date:null,currency:"USD",
@@ -146,7 +155,8 @@ function simulate(options={}){
         dispose(){disposals.push("disposed");}
       })
     },
-    addEventListener(){},dispatchEvent(){}
+    ...(options.desktopGeometry?{innerWidth:1440,innerHeight:900}:{}),
+    addEventListener(type,cb){if(options.desktopGeometry)options.desktopGeometry.listeners[type]=cb;},dispatchEvent(){}
   };
   class Event{
     constructor(type,opts={}){this.type=type;this.bubbles=!!opts.bubbles;}
@@ -572,4 +582,26 @@ test("Original control is available without a selected field and stays open when
   assert.equal(handle.attrs["aria-expanded"],"true");
   handle.click();
   assert.equal(evidence.hidden,true);
+});
+
+test("Desktop original arrow keeps one viewport anchor through split, field selection and resize",()=>{
+  const geometry={bounds:{top:100,bottom:400,left:250},rail:{width:520,right:630},listeners:{}};
+  const {find,segment}=simulate({desktopGeometry:geometry});
+  const handle=find("ramp-source-handle");
+  const check=(left)=>{
+    assert.equal(handle.dataset.gutter,"true");
+    assert.equal(handle.dataset.inView,"true");
+    assert.equal(handle.style.left,left+"px");
+    assert.equal(handle.style.top,undefined,"vertical anchor is exclusively viewport CSS");
+  };
+  check(220);
+  geometry.bounds={top:100,bottom:850,left:30};
+  handle.click();check(640);
+  segment("invoice_number").click();
+  geometry.bounds={top:100,bottom:780,left:30};
+  geometry.listeners.resize();check(640);
+  find("ramp-close").click();
+  geometry.listeners.scroll();check(640);
+  geometry.bounds={top:100,bottom:350,left:250};
+  handle.click();check(220);
 });
