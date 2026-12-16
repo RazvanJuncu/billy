@@ -1210,7 +1210,7 @@ test("Extraction stores semantic context as private shadow evidence without chan
   const response=await handler(call("/api/vision/extract","POST",{body:form}));
   assert.equal(response.status,200);
   const prediction=await response.json(),record=stored.get(prediction.extraction_id);
-  assert.equal(record.review_metadata.semantic_shadow.mode,"shadow");
+  assert.equal(record.review_metadata.semantic_shadow.mode,"hybrid");
   assert.equal(record.review_metadata.semantic_shadow.candidates[0].status,"agree");
   assert.equal(record.extracted_data.issue_date,"2026-11-07");
   assert.equal(record.extracted_data.document_context,undefined);
