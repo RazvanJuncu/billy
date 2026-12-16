@@ -9622,17 +9622,18 @@ function photoSplitBoxes(input,validateBox){
   // Classifier coordinates are quantized to 0–1000. Repair only a tiny
   // shared edge between otherwise clearly separate papers; never split a
   // contained paper, a corner intersection, or a substantial overlap.
-  const tolerance=3;
+  // Bound classifier jitter by both image scale and the smaller paper's scale.
+  const tolerance=10,relativeTolerance=.02;
   const seams=[];
   for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){
     const a=boxes[i],b=boxes[j];
     if(!overlaps(a,b))continue;
     const dx=Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1);
     const dy=Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1);
-    const horizontal=dx<=tolerance&&dx<=Math.min(a.x2-a.x1,b.x2-b.x1)*.01&&
+    const horizontal=dx<=tolerance&&dx<=Math.min(a.x2-a.x1,b.x2-b.x1)*relativeTolerance&&
       dy>=Math.min(a.y2-a.y1,b.y2-b.y1)*.5&&
       ((a.x1<b.x1&&a.x2<b.x2)||(b.x1<a.x1&&b.x2<a.x2));
-    const vertical=dy<=tolerance&&dy<=Math.min(a.y2-a.y1,b.y2-b.y1)*.01&&
+    const vertical=dy<=tolerance&&dy<=Math.min(a.y2-a.y1,b.y2-b.y1)*relativeTolerance&&
       dx>=Math.min(a.x2-a.x1,b.x2-b.x1)*.5&&
       ((a.y1<b.y1&&a.y2<b.y2)||(b.y1<a.y1&&b.y2<a.y2));
     if(horizontal===vertical)return null;
