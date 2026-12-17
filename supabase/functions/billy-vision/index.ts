@@ -10507,6 +10507,25 @@ async function cropIntakeImage(bytes,mime,boxes,reviewCrop=false){
   return output;
 }
 
+// Revalidate the complete original PDF before replacing a standalone extraction.
+async function verifyStandalonePdfReprocess(pdf,job,existing,bytes,mapPdf){
+  const count=pdf.getPageCount();
+  if(job.batch_id||job.nested_parent_id||job.nested_boxes||job.page_from!=null||job.page_to!=null||
+    !Number.isInteger(count)||count<1||count>30)return false;
+  if(count===1)return true;
+  const c=existing.review_metadata?.classification;
+  if(c?.status!=="confident"||c.multiple_documents_visible!==false||
+     c.documents?.length||c.nested_documents?.length)return false;
+  // Do not call the mutating intake preflight: this is a read-only map check.
+  const form=new FormData();
+  form.set("file",new File([bytes],job.filename,{type:"application/pdf"}));
+  form.set("page_count",String(count));
+  const reply=await mapPdf(new Request("https://billy.internal/document-map",{method:"POST",body:form}));
+  if(!reply.ok)return false;
+  const map=await reply.json();
+  return map.automatic===true&&Array.isArray(map.overlay_pages)&&map.overlay_pages.length===0&&
+    Array.isArray(map.groups)&&map.groups.length===1&&map.groups[0].first_page===1&&map.groups[0].last_page===count;
+}
 // A retained PDF overlay can be retried only when its original single-page
 // raster and every independently staged child crop reproduce exactly.
 async function verifyPdfReprocessFamily(pdf,job,children,cropImage,sha256,boxesFor){
@@ -10560,12 +10579,12 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
           // Internal admin-queued reprocess; never expose an unauthenticated
           // entrypoint or treat a document's printed content as a request.
           let eligibleSource=job.source_mime.startsWith("image/");
-          // Standalone PDFs must be one page. An existing PDF overlay must
-          // additionally reproduce its original raster and every child crop.
+          // Standalone PDFs must revalidate as a single logical document.
+          // An existing PDF overlay must reproduce its original raster and every child crop.
           if(job.source_mime==="application/pdf"&&!job.batch_id&&!job.nested_parent_id){
             try{
               const pdf=await loadIntakePdf(bytes);
-              if(!job.nested_boxes)eligibleSource=pdf.getPageCount()===1;
+              if(!job.nested_boxes)eligibleSource=await verifyStandalonePdfReprocess(pdf,job,existing,bytes,mapPdfDocuments);
               else{
                 const children=await database(owner,"GET",INTAKE_TABLE,{select:"id,organization_id,created_by,status,source_mime,source_sha256,source_bytes,nested_parent_id,nested_slot,batch_id,nested_boxes",
                   ...scope,nested_parent_id:"eq."+job.id,limit:"4"});
@@ -10577,7 +10596,7 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
             !PROFILE_NAMES.includes(existing.review_metadata?.classification?.profile)||existing.review_metadata?.classification?.profile==="unknown"||
             existing.reviewed_data||existing.original_storage_key||!eligibleSource||
             (job.nested_parent_id&&job.nested_boxes))
-            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved staged image or verified single-page PDF with a known profile and unchanged attachment geometry."});
+            return await finish({status:"failed",attention_reason:"Reprocess requires an unapproved staged image or verified single-document PDF with a known profile and unchanged attachment geometry."});
           const guard={id:"eq."+job.id,...scope,state:"eq.extracted",source_sha256:"eq."+job.source_sha256,
             "review_metadata->>reprocess_request":"eq."+request,reviewed_data:"is.null",original_storage_key:"is.null",select:"id"};
           let meta=existing.review_metadata;
