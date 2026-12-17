@@ -830,3 +830,43 @@ test("Pending normalization refresh upgrades 039 without mutating stored OCR or 
   assert.ok(protectedResult.issues.some(i=>i.field_path==="supplier_name"));
   assert.equal(protectedResult.status,"needs_review");
 });
+
+test("Dotted VAT heading and marked zero with matching exemption footnote preserve raw evidence (053)",()=>{
+  const c=normalizer();
+  const lines=[188.71,6.66,6.66,41.02,21.04,1.72,40.64,5.40,71.68,80.25,360,44].map((n,i)=>({description:"Service "+i,net_amount:n.toFixed(2),vat_rate:"0 *"}));
+  const doc={currency:"EUR",subtotal:"867,78",grand_total:"867,78",vat_total:"0,00",vat_column_heading:"V.A.T. %",notes:["*) V.A.T. free acc. to § 6 Abs. 1 USTG 1994"],lines};
+  const region=(field_path,transcription,box_2d,page=1)=>({field_path,transcription,box_2d,page,visual_clarity:"clear",script_type:"printed",alternate_readings:[]});
+  const regions=[region("vat_column_heading",doc.vat_column_heading,[390,690,400,757]),...lines.map((r,i)=>region("lines["+i+"].vat_rate",r.vat_rate,[406+i*15,714,417+i*15,735]))];
+  const convert=(d=doc,r=regions)=>c.convert(d,"invoice","handling_invoice",r);
+  const result=convert();
+  assert.equal(result.values.grand_total,867.78);
+  assert.equal(result.issues.filter(i=>i.code==="rate_unit_missing").length,0);
+  for(let i=0;i<lines.length;i++){
+    assert.equal(result.fields["lines["+i+"].vat_rate"].raw,"0 *");
+    assert.equal(result.line_items[i].values.vat_treatment,"exempt");
+    assert.equal(result.line_items[i].values.vat_rate,undefined);
+  }
+  assert.equal(convert({...doc,notes:[]}).fields["lines[0].vat_rate"].status,"ambiguous");
+  assert.equal(convert({...doc,notes:["*) V.A.T. free shipping"]}).fields["lines[0].vat_rate"].status,"ambiguous");
+  assert.equal(convert(doc,regions.filter(r=>r.field_path!=="lines[0].vat_rate")).fields["lines[0].vat_rate"].status,"ambiguous");
+  assert.equal(convert(doc,regions.map(r=>r.field_path==="lines[0].vat_rate"?{...r,page:2}:r)).fields["lines[0].vat_rate"].status,"ambiguous");
+  const variant=(vat_rate,vat_amount=null)=>({...doc,lines:lines.map((r,i)=>i===0?{...r,vat_rate,vat_amount}:r)});
+  const vr=raw=>regions.map(r=>r.field_path==="lines[0].vat_rate"?{...r,transcription:raw}:r);
+  assert.equal(convert(variant("20 *"),vr("20 *")).fields["lines[0].vat_rate"].status,"ambiguous");
+  assert.equal(convert(variant("0 *","1,00")).fields["lines[0].vat_rate"].status,"ambiguous");
+  assert.equal(convert(variant("0%"),vr("0%")).line_items[0].values.vat_treatment,"zero_rate");
+  assert.equal(convert({...doc,vat_column_heading:"VAT"},regions.map(r=>r.field_path==="vat_column_heading"?{...r,transcription:"VAT"}:r)).fields["lines[0].vat_rate"].status,"ambiguous");
+});
+test("Normalization contract uses existing semantic schema and profile-specific instructions",()=>{
+  const start=edge.indexOf("function normalizationContractPrompt("),end=edge.indexOf("// Display-only orientation.",start);
+  assert.ok(start>0&&end>start);
+  const sandbox={};
+  vm.runInNewContext(edge.slice(start,end)+"\nthis.prompt=normalizationContractPrompt;",sandbox);
+  const invoice=sandbox.prompt("invoice","handling_invoice"),fuel=sandbox.prompt("fuel_release","fuel_release");
+  assert.match(invoice,/Raw fields and regions must preserve/);
+  assert.match(invoice,/V\.A\.T\. %/);
+  assert.match(invoice,/exempt from zero_rate and excluded/);
+  assert.match(fuel,/Unqualified gallons are ambiguous/);
+  assert.doesNotMatch(fuel,/VAT: preserve literal/);
+  assert.match(edge,/SEMANTIC_PROMPT\+normalizationContractPrompt\(type,profile\)\+PREVIEW_ROTATIONS_PROMPT/);
+});

@@ -124,6 +124,13 @@ const SEMANTIC_INTERPRETATIONS_SCHEMA={type:"array",items:{type:"object",propert
   unit:{type:["string","null"]}
 },required:["field_path","kind","raw","value","format","unit"],additionalProperties:false}};
 const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Context values: country_basis printed/inferred/unknown; date_order DMY/MDY/YMD/mixed/unknown; decimal_separator dot/comma/mixed/unknown (use literal . or ,); thousands_separator literal . or , or space/apostrophe/none/mixed/unknown. At most 8 evidence_paths. Candidate kind date/number/duration/vat_treatment; format DMY/MDY/YMD/decimal_comma/decimal_dot/grouped_comma/grouped_dot/HH:MM/MM:SS/HH:MM:SS/explicit/unknown. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates and ASCII decimal numeric strings without grouping. For elapsed times, use field-specific format HH:MM, MM:SS or HH:MM:SS according to the transaction context and plausibility. Copy the exact raw elapsed text into value as well as raw: Billy computes the exact conversion from the raw digits, with minutes for trip_duration_minutes and hours for hourly-billed waiting quantities. Do not calculate a decimal duration. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
+// Extraction guidance shares the existing semantic schema; never replace source text.
+function normalizationContractPrompt(type,profile){
+  const common=" BILLY NORMALIZATION CONTRACT v1.0: Raw fields and regions must preserve the actual printed characters; canonical values belong only in the existing semantic_interpretations when the kind is supported. Dates: 08.12.2026 and 8 Dec 2026 mean ISO 2026-12-08; slash dates need explicit DMY/MDY interpretation from context; do not use the upload day. Amounts: 1.234,56 and 1,234.56 normalize to 1234.56; 1,500 or 1.500 alone is ambiguous, distinguish using printed context and arithmetic. Currency accepts EUR, EURO, €, RON, LEI, GBP, £, TRY, TL, ₺ and explicit ISO codes; never guess an ambiguous symbol. Aircraft YRWHO, YR WHO and YR-WHO normalize to YR-WHO; do not confuse registration with flight number. Keep identifiers as strings including leading zeros. Missing values stay null; no invented regions.";
+  const invoice=" VAT: preserve literal V.A.T. %, VAT %, TVA % or other printed heading, and each row's literal rate or marker (e.g. 0 *, 0%, *, 20%). Include clear separate heading and per-row VAT regions, with original page and coordinates. Copy the complete matching exemption footnote into notes verbatim, including its marker (e.g. *) V.A.T. free acc. to ...); distinguish exempt from zero_rate and excluded. A generic tax column, a marker without matching legend, or zero VAT total alone is not proof of exemption. Use vat_treatment candidates only where supported by the actual evidence; retain numeric rates, printed footnotes, amounts and totals independently. Preserve payment labels such as Visa (VI) as raw, never infer a card number or payment date. Preserve explicit quantity and price units (h, t, km, per h/per t); do not treat a clock time as a quantity.";
+  const fuel=" Fuel units: L, litre(s), liter(s), litri, ltr; kg, kilogram(s); t, tonnes, metric tons; m³ or m3; US gal or Imp gal only when explicitly qualified. Unqualified gallons are ambiguous; never infer mass, volume, density or a conversion from aircraft type. Preserve printed units and raw meter readings.";
+  return common+(type==="invoice"?invoice:"")+(type==="fuel_release"?fuel:"")+(profile==="taxi_receipt"?" Taxi elapsed durations: distinguish trip start/end clock times from elapsed HH:MM, MM:SS or HH:MM:SS; Billy computes minutes from raw digits.":"");
+}
 // Display-only orientation. All evidence coordinates remain in source space.
 const PREVIEW_ROTATIONS_SCHEMA={type:"array",items:{type:"string",enum:["0","90","180","270","unknown"]}};
 const PREVIEW_ROTATIONS_PROMPT=" Return preview_rotations: for each source page in order (one entry for an image; at most 30 pages for a PDF), the CLOCKWISE rotation in degrees needed to make the PRIMARY document on that page upright, relative to the original displayed page. Allowed strings: 0, 90, 180, 270, unknown. Use unknown if uncertain; never guess from aspect ratio or orientation of a different overlaid paper. For a foreground crop use ONLY that paper. Keep every evidence box in the original unrotated source page coordinates, not in the upright reading orientation. Do not rotate or reinterpret coordinates.";
@@ -3187,8 +3194,12 @@ function cleanCrossEvidence(raw){
   }
   return out;
 }
+// Match only the tax label itself, never strip punctuation from the stored source.
+function vatHeadingNotation(raw){
+  return String(raw??"").trim().replace(/^V\.\s*A\.\s*T\./i,"VAT");
+}
 function vatExemptionFootnote(doc){
-  return (doc.notes||[]).some(n=>typeof n==="string"&&/^\s*\*\s*\)?\s*(?:VAT\s+exempt(?:ed|ion)?|tax\s+exempt|steuerbefreit|MWST\s+befreit|TVA\s+exon[eé]r)/i.test(n));
+  return (doc.notes||[]).some(n=>typeof n==="string"&&/^\s*\*\s*\)?\s*(?:(?:VAT|V\.\s*A\.\s*T\.)\s+(?:exempt(?:ed|ion)?\b|free(?=\s*(?:$|[.;]|acc(?:ording)?\.?\s+to\b|under\b|pursuant\b|§)))|tax\s+exempt|steuerbefreit|MWST\s+befreit|TVA\s+exon[eé]r)/i.test(n));
 }
 // An orphan closing parenthesis is a possible dropped marker, not proof.
 // Only a positively localized, independently read asterisk can corroborate it.
@@ -3199,7 +3210,7 @@ function orphanVatExemptionFootnote(doc){
 }
 function missingVatMarkerRegions(doc,regions=[]){
   if(!vatExemptionFootnote(doc)&&!orphanVatExemptionFootnote(doc))return [];
-  if(!/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)(?:\s*%|\s*rate)?$/i.test(String(doc.vat_column_heading??"").trim()))return [];
+  if(!/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)(?:\s*%|\s*rate)?$/i.test(vatHeadingNotation(doc.vat_column_heading)))return [];
   const heading=lineVatCellProof(regions,"vat_column_heading",String(doc.vat_column_heading).trim());
   if(!heading||!Array.isArray(heading.box_2d))return [];
   return (regions||[]).filter(r=>{
@@ -3260,7 +3271,7 @@ function missingInvoiceEvidenceTargets(doc,regions){
   const missing=key=>!regions.some(r=>r.field_path===key);
   const out=[];
   const h=String(doc.vat_column_heading??"").trim();
-  const explicit=/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)\s*(?:%|\(\s*%\s*\)|rate\s*%?|satz\s*%?)$|^(?:tax rate|steuersatz|taux de TVA|cota TVA|aliquota IVA|VAT rate\s*\(%\))$/i.test(h);
+  const explicit=/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)\s*(?:%|\(\s*%\s*\)|rate\s*%?|satz\s*%?)$|^(?:tax rate|steuersatz|taux de TVA|cota TVA|aliquota IVA|VAT rate\s*\(%\))$/i.test(vatHeadingNotation(h));
   if(explicit&&lineVatCellProof(regions,"vat_column_heading",h)&&Array.isArray(doc.lines)&&doc.lines.length<=24){
     for(let i=0;i<doc.lines.length;i++){
       const row=doc.lines[i],key="lines["+i+"].vat_rate";
@@ -3323,7 +3334,7 @@ function lineVatColumnProof(doc,regions,index,raw){
   if(!header||!cell||header.page!==cell.page||!Array.isArray(header.box_2d)||!Array.isArray(cell.box_2d))return null;
   const h=header.box_2d,b=cell.box_2d;
   if(h.length!==4||b.length!==4||h[2]>b[0])return null;
-  const explicit=/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)\s*(?:%|\(\s*%\s*\)|rate\s*%?|satz\s*%?)$|^(?:tax rate|steuersatz|taux de TVA|cota TVA|aliquota IVA|VAT rate\s*\(%\))$/i.test(heading);
+  const explicit=/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)\s*(?:%|\(\s*%\s*\)|rate\s*%?|satz\s*%?)$|^(?:tax rate|steuersatz|taux de TVA|cota TVA|aliquota IVA|VAT rate\s*\(%\))$/i.test(vatHeadingNotation(heading));
   const overlaps=(a,z)=>Math.min(a[3],z[3])>Math.max(a[1],z[1]);
   if(!overlaps(h,b)){
     // A centred explicit percentage heading may sit left of right-aligned
@@ -3337,12 +3348,19 @@ function lineVatColumnProof(doc,regions,index,raw){
     if(competing)return null;
   }
   if(explicit)return "explicit_rate_column";
-  if(/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)$/i.test(heading))return "generic_tax_column";
+  if(/^(?:VAT|TAX|MWST|TVA|IVA|USt|GST)$/i.test(vatHeadingNotation(heading)))return "generic_tax_column";
   return null;
 }
 function directLineVat(row,doc,regions,index){
   const raw=String(row?.vat_rate??"").trim(),path="lines["+index+"].vat_rate";
   if(explicitLineVatExemption(row,doc))return {kind:"exempt",rate:null,basis:"explicit_exemption"};
+  // A printed zero plus a single marker is an exemption only when the
+  // explicit rate column, literal cell and matching exemption legend agree.
+  // Never apply this to positive rates, unmarked zero, or a generic tax column.
+  if(/^0(?:[.,]0+)?\s*%?\s*\*$/.test(raw)&&vatExemptionFootnote(doc)&&
+    lineVatColumnProof(doc,regions,index,raw)==="explicit_rate_column"&&
+    (!String(row.vat_amount??"").trim()||canonicalNumber(row.vat_amount).value===0))
+    return {kind:"exempt",rate:null,basis:"marked_zero_rate_and_exemption_footnote"};
   const markerProof=lineVatCellProof(regions,path,"*");
   if(raw==="*"&&orphanVatExemptionFootnote(doc)&&markerProof?.visual_reason==="Independent localized VAT marker read.")
     return {kind:"exempt",rate:null,basis:"localized_marker_and_exemption_footnote"};
@@ -5840,7 +5858,7 @@ async function extract(req,principal,authMs=0,backgroundJobId=null,onStage=()=>{
       {text:INSTRUCTIONS+" Extraction profile: "+profile+". Expense category: "+
         classification.expense_category+". "+PROFILE_INSTRUCTIONS[profile]+
         (profile==="handling_invoice"&&!nestedPrimary?CROSS_CHECK_PROMPT:profile==="handling_invoice"?" Return cross_check_evidence=[].":"")+
-        fleetExtractionContext(profile)+SEMANTIC_PROMPT+PREVIEW_ROTATIONS_PROMPT+(type==="invoice"?FINANCIAL_STRUCTURE_PROMPT:"")+
+        fleetExtractionContext(profile)+SEMANTIC_PROMPT+normalizationContractPrompt(type,profile)+PREVIEW_ROTATIONS_PROMPT+(type==="invoice"?FINANCIAL_STRUCTURE_PROMPT:"")+
         " The classification name does not justify inferring text not present on the paper."+
         (nestedHint===profile?" IMPORTANT: This image is a server-generated crop of a specific physically attached paper. Extract ONLY the foreground "+profile+" paper inside the crop. Ignore the underlying parent paper, including any surrounding invoice totals, vendor, date, and identifiers not printed on the foreground. Read rotated text in its correct orientation; return region coordinates in the original encoded image orientation and read only actual foreground text. Do not copy parent flight or payment metadata into raw OCR fields.":"")+
         (nestedPrimary?" IMPORTANT: A separate document is physically attached/overlaid on this PRIMARY page. "+
