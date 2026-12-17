@@ -59,6 +59,8 @@
   <script src="./organization-inbox.js?v=1.1.4" defer></script>
   <script src="./documents-hub.js?v=1.5.6-jar-lid" defer></script>
   <script src="./documents-index.js?v=2.3.11-flight-number-groups" defer></script>
+  <script src="./flight-import.js?v=1" defer></script>
+  <link rel="stylesheet" href="./flight-import.css?v=1">
   <script src="./original-archive.js?v=1.1.1" defer></script>
   <script src="./document-preview.js?v=1.5.11-document-date" defer></script>
   <script src="./financial-categories.js?v=1.0.2" defer></script>
@@ -516,6 +518,19 @@
         <section class="simple-uploaded simple-screen" id="simpleUploaded" aria-label="Uploaded documents" hidden>
           <h1 class="simple-heading">Uploaded Documents</h1>
           <p id="simpleDocumentsIntro" class="simple-subline">No documents have been uploaded to company storage.</p>
+          <details id="billyFlightImport" class="billy-flight-import" hidden>
+            <summary><strong>Flight directory</strong> <span>Manual Skylegs feed</span></summary>
+            <p id="billyFlightSummary" aria-live="polite"></p>
+            <p>Upload Flights list (XLS/XLSX export), or copy both header rows and all flight rows from Excel. Use UTC and post-flight data.</p>
+            <label>Skylegs workbook <input id="billyFlightFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+            <label>Or paste the Excel table <textarea id="billyFlightPaste" rows="3" placeholder="Paste exported flight rows with both headers"></textarea></label>
+            <div class="billy-flight-actions">
+              <button id="billyFlightRead" type="button">Preview import</button>
+              <button id="billyFlightCommit" type="button" disabled>Confirm import</button>
+            </div>
+            <p id="billyFlightFeedback" role="status"></p>
+            <div id="billyFlightPreview" class="billy-flight-preview"></div>
+          </details>
           <div id="simpleDocumentsEmpty" class="simple-empty">No documents yet.</div>
           <section id="simpleBackgroundJobs" aria-label="Background attachment processing" hidden></section>
           <section id="simpleHQPending" aria-label="Pending documents" hidden></section>
