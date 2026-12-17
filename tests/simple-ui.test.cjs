@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.10/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.11-flight-number-groups/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
