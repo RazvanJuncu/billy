@@ -861,12 +861,58 @@ test("Normalization contract uses existing semantic schema and profile-specific 
   const start=edge.indexOf("function normalizationContractPrompt("),end=edge.indexOf("// Display-only orientation.",start);
   assert.ok(start>0&&end>start);
   const sandbox={};
-  vm.runInNewContext(edge.slice(start,end)+"\nthis.prompt=normalizationContractPrompt;",sandbox);
+  const registryStart=edge.indexOf("function billingUnitRegistry("),registryEnd=edge.indexOf("function canonicalLineMeasure(",registryStart);
+  vm.runInNewContext(edge.slice(registryStart,registryEnd)+edge.slice(start,end)+"\nthis.prompt=normalizationContractPrompt;",sandbox);
   const invoice=sandbox.prompt("invoice","handling_invoice"),fuel=sandbox.prompt("fuel_release","fuel_release");
   assert.match(invoice,/Raw fields and regions must preserve/);
   assert.match(invoice,/V\.A\.T\. %/);
   assert.match(invoice,/exempt from zero_rate and excluded/);
+  assert.match(invoice,/LE \(literal billing code\) → LE/);
+  assert.match(invoice,/PAX, passengers → PAX/);
   assert.match(fuel,/Unqualified gallons are ambiguous/);
   assert.doesNotMatch(fuel,/VAT: preserve literal/);
   assert.match(edge,/SEMANTIC_PROMPT\+normalizationContractPrompt\(type,profile\)\+PREVIEW_ROTATIONS_PROMPT/);
+});
+
+test("053 billing quantities retain literal LE and ST codes and passenger counts",()=>{
+  const c=normalizer();
+  const quantities=["1,00 LE","1,00 LE","1,00 LE","2,00 PAX","2,00 PAX","2,00 PAX","6,00 H","1,00 ST","1,00 LE","0,25 H","1,00 ST","1,00 ST"];
+  const amounts=[188.71,6.66,6.66,41.02,21.04,1.72,40.64,5.40,71.68,80.25,360,44];
+  const prices=[188.71,6.66,6.66,20.51,10.52,.86,6.77,5.40,71.68,321,360,44];
+  const units=["LE","LE","LE","PAX","PAX","PAX","h","ST","LE","h","ST","ST"];
+  const expected=[1,1,1,2,2,2,6,1,1,.25,1,1];
+  const doc={currency:"EUR",subtotal:"867,78",grand_total:"867,78",vat_total:"0,00",vat_column_heading:"V.A.T. %",notes:["*) V.A.T. free acc. to § 6 Abs. 1 USTG 1994"],lines:quantities.map((quantity,i)=>({quantity,description:"Service "+i,unit_price:prices[i].toFixed(2),net_amount:amounts[i].toFixed(2),vat_rate:"0 *"}))};
+  const region=(field_path,transcription,box_2d)=>({field_path,transcription,box_2d,page:1,visual_clarity:"clear",script_type:"printed",alternate_readings:[]});
+  const regions=[region("vat_column_heading",doc.vat_column_heading,[390,690,400,757]),...doc.lines.map((r,i)=>region("lines["+i+"].vat_rate",r.vat_rate,[406+i*15,714,417+i*15,735]))];
+  const result=c.convert(doc,"invoice","handling_invoice",regions);
+  assert.equal(result.issues.length,0,JSON.stringify(result.issues));
+  assert.equal(result.values.grand_total,867.78);
+  for(let i=0;i<quantities.length;i++){
+    assert.equal(result.fields["lines["+i+"].quantity"].raw,quantities[i]);
+    assert.equal(result.line_items[i].values.quantity,expected[i]);
+    assert.equal(result.line_items[i].values.quantity_unit,units[i]);
+    assert.equal(result.line_items[i].values.vat_treatment,"exempt");
+  }
+});
+test("Invoice billing registry handles supported aliases, denominators, and unfamiliar codes conservatively",()=>{
+  const c=normalizer();
+  const pairs=[["2 passengers","PAX","5 EUR/PAX"],["3 pcs","count","7 EUR/each"],["4,00 ST","ST","8 EUR/ST"],["5 LE","LE","9 EUR/LE"],["6 kg","kg","10 EUR/kg"],["7 litres","L","11 EUR/L"],["8 m3","m³","12 EUR/m3"],["9 min","min","13 EUR/min"]];
+  const r=c.convert({currency:"EUR",lines:pairs.map(([quantity,u,unit_price])=>({quantity,unit_price}))},"invoice","handling_invoice");
+  for(let i=0;i<pairs.length;i++){
+    assert.equal(r.line_items[i].values.quantity_unit,pairs[i][1]);
+    assert.equal(r.line_items[i].values.unit_price.per_unit,pairs[i][1]);
+  }
+  assert.equal(r.issues.length,0,JSON.stringify(r.issues));
+  const unknown=c.convert({currency:"EUR",lines:[{quantity:"2,00 XZQ",unit_price:"5 EUR/XZQ"},{quantity:"1,00 LE",unit_price:"5 EUR/ST"}]},"invoice","handling_invoice");
+  for(const [key,n] of [["quantity",2],["unit_price",5]]){
+    const path="lines[0]."+key;
+    assert.equal(unknown.fields[path].value,null);
+    assert.equal(unknown.fields[path].suggested_value,n);
+    assert.equal(unknown.fields[path].unit_raw,"XZQ");
+    assert.ok(unknown.issues.some(i=>i.field_path===path&&i.code==="unit_unrecognized"));
+  }
+  assert.ok(unknown.issues.some(i=>i.code==="unit_mismatch"&&i.field_path==="lines[1].unit_price"));
+  assert.equal(c.unit("PAX").status,"invalid","Fuel inventory remains independent");
+  assert.equal(c.unit("gal").status,"ambiguous","Unqualified gallons remain ambiguous");
+  assert.equal(c.convert({currency:"EUR",lines:[{quantity:"8mystery"}]},"invoice","handling_invoice").fields["lines[0].quantity"].status,"invalid");
 });
