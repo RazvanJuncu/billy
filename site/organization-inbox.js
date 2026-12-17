@@ -104,7 +104,7 @@
     let input;
     if(key==="aircraft"||key==="service"){
       input=create("select","billy-org-input");
-      input.append(create("option","","Select "+titles[key].toLowerCase()));
+      const placeholder=create("option","","Select "+titles[key].toLowerCase());placeholder.value="";input.append(placeholder);
       const options=key==="aircraft"?fleet.map(v=>[v,v]):services;
       for(const [v,name] of options){
         const option=create("option","",name);option.value=v;input.append(option);
@@ -117,7 +117,7 @@
       const read=source.supplier_name||source.property_name||source.operator_name||"";
       if(read)wrap.append(create("small","billy-org-read","Read from document: "+read));
       input=create("select","billy-org-input");
-      input.append(create("option","","Select a vendor"));
+      const placeholder=create("option","","Select a vendor");placeholder.value="";input.append(placeholder);
       for(const vendor of vendors){
         const option=create("option","",vendor.name);option.value=vendor.id;input.append(option);
       }
@@ -159,7 +159,7 @@
     for(const key of record.missing_fields){
       const input=form.querySelector('[data-organization-field="'+key+'"]');
       const value=String(input?.value||"").trim();
-      if(!value){status.textContent="Complete "+titles[key].toLowerCase()+".";input?.focus();return;}
+      if(!value)continue; // Unknown context can remain pending; save only verified values.
       if(key==="vendor"){
         if(value==="__new__"){
           const name=form.querySelector("[data-vendor-new]");
@@ -171,6 +171,7 @@
         }else vendorChoice={vendor_id:value};
       }else values[key]=key==="airport"?value.toUpperCase():value;
     }
+    if(!Object.keys(values).length&&!vendorChoice){status.textContent="Enter at least one verified field.";return;}
     const api=window.BILLY_AUTH_CONFIG?.apiUrl;
     button.disabled=true;status.textContent="Saving organization...";
     try{
