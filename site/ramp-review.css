@@ -318,3 +318,12 @@ body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){m
  .ramp-evidence .review-visual[data-viewer="compact"] .review-preview-scroll{max-height:55dvh}
  .ramp-viewer-toolbar{padding-top:2px}
 }
+
+/* Lid belongs inside the Jar. Keep the four ordinary segments in one row. */
+.ramp-lid{flex:0 0 100%;min-width:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}
+.ramp-lid .ramp-lid-field{min-width:0;max-width:none;width:100%;flex-direction:column;gap:4px;padding:4px;box-sizing:border-box}
+.ramp-lid-neutral{background:#62676e!important;color:#f5f5f5!important}
+.ramp-lid-icon{width:20px;height:20px;flex-shrink:0;color:inherit}
+.ramp-lid-value{font-size:11px;font-weight:700;line-height:1.2;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;font-variant-numeric:tabular-nums}
+.ramp-lid-field.ramp-yellow,.ramp-lid-field.ramp-red{color:#171a1c!important}
+.ramp-lid-field:disabled{opacity:1;cursor:default}
