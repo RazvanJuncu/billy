@@ -961,3 +961,27 @@ test("Receipt payment context preserves printed totals and requires corroboratio
  assert.equal(tax({...billDoc,lines:[{gross_amount:"562,99"}]},bill.regions_data),null);
  assert.equal(tax({...billDoc,vat_total:"61,38 EUR"},bill.regions_data),null);
 });
+
+test("Standalone multi-page reprocess requires a fresh complete single-document map and no overlays",async()=>{
+  const verify=vm.runInNewContext(block+"\n;verifyStandalonePdfReprocess",{File,FormData,Request,Response});
+  const pdf={getPageCount:()=>4},job={filename:"053.pdf",batch_id:null,nested_parent_id:null,nested_boxes:null,page_from:null,page_to:null};
+  const existing={review_metadata:{classification:{status:"confident",multiple_documents_visible:false,documents:[],nested_documents:[]}}};
+  const bytes=Uint8Array.from([37,80,68,70]);
+  let called=0;
+  const valid={automatic:true,groups:[{first_page:1,last_page:4}],overlay_pages:[]};
+  const map=async req=>{called++;const form=await req.formData();assert.equal(form.get("page_count"),"4");assert.equal(form.get("file").name,"053.pdf");return Response.json(valid);};
+  assert.equal(await verify(pdf,job,existing,bytes,map),true);
+  assert.equal(called,1);
+  assert.equal(await verify({...pdf,getPageCount:()=>1},job,existing,bytes,map),true);
+  assert.equal(called,1);
+  for(const invalid of [{...valid,automatic:false},{...valid,groups:[{first_page:1,last_page:2},{first_page:3,last_page:4}]},{...valid,overlay_pages:[2]},{...valid,groups:[{first_page:1,last_page:3}]},{...valid,overlay_pages:undefined}]){
+    assert.equal(await verify(pdf,job,existing,bytes,async()=>Response.json(invalid)),false);
+  }
+  assert.equal(await verify(pdf,job,existing,bytes,async()=>new Response(null,{status:503})),false);
+  for(const bad of [{batch_id:"batch"},{nested_parent_id:"parent"},{nested_boxes:[]},{page_from:1}]){
+    assert.equal(await verify(pdf,{...job,...bad},existing,bytes,map),false);
+  }
+  assert.equal(await verify(pdf,job,{review_metadata:{classification:{status:"uncertain",multiple_documents_visible:false}}},bytes,map),false);
+  assert.equal(await verify(pdf,job,{review_metadata:{classification:{status:"confident",multiple_documents_visible:true}}},bytes,map),false);
+  assert.equal(called,1);
+});
