@@ -78,3 +78,12 @@ test("Fuel date approval requires calendar normalization and never a second mode
   assert.match(ramp,/d\.getUTCDate\(\)===\+m\[3\]/);
   assert.match(ramp,/if\(!isoDate\(value\)\)/);
 });
+
+ test("Jar Lid date is validated and persisted as operator-supplied organization metadata",()=>{
+  assert.match(review,/organization_document_date:window\.BillyReview\?\.rampAudit/);
+  assert.match(backend,/organizationIsoDate\(data\.organization_document_date\)/);
+  assert.match(backend,/Invalid operational document date/);
+  assert.match(backend,/organization_overrides:\{\.\.\.\(source\.review_metadata\?\.organization_overrides\|\|\{\}\),document_date:organizationDate\}/);
+  assert.match(backend,/organization_document_date_provenance:\{source:"operator_supplied",actor:principal\.user_id/);
+  assert.doesNotMatch(backend,/checked\.(?:issue_date|service_date|payment_date|delivery_date)\s*=\s*organizationDate/);
+ });

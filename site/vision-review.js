@@ -339,6 +339,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
        body:JSON.stringify({
          extraction_id:extractId,document_type:documentType,document:draft,confirmed:true,
          reviewed_category:window.BillyReview?.rampAudit?.()?.reviewed_category,
+          organization_document_date:window.BillyReview?.rampAudit?.()?.organization_document_date,
          not_on_document:window.BillyReview?.rampAudit?.()?.not_on_document||[],
          manual_confirmations:window.BillyReview?.rampAudit?.()?.manual_confirmations||[],
           confidence_engine:window.BillyReview?.rampAudit?.()?.confidence_engine||null
