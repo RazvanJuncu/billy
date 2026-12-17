@@ -11805,12 +11805,210 @@ async function flightRegistry(req,principal){
   if(result?.status!=="imported")return error("Flight import did not complete.",503);
   return json(result);
 }
+// Billy Operational Intelligence v0.1. Read-only shadow proposals, never
+// a financial link, OCR correction, flight_context or approval side effect.
+function flightShadowZone(icao){
+  // Explicit station mapping for the current network. Unknown stations
+  // abstain from local-time comparison; never infer a timezone from a prefix.
+  const groups={
+    "Europe/Bucharest":"LRAR LRBC LRBS LRBV LRCK LRCL LRCV LRIA LROD LROP LRSB LRSV LRTM",
+    "Europe/Berlin":"EDDF EDDL EDDV EDMA","Europe/Helsinki":"EFRO","Europe/Warsaw":"EPWA",
+    "Europe/Madrid":"LEBL","Europe/Paris":"LFLB LFLS LFMN LFPB","Europe/Athens":"LGAV",
+    "Europe/Rome":"LIMJ LIML LIPY LIRA LIRQ LIRZ","Europe/Ljubljana":"LJLJ LJMB",
+    "Europe/Prague":"LKPR","Europe/Vienna":"LOWW","Europe/Zurich":"LSGG LSZR",
+    "Europe/Istanbul":"LTBA LTFM","Europe/Skopje":"LWSK","Europe/Belgrade":"LYBE","Asia/Yerevan":"UDYZ"
+  };
+  return Object.keys(groups).find(z=>groups[z].split(" ").includes(icao))||null;
+}
+function flightShadowClock(raw){
+  const m=String(raw??"").match(/^([01]\d|2[0-3]):([0-5]\d)(?::00)?$/);
+  return m?+m[1]*60+ +m[2]:null;
+}
+function flightShadowStamp(day,clock){
+  const m=flightShadowClock(clock);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(day??""))||m===null)return null;
+  const stamp=Date.parse(day+"T00:00:00Z");
+  return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===day?stamp+m*60000:null;
+}
+function flightShadowLocal(stamp,icao){
+  const zone=flightShadowZone(icao);
+  if(!zone||stamp===null)return null;
+  try{
+    const p=Object.fromEntries(new Intl.DateTimeFormat("en-GB",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date(stamp)).map(x=>[x.type,x.value]));
+    return {day:p.year+"-"+p.month+"-"+p.day,clock:p.hour+":"+p.minute,zone};
+  }catch{return null;}
+}
+function flightShadowHandler(raw){
+  return String(raw??"").normalize("NFKD").replace(/\p{M}/gu,"").toUpperCase().replace(/[^A-Z0-9]+/g," ").trim().replace(/\s+(?:GMBH|SRL|S R L|LTD|LIMITED|AG|SA|S A|SPA|S P A|BV|LLC)$/,"").trim();
+}
+function flightShadowLegs(rows){
+  const legs=[];
+  for(const r of rows){
+    const d=r.operational_data||{};
+    // Only operated legs with actual departure time can form a chronological
+    // chain. Planned and cancelled records are never actual evidence.
+    const dep=d.status==="COMPLETED"?flightShadowStamp(d.actual_date,d.actual_obt):null;
+    let arr=dep===null?null:flightShadowStamp(d.actual_date,d.actual_ibt);
+    if(arr!==null&&arr<dep)arr+=86400000;
+    const event=(side,stamp,airport,handler)=>stamp===null||!/^[A-Z]{4}$/.test(airport||"")?null:{
+      side,stamp,airport,handler:handler||null,utc_day:new Date(stamp).toISOString().slice(0,10),
+      utc_clock:new Date(stamp).toISOString().slice(11,16),local:flightShadowLocal(stamp,airport),
+      pax:Number.isInteger(d.actual_pax)?d.actual_pax:null
+    };
+    legs.push({id:r.id,number:r.flight_number,mission:r.mission_number,aircraft:r.aircraft_registration,
+      from:d.actual_departure_icao||r.departure_icao,to:d.actual_arrival_icao||r.arrival_icao,
+      status:d.status,order:dep??flightShadowStamp(r.scheduled_date,r.scheduled_obt),
+      departure:event("departure",dep,d.actual_departure_icao,d.departure_handler),
+      arrival:event("arrival",arr,d.actual_arrival_icao,d.arrival_handler)});
+  }
+  return legs;
+}
+function flightShadowMatch(e,legs){
+  const result={version:"0.1",mode:"shadow",status:"insufficient",reason:null,candidates:[],evidence:e};
+  if(e.blocked){result.reason=e.blocked;return result;}
+  if(!e.day||(!e.aircraft&&!e.flight&&!e.arrival_number&&!e.departure_number)){
+    result.reason="Need a document date and aircraft or explicit flight number.";return result;
+  }
+  if(e.airport_conflict){result.reason="Conflicting airport evidence.";return result;}
+  const both=Boolean(e.arrival_time&&e.departure_time);
+  const candidates=[],matched=new Map();
+  function evaluate(leg,ev){
+    if(!ev||e.aircraft&&leg.aircraft!==e.aircraft||e.airport&&ev.airport!==e.airport)return null;
+    const roleNumber=ev.side==="arrival"?e.arrival_number:e.departure_number;
+    if(roleNumber&&roleNumber!==leg.number||e.flight&&e.flight!==leg.number)return null;
+    const roleTime=ev.side==="arrival"?e.arrival_time:e.departure_time;
+    const target=roleTime?.day||e.day;
+    const actualDay=roleTime?.basis==="UTC"?ev.utc_day:ev.local?.day;
+    const uncertainDay=!actualDay&&Math.abs(Date.parse(target+"T00:00:00Z")-Date.parse(ev.utc_day+"T00:00:00Z"))<=86400000;
+    if(actualDay!==target&&!uncertainDay)return null;
+    const hn=flightShadowHandler(ev.handler);
+    const handlerMatch=Boolean(hn&&hn.length>=6&&e.handlers.includes(hn));
+    const numberMatch=Boolean(roleNumber||e.flight);
+    const evidence=[],warnings=[];let score=0,delta=null;
+    if(e.aircraft){score+=3;evidence.push("aircraft");}
+    if(actualDay===target){score+=e.day_strength==="service"||roleTime?3:1;evidence.push(roleTime?"movement_date":e.day_source);}
+    else warnings.push("local_timezone_unknown");
+    if(e.airport){score+=3;evidence.push("airport");}
+    if(handlerMatch){score+=3;evidence.push("handler");}
+    if(numberMatch){score+=5;evidence.push("printed_flight_number");}
+    if(roleTime){
+      const clock=roleTime.basis==="UTC"?ev.utc_clock:ev.local?.clock;
+      const actual=clock?flightShadowStamp(actualDay,clock):null,expected=flightShadowStamp(roleTime.day,roleTime.clock);
+      if(actual!==null&&expected!==null){delta=Math.abs(actual-expected)/60000;if(delta<=15){score+=5;evidence.push("movement_time");}else {score-=4;warnings.push("movement_time_differs");}}
+      else warnings.push("movement_time_unverifiable");
+    }
+    const explicitPax=ev.side==="arrival"?e.arrival_pax:e.departure_pax;
+    if(explicitPax!==null&&ev.pax!==null&&explicitPax!==ev.pax)warnings.push("passenger_count_differs");
+    else if(explicitPax!==null&&ev.pax!==null)evidence.push("passenger_count");
+    const location=Boolean(e.airport||handlerMatch);
+    if(!location&&!numberMatch)return null;
+    // Invoice/payment dates are not service dates. Explicit flight or actual
+    // movement evidence can corroborate an otherwise weak document date.
+    const strong=Boolean(actualDay===target&&e.aircraft&&location&&
+      (numberMatch||delta!==null&&delta<=15)&&!warnings.length&&
+      (e.day_strength==="service"||roleTime||numberMatch));
+    return {leg,ev,score,evidence,warnings,delta,strong,handlerMatch,numberMatch};
+  }
+  const compact=x=>({id:x.leg.id,number:x.leg.number,mission:x.leg.mission,aircraft:x.leg.aircraft,from:x.leg.from,to:x.leg.to,
+    side:x.ev.side,airport:x.ev.airport,utc_day:x.ev.utc_day,utc_clock:x.ev.utc_clock,local:x.ev.local,handler:x.ev.handler,pax:x.ev.pax,
+    difference_minutes:x.delta});
+  for(const leg of legs){
+    for(const ev of [leg.arrival,leg.departure]){
+      const x=evaluate(leg,ev);if(!x)continue;
+      matched.set(leg.id+":"+ev.side,x);
+      candidates.push({kind:ev.side,score:x.score,strong:x.strong&&!both,evidence:x.evidence,warnings:x.warnings,legs:[compact(x)]});
+    }
+  }
+  // The invoice must itself describe both movement roles. Pair only
+  // consecutive legs of the same aircraft, at the same actual airport.
+  if(both&&e.profile==="handling_invoice"){
+    const tails=new Map();
+    for(const leg of legs.filter(l=>l.status==="COMPLETED")){
+      if(!tails.has(leg.aircraft))tails.set(leg.aircraft,[]);
+      tails.get(leg.aircraft).push(leg);
+    }
+    for(const tail of tails.values()){
+      if(tail.some(l=>l.order===null))continue;
+      tail.sort((a,b)=>a.order-b.order||String(a.id).localeCompare(String(b.id)));
+      for(let i=0;i<tail.length-1;i++){
+        const a=tail[i],b=tail[i+1],x=matched.get(a.id+":arrival"),y=matched.get(b.id+":departure");
+        if(!x||!y||!a.departure||!b.arrival||x.ev.airport!==y.ev.airport)continue;
+        const gap=(y.ev.stamp-x.ev.stamp)/60000;
+        if(gap<0||gap>1440||a.order===b.order)continue;
+        candidates.push({kind:"turnaround",score:x.score+y.score+2,strong:x.strong&&y.strong&&x.delta!==null&&x.delta<=15&&y.delta!==null&&y.delta<=15,
+          evidence:[...new Set([...x.evidence,...y.evidence,"consecutive_same_airport_legs"])],warnings:[...new Set([...x.warnings,...y.warnings])],
+          ground_minutes:gap,legs:[compact(x),compact(y)]});
+      }
+    }
+  }
+  candidates.sort((a,b)=>Number(b.strong)-Number(a.strong)||b.score-a.score||a.legs[0].id.localeCompare(b.legs[0].id));
+  const strong=candidates.filter(c=>c.strong);
+  result.candidate_count=candidates.length;
+  result.candidates=candidates.slice(0,5);
+  if(strong.length===1){result.status="strong_candidate";result.reason="Unique evidence-backed proposal; not linked.";}
+  else if(strong.length>1){result.status="ambiguous";result.reason="Multiple evidence-backed proposals.";}
+  else if(candidates.length>1){result.status="ambiguous";result.reason="Multiple plausible legs; no confirmed assignment.";}
+  else if(candidates.length===1){result.status="review_candidate";result.reason="Candidate lacks independent corroboration.";}
+  else {result.status="unmatched";result.reason="No eligible completed leg matches available evidence.";}
+  return result;
+}
+function flightShadowEvidence(record){
+  const m=record.review_metadata||{},d=record.reviewed_data||record.extracted_data||{},n=(record.reviewed_data?m.normalization?.approved:m.normalization?.extracted)||{};
+  const profile=m.classification?.profile||"unknown",regions=record.regions_data||[];
+  const trusted=key=>{
+    if((n.issues||[]).some(i=>i.field_path===key&&i.requires_review!==false))return null;
+    const field=n.fields?.[key];
+    if(field&&!["ok","normalized","unchanged"].includes(field.status))return null;
+    const raw=d[key],normalized=n.values?.[key];
+    if(normalized!=null&&field&&raw!=null&&(record.reviewed_data||dateEvidenceClear(regions,key,raw)))return normalized;
+    return record.reviewed_data||dateEvidenceClear(regions,key,raw)?raw??null:null;
+  };
+  const date=key=>canonicalDate(trusted(key)).value||null;
+  const number=key=>canonicalFlight(trusted(key)).value||null;
+  const movement=key=>{
+    const v=String(trusted(key)??"").trim(),a=v.match(/^(.+?)\s+([01]?\d|2[0-3]):([0-5]\d)(?::00)?\s*(LT|UTC|Z)$/i);
+    if(!a)return null;
+    const day=canonicalDate(a[1]).value;
+    return day?{day,clock:a[2].padStart(2,"0")+":"+a[3],basis:a[4].toUpperCase()==="LT"?"LT":"UTC"}:null;
+  };
+  const arrival_time=movement("arrival_datetime"),departure_time=movement("departure_datetime");
+  let day=null,day_source=null,day_strength="weak";
+  for(const key of ["service_date","delivery_date","issue_date","payment_date"]){
+    const v=date(key);if(!v)continue;
+    day=v;day_source=key;day_strength=["service_date","delivery_date"].includes(key)?"service":"weak";break;
+  }
+  if(!day&&(arrival_time||departure_time)){day=(arrival_time||departure_time).day;day_source="printed_movement_date";day_strength="service";}
+  if(!day){day=organizationIsoDate(m.organization_overrides?.document_date);if(day)day_source="operator_document_date";}
+  const reg=canonicalRegistration(m.organization_overrides?.aircraft||trusted("aircraft_registration")).value||null;
+  const airport=airportResolution(record);
+  const handlers=[...new Set(["supplier_name","commercial_brand","invoice_issuer"].map(k=>flightShadowHandler(trusted(k))).filter(Boolean))];
+  const pax=key=>{const v=trusted(key);if(v==null||String(v).trim()==="")return null;const p=canonicalNumber(v);return p.status==="ok"&&Number.isInteger(p.value)&&p.value>=0&&p.value<=1000?p.value:null;};
+  return {profile,day,day_source,day_strength,aircraft:reg,flight:number("flight_number"),arrival_number:number("arrival_flight_number"),departure_number:number("departure_flight_number"),
+    airport:airport.status==="resolved"?airport.icao:null,airport_conflict:["conflict","needs_review"].includes(airport.status),handlers,arrival_time,departure_time,
+    arrival_pax:pax("arrival_pax"),departure_pax:pax("departure_pax"),
+    blocked:profile==="payment_slip"?"Payment slip: match via its expense, not independently.":m.reprocess_request||m.reprocess_audit_pending?"Reprocessing in progress.":null};
+}
+async function flightShadowAudit(req,principal){
+  if(!["owner","reviewer"].includes(principal.role))return error("Flight audit requires HQ permission.",403);
+  const q=new URL(req.url).searchParams,month=q.get("month")||"",offsetRaw=q.get("offset")||"0";
+  if(!/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month)||!/^\d{1,5}$/.test(offsetRaw))return error("Provide a valid audit month and offset.",400);
+  const start=month+"-01",end=new Date(Date.UTC(+month.slice(0,4),+month.slice(5,7),1)).toISOString().slice(0,10),offset=+offsetRaw;
+  const scope={organization_id:"eq."+principal.organization_id};
+  const [records,flights]=await Promise.all([
+    database(principal,"GET","document_records",{...scope,select:"id,state,document_type,created_at,extracted_data,reviewed_data,review_metadata,regions_data",parent_document_id:"is.null",state:"in.(approved,extracted)",and:"(created_at.gte."+start+"T00:00:00Z,created_at.lt."+end+"T00:00:00Z)",order:"created_at.asc,id.asc",offset:String(offset),limit:"51"}),
+    database(principal,"GET","billy_flight_registry",{...scope,select:"id,mission_number,flight_number,aircraft_registration,departure_icao,arrival_icao,scheduled_date,scheduled_obt,operational_data",order:"scheduled_date.asc,scheduled_obt.asc,id.asc",limit:"1000"})
+  ]);
+  if(flights.length>=1000)return error("Flight registry exceeds the initial audit limit. Narrow the registry scope in a future release.",409);
+  const legs=flightShadowLegs(flights);
+  return json({version:"0.1",mode:"shadow",month,scope:"root documents created in month (UTC)",registry_legs:flights.length,offset,has_more:records.length>50,
+    rows:records.slice(0,50).map(r=>{const d=r.reviewed_data||r.extracted_data||{};return {id:r.id,state:r.state,reference:String(d.invoice_number||d.release_number||d.transaction_reference||"").slice(0,80),...flightShadowMatch(flightShadowEvidence(r),legs)};})});
+}
 async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
   // Match only known routes regardless of which valid prefix the edge runtime preserves.
-  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/invoice-request","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source","/api/vision/flight-registry"];
+  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/invoice-request","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source","/api/vision/flight-registry","/api/vision/flight-shadow"];
   const suffix=routes.find(route=>path===route||path.endsWith("/billy-vision"+route));
   if(!suffix)return error("Not found.",404);
   if(suffix==="/api/vision/background-run"||suffix==="/api/vision/intake-run"){
@@ -11849,6 +12047,7 @@ async function handleVisionRequest(req){
       nested_review_prefetch:true,background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
     });
     if(suffix==="/api/vision/flight-registry")return await flightRegistry(req,principal);
+    if(suffix==="/api/vision/flight-shadow")return await flightShadowAudit(req,principal);
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
     if(suffix==="/api/vision/analytics")return await piggyAnalyticsAsk(req,principal);
     if(suffix==="/api/vision/assistant")return await assistantAsk(req,principal);
