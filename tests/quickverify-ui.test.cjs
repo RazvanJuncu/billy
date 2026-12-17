@@ -114,6 +114,7 @@ function simulate(options={}){
   };
   if(options.attachedPayment)Object.assign(copied,{card_last4:"1234",issue_date:"02/12/2026",payment_date:"02/12/2026",transaction_time:"09:47:40",authorization_code:"123456",currency:"EUR"});
   if(options.missing)copied[options.missing]=null;
+  if(options.lid)Object.assign(copied,{aircraft_registration:null,flight_number:null});
   if(options.reviewPlan)copied.issue_date="09.11.2026";
   const rawRegion=(path,clarity)=>({
     field_path:path,visual_clarity:clarity,page:1,box_2d:[100,200,150,390],
@@ -604,4 +605,43 @@ test("Desktop original arrow keeps one viewport anchor through split, field sele
   geometry.listeners.scroll();check(640);
   geometry.bounds={top:100,bottom:350,left:250};
   handle.click();check(220);
+});
+
+test("Jar Lid always contains four icon fields, and a missing date is stored as operational context only",()=>{
+  const {window,find,sourceDraft,segment}=simulate({lid:true});
+  const lid=find("ramp-lid");
+  assert.deepEqual(lid.children.map(x=>x.dataset.lidField),["aircraft_registration","flight_number","document_date","grand_total"]);
+  assert.ok(lid.children[2].className.includes("ramp-yellow"));
+  assert.equal(segment("issue_date"),undefined);
+  const input=find("ramp-field-input");
+  lid.children[2].click();
+  assert.equal(input.type,"date");
+  input.value="2026-02-30";find("ramp-confirm").click();
+  assert.equal(window.BillyReview.rampAudit().organization_document_date,undefined);
+  input.value="2026-12-08";find("ramp-confirm").click();
+  assert.equal(window.BillyReview.rampAudit().organization_document_date,"2026-12-08");
+  assert.equal(sourceDraft.issue_date,null);
+  assert.ok(find("ramp-lid").children[2].className.includes("ramp-lid-neutral"));
+  assert.equal(find("ramp-lid").children[2].children[1].textContent,"2026-12-08");
+  assert.ok(!window.BillyReview.rampAudit().manual_confirmations.includes("document_date"));
+});
+test("Jar Lid edits missing aircraft in the same approval draft without inventing an AI extraction",()=>{
+  const {window,find,sourceDraft,result}=simulate({lid:true});
+  find("ramp-lid").children[0].click();
+  find("ramp-confirm").click();
+  find("ramp-field-input").value="YR-DSR";
+  find("ramp-confirm").click();
+  assert.equal(sourceDraft.aircraft_registration,"YR-DSR");
+  assert.equal(result.invoice.aircraft_registration,null);
+  assert.ok(window.BillyReview.rampAudit().manual_confirmations.includes("aircraft_registration"));
+  assert.ok(find("ramp-lid").children[0].className.includes("ramp-lid-neutral"));
+});
+test("Jar Lid uses the same reviewed grand total and never maintains a second amount",()=>{
+  const {find,sourceDraft}=simulate({lid:true});
+  find("ramp-lid").children[3].click();
+  find("ramp-edit").click();find("ramp-field-input").value="42.00";
+  find("ramp-confirm").click();
+  assert.equal(sourceDraft.grand_total,"42.00");
+  assert.equal(find("ramp-lid").children[3].children[1].textContent,"42.00 USD");
+  assert.ok(find("ramp-lid").children[3].className.includes("ramp-lid-neutral"));
 });
