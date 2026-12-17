@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.9/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.10/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -218,7 +218,7 @@ test("Uploaded archive opens a saved-document preview instead of downloading JSO
   assert.match(preview,/addField\(brief,"Airport"/);
   assert.match(preview,/document\.createElement\(tag\)/);
   assert.match(index,/Fuel:\['path:M4 21V6/);
-  assert.match(html,/document-preview\.js\?v=1\.5\.10-payment-groups/);
+  assert.match(html,/document-preview\.js\?v=1\.5\.11-document-date/);
   assert.match(read("site/sw.js"),/document-preview\.js/);
 });
 
@@ -676,4 +676,20 @@ test("Financial relationship mutations refresh the open archive with canonical g
  assert.match(simple,/addEventListener\("billy:financial-links-changed",\(\)=>\{\s*if\(body.dataset.billyScreen==="uploaded"\)void renderUploaded\(0,false,true\)/);
  assert.match(preview,/if\(outcome.linked===true\)window.dispatchEvent\(new CustomEvent\("billy:financial-links-changed"\)\)/);
  assert.equal((preview.match(/new CustomEvent\("billy:financial-links-changed"\)/g)||[]).length,4);
+});
+
+
+test("Approved organization date moves the archive month without pretending the upload date is a document date",()=>{
+ const context={window:{},Date,Map,Set,Intl};
+ require("node:vm").runInNewContext(read("site/documents-index.js"),context);
+ const api=context.window.BillyDocumentsIndex;
+ const row={state:"approved",document_type:"invoice",created_at:"2026-12-17T07:00:00Z",reviewed_data:{grand_total:"42,00"},review_metadata:{classification:{profile:"taxi_receipt"}}};
+ assert.equal(api.documentDate(row),"");
+ assert.equal(api.archiveDate(row),"2026-12-17");
+ row.review_metadata.organization_overrides={document_date:"2026-11-30"};
+ assert.equal(api.documentDate(row),"2026-11-30");
+ assert.equal(api.archiveDate(row),"2026-11-30");
+ assert.equal(row.reviewed_data.issue_date,undefined);
+ assert.match(read("site/simple.js"),/"Uploaded "/);
+ assert.match(read("site/document-preview.js"),/Date \(operator supplied\)/);
 });
