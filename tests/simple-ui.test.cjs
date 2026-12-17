@@ -218,7 +218,7 @@ test("Uploaded archive opens a saved-document preview instead of downloading JSO
   assert.match(preview,/addField\(brief,"Airport"/);
   assert.match(preview,/document\.createElement\(tag\)/);
   assert.match(index,/Fuel:\['path:M4 21V6/);
-  assert.match(html,/document-preview\.js\?v=1\.5\.9-auto-payment/);
+  assert.match(html,/document-preview\.js\?v=1\.5\.10-payment-groups/);
   assert.match(read("site/sw.js"),/document-preview\.js/);
 });
 
@@ -666,4 +666,14 @@ test("Archive suppresses the warning after HQ marks an invoice not required, wit
   assert.equal(api.collectionLabel({...slip,invoice_collection_state:"requested"}),"Invoice requested");
   assert.equal(api.collectionLabel({...slip,invoice_collection_state:"not_required",fiscal_assessment:{needs_verification:true}}),"");
   assert.equal(slip.payment_matching_state,"unmatched");
+});
+
+
+test("Financial relationship mutations refresh the open archive with canonical groups",()=>{
+ const fs=require("node:fs"),path=require("node:path");
+ const simple=fs.readFileSync(path.join(__dirname,"../site/simple.js"),"utf8");
+ const preview=fs.readFileSync(path.join(__dirname,"../site/document-preview.js"),"utf8");
+ assert.match(simple,/addEventListener\("billy:financial-links-changed",\(\)=>\{\s*if\(body.dataset.billyScreen==="uploaded"\)void renderUploaded\(0,false,true\)/);
+ assert.match(preview,/if\(outcome.linked===true\)window.dispatchEvent\(new CustomEvent\("billy:financial-links-changed"\)\)/);
+ assert.equal((preview.match(/new CustomEvent\("billy:financial-links-changed"\)/g)||[]).length,4);
 });

@@ -616,6 +616,11 @@
     if (rec) rec.status = "Not processed";
     if (body.dataset.billyScreen === "review" || body.dataset.billyScreen === "upload") showScreen("type");
   });
+  // A financial link is a display family change, not a physical attachment.
+  // Refresh canonical archive relationships without navigating away from the preview.
+  window.addEventListener("billy:financial-links-changed",()=>{
+    if(body.dataset.billyScreen==="uploaded")void renderUploaded(0,false,true);
+  });
   window.addEventListener("billy:account-ready",event => {
     chooseGreeting(String(event.detail?.firstName || "").trim().slice(0,32));
     if (body.dataset.billyScreen === "process") updateProcess();
