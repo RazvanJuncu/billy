@@ -60,7 +60,8 @@
   <script src="./documents-hub.js?v=1.5.6-jar-lid" defer></script>
   <script src="./documents-index.js?v=2.3.11-flight-number-groups" defer></script>
   <script src="./flight-import.js?v=1" defer></script>
-  <link rel="stylesheet" href="./flight-import.css?v=1">
+  <script src="./flight-shadow.js?v=1" defer></script>
+  <link rel="stylesheet" href="./flight-import.css?v=2">
   <script src="./original-archive.js?v=1.1.1" defer></script>
   <script src="./document-preview.js?v=1.5.11-document-date" defer></script>
   <script src="./financial-categories.js?v=1.0.2" defer></script>
@@ -530,6 +531,17 @@
             </div>
             <p id="billyFlightFeedback" role="status"></p>
             <div id="billyFlightPreview" class="billy-flight-preview"></div>
+            <section id="billyFlightShadow" aria-label="Flight match shadow audit" class="billy-flight-shadow">
+              <h3>Operational intelligence · Shadow audit</h3>
+              <p>Inspect proposals only. No documents, assignments or financial records are changed.</p>
+              <div class="billy-flight-actions">
+                <label>Documents created in month (UTC)<input id="billyFlightShadowMonth" type="month"></label>
+                <button id="billyFlightShadowRun" type="button">Audit flight matches</button>
+              </div>
+              <p id="billyFlightShadowFeedback" role="status"></p>
+              <div id="billyFlightShadowResults" class="billy-flight-shadow-results"></div>
+            </section>
+
           </details>
           <div id="simpleDocumentsEmpty" class="simple-empty">No documents yet.</div>
           <section id="simpleBackgroundJobs" aria-label="Background attachment processing" hidden></section>
