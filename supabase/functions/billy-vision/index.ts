@@ -2475,7 +2475,8 @@ function semanticShadow(document,regions,context,candidates,normalized,language,
   return report;
 }
 function semanticNormalizedDocument(doc,type,profile,regions,language,postalContext,context,candidates,scope,operatorVerified=new Set()){
-  const baseline=normalizeDocument(doc,type,profile,regions,language,postalContext);
+  const sharedPosBlocked=sharedPosDateBlocked(regions,candidates,scope,operatorVerified);
+  const baseline=normalizeDocument(doc,type,profile,regions,language,postalContext,{},sharedPosBlocked);
   const audit=semanticShadow(doc,regions,context,candidates,baseline,language,scope?.blocked===true,scope);
   audit.mode="hybrid";audit.applied=[];
   if(audit.status!=="complete")return {normalized:baseline,audit};
@@ -2546,7 +2547,7 @@ function semanticNormalizedDocument(doc,type,profile,regions,language,postalCont
     else if(["number","duration"].includes(row.kind)&&row.interpreted!=null&&
       audit.candidates.filter(c=>c.field_path===p).length===1)suggestions[p]=row.interpreted;
   }
-  const normalized=Object.keys(hints).length?normalizeDocument(doc,type,profile,regions,language,postalContext,hints):baseline;
+  const normalized=Object.keys(hints).length?normalizeDocument(doc,type,profile,regions,language,postalContext,hints,sharedPosBlocked):baseline;
   for(const [p,hint] of Object.entries(hints)){
     if(normalized.fields[p]?.resolution===hint.resolution&&normalized.fields[p]?.value===hint.value)
       audit.applied.push({field_path:p,resolution:hint.resolution,value:hint.value});
@@ -2614,7 +2615,47 @@ function staleSemanticProof(source,checked,operatorVerified=new Set()){
   }
   return null;
 }
-function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null,semanticHints={}){
+// A POS date can be represented twice by Gemini with the very same source
+// box. Reuse an already validated calendar interpretation, not the upload day.
+// Both date roles must share exactly the same clear printed evidence.
+function sharedPosDateBlocked(regions,candidates,scope,operatorVerified=new Set()){
+  const paths=["issue_date","payment_date"];
+  return paths.some(p=>operatorVerified.has(p)||
+    (candidates||[]).filter(c=>c.field_path===p&&c.kind==="date").length>1)||
+    scope?.blocked===true||Boolean(scope?.excluded?.length&&regions.some(r=>
+      paths.includes(r.field_path)&&!evidenceOutsideOverlay(r.box_2d,scope.excluded)));
+}
+function resolveSharedPosDateRegion(document,profile,regions,fields,values,issues){
+  if(profile!=="payment_slip"||!Array.isArray(regions))return;
+  const raw=String(document.issue_date??"").trim();
+  if(!raw||raw!==String(document.payment_date??"").trim()||
+     !dateEvidenceClear(regions,"issue_date",raw)||!dateEvidenceClear(regions,"payment_date",raw))return;
+  const signature=key=>{
+    const rows=regions.filter(r=>r.field_path===key);
+    if(!rows.length||rows.some(r=>!Number.isInteger(r.page)||r.page<1||
+      !dateLayoutBox(r.box_2d)||r.date_layout!=null||r.weekday_marker!=null))return null;
+    return [...new Set(rows.map(r=>r.page+":"+r.box_2d.join(",")))].sort().join("|");
+  };
+  const a=signature("issue_date"),b=signature("payment_date");
+  if(!a||a!==b)return;
+  for(const [from,to] of [["issue_date","payment_date"],["payment_date","issue_date"]]){
+    const source=fields[from],target=fields[to],day=values[from];
+    if(!source||!target||!["normalized","unchanged"].includes(source.status)||
+      source.raw!==raw||target.raw!==raw||source.value!==day||
+      typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)||
+      canonicalDate(day).status!=="ok"||target.status!=="ambiguous"||target.value!=null||
+      values[to]!=null||target.family_anchor_id||target.regression_previous_value||target.regression_visual_candidate)continue;
+    const targetIssues=issues.filter(i=>i.field_path===to);
+    if(!targetIssues.length||targetIssues.some(i=>i.code!=="ambiguous"||
+      !/^Slash date could be DD\/MM or MM\/DD/.test(i.message||"")))continue;
+    // Do not suppress a different calendar interpretation supplied as a hint.
+    if(target.suggested_value!=null&&target.suggested_value!==day)continue;
+    fields[to]={raw,value:day,status:"normalized",resolution:"same_printed_pos_date_region",anchor_field:from};
+    values[to]=day;
+    for(let i=issues.length-1;i>=0;i--)if(issues[i].field_path===to&&issues[i].code==="ambiguous")issues.splice(i,1);
+  }
+}
+function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null,semanticHints={},sharedPosBlocked=false){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
     if(issues.length<100)issues.push({field_path:path,code,message});
@@ -2795,6 +2836,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     fields.payment_date={raw:String(document.issue_date),value:values.issue_date,status:"normalized",resolution:"printed_pos_transaction_date"};
     for(let i=issues.length-1;i>=0;i--)if(issues[i].field_path==="payment_date")issues.splice(i,1);
   }
+  if(!sharedPosBlocked)resolveSharedPosDateRegion(document,profile,regions,fields,values,issues);
   // A taxi receipt may expose its one printed date under two field names.
   // Never apply this to hotel stays, invoices with separate service dates, or
   // any receipt with contradictory or independently printed service evidence.
@@ -11116,6 +11158,8 @@ function pendingSemanticNormalization(record,base){
       issue.suggested_value=field.suggested_value;issue.message=field.reason;
     }
   }
+  if(!sharedPosDateBlocked(regions,record.review_metadata?.semantic_shadow?.candidates,semantic.scope))
+    resolveSharedPosDateRegion(doc,record.review_metadata?.classification?.profile,regions,result.fields||{},result.values||{},result.issues||[]);
   result.status=(result.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
   return result;
 }
