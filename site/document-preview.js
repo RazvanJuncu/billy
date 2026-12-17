@@ -547,7 +547,9 @@
     addField(brief,"Vendor",doc.supplier_name||doc.property_name||doc.operator_name);
     addField(brief,"Document reference",doc.invoice_number||doc.release_number);
     addField(brief,"Flight",doc.flight_number);
-    addField(brief,"Date",norm.service_date||norm.issue_date||norm.delivery_date||doc.service_date||doc.issue_date||doc.delivery_date);
+    const organizedDate=record.review_metadata?.organization_overrides?.document_date;
+    addField(brief,organizedDate?"Date (operator supplied)":"Date",organizedDate||norm.service_date||norm.issue_date||norm.delivery_date||doc.service_date||doc.issue_date||doc.delivery_date);
+    if(!window.BillyDocumentsIndex?.documentDate?.(record))addField(brief,"Document date status","Missing — organize using operational records");
     addField(brief,"Amount",doc.grand_total?String(norm.grand_total??doc.grand_total)+(doc.currency?" "+(norm.currency||doc.currency):""):null);
     addField(brief,"Fuel quantity",doc.delivered_quantity||doc.fuel_quantity);
     addField(brief,"Fuel unit",doc.quantity_unit||doc.fuel_unit);
