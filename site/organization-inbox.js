@@ -10,7 +10,7 @@
     ["parking","Parking"],["crew_expenses","Crew Expenses"],
     ["aircraft_supplies","Aircraft Supplies"],["other","Other"]
   ];
-  const titles={aircraft:"Aircraft",airport:"Airport",service:"Service",vendor:"Provider"};
+  const titles={aircraft:"Aircraft",airport:"Airport",service:"Service",vendor:"Provider",document_date:"Document date"};
   const create=(tag,cls,text)=>{
     const n=document.createElement(tag);if(cls)n.className=cls;
     if(text!==undefined)n.textContent=String(text);
@@ -55,6 +55,7 @@
     const norm=meta.normalization?.approved?.values||meta.normalization?.extracted?.values||{};
     const over=meta.organization_overrides||{};
     switch(field){
+      case "document_date":return window.BillyDocumentsIndex?.documentDate?.(record)||"";
       case "aircraft":return over.aircraft||norm.aircraft_registration||data.aircraft_registration||"";
       case "airport":return over.airport||norm.airport_icao||data.airport_icao||data.airport||"";
       case "vendor":return over.vendor||data.supplier_name||data.property_name||data.operator_name||"";
@@ -108,6 +109,9 @@
       for(const [v,name] of options){
         const option=create("option","",name);option.value=v;input.append(option);
       }
+    }else if(key==="document_date"){
+      input=create("input","billy-org-input");input.type="date";
+      wrap.append(create("small","billy-org-read","Enter the actual date from operational records. Upload date is not evidence."));
     }else if(key==="vendor"){
       const source=record.reviewed_data||record.extracted_data||{};
       const read=source.supplier_name||source.property_name||source.operator_name||"";
@@ -243,7 +247,7 @@
     const form=create("form","billy-org-form");
     // Missing associations always come first; detected fields are only context.
     for(const key of record.missing_fields)form.append(control(record,key));
-    const known=["aircraft","airport","service","vendor"].filter(key=>!record.missing_fields.includes(key));
+    const known=["aircraft","airport","service","vendor","document_date"].filter(key=>!record.missing_fields.includes(key));
     if(known.length){
       form.append(create("p","billy-org-known-title","Already identified"));
       for(const key of known)form.append(control(record,key));
