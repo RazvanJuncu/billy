@@ -237,7 +237,7 @@ test("Uploaded Documents defaults to a visual hub with no recent documents",()=>
   assert.match(css,/#simpleUploaded\[data-billy-doc-view="Home"\] #simpleDocumentsList/);
   assert.match(hub,/if\(state.mode==="Home"\)/);
   assert.match(hub,/if\(state.mode!=="Aircraft"\)return/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.5/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.6-jar-lid/);
 });
 test("Fleet is explicitly registered; no OCR-constructed aircraft cards",()=>{
   const hub=read("site/documents-hub.js");
@@ -271,7 +271,7 @@ test("Uploaded Documents has neutral headings and only one proper back chevron",
   assert.match(hub,/Airports:\["M20 10c0 5/);
   assert.match(hub,/Vendors:\["M20\.6 13\.1/);
   assert.match(hub,/All:\["M8 3h11/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.5/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.6-jar-lid/);
 });
 
 test("Homepage retains a four-zone hierarchy: greeting, Financial, New, Uploaded",()=>{
@@ -364,7 +364,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
-  assert.match(html,/documents-hub\.js\?v=1\.5\.5/);
+  assert.match(html,/documents-hub\.js\?v=1\.5\.6-jar-lid/);
   const cache=sw.match(/billydpi-orbit-v(\d+)-/);
   assert.ok(cache&&Number(cache[1])>=162);
 });
