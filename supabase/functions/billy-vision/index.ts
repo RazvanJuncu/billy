@@ -3199,7 +3199,7 @@ function vatHeadingNotation(raw){
   return String(raw??"").trim().replace(/^V\.\s*A\.\s*T\./i,"VAT");
 }
 function vatExemptionFootnote(doc){
-  return (doc.notes||[]).some(n=>typeof n==="string"&&/^\s*\*\s*\)?\s*(?:(?:VAT|V\.\s*A\.\s*T\.)\s+(?:exempt(?:ed|ion)?|free)\b|tax\s+exempt|steuerbefreit|MWST\s+befreit|TVA\s+exon[eé]r)/i.test(n));
+  return (doc.notes||[]).some(n=>typeof n==="string"&&/^\s*\*\s*\)?\s*(?:(?:VAT|V\.\s*A\.\s*T\.)\s+(?:exempt(?:ed|ion)?\b|free(?=\s*(?:$|[.;]|acc(?:ording)?\.?\s+to\b|under\b|pursuant\b|§)))|tax\s+exempt|steuerbefreit|MWST\s+befreit|TVA\s+exon[eé]r)/i.test(n));
 }
 // An orphan closing parenthesis is a possible dropped marker, not proof.
 // Only a positively localized, independently read asterisk can corroborate it.
