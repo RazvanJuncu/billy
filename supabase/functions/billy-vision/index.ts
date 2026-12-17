@@ -6331,6 +6331,10 @@ async function approve(req,principal){
   const provenance=approvedFieldProvenance(confidenceAudit,confirmationClaims,absentPaths);
   const operatorVerified=new Set(provenance.filter(row=>row.source==="operator_verified")
     .map(row=>row.field_path));
+  // Context conflicts require an explicit date confirmation, not a rewrite.
+  const fuelYearConflict=intakeAccess?await intakeFuelSequenceYearConflict(principal,intakeAccess.job,source):null;
+  if(fuelYearConflict&&!operatorVerified.has("delivery_date"))
+    return error("Related fuel ticket year disagrees. Verify delivery_date before approval.",409);
   // Rebuild every automatic date proof against current authorized records at
   // approval. Never trust a client-supplied normalized date or a cached proof.
   const pendingPlan=source.review_metadata?.review_verification_plan;
@@ -6510,6 +6514,7 @@ async function approve(req,principal){
       approved:approvedNormalized},
     approved_semantic_audit:approvedSemanticAudit,
     family_date_resolution:familyApplied,
+    ...(fuelYearConflict?{fuel_year_review:{...fuelYearConflict,confirmed_value:checked.delivery_date,operator_verified:operatorVerified.has("delivery_date")}}:{}),
     ...(confidenceAudit?{confidence_engine:confidenceAudit}:{})
   };
   // Compare-and-swap makes repeated approvals return 409 instead of overwriting.
@@ -11252,6 +11257,70 @@ async function intakeSupportingEstimates(principal,job,record){
   }
   return candidates;
 }
+// Distinct source tickets from a single split photo may provide strong
+// contrary evidence to a confidently transcribed year. Never change the
+// printed date automatically; prompt the reviewer to check the year.
+function fuelSequenceYearConflict(target,peer,uploadedAt){
+  if(!target||!peer||target.id===peer.id||target.document_type!=="fuel_release"||
+     peer.document_type!=="fuel_release"||!["extracted","approved"].includes(peer.state))return null;
+  const a=target.extracted_data||{},b=peer.state==="approved"?peer.reviewed_data||{}:peer.extracted_data||{};
+  const va=canonicalDate(a.delivery_date),vb=canonicalDate(b.delivery_date);
+  if(va.status!=="ok"||vb.status!=="ok"||va.value.slice(4)!==vb.value.slice(4)||
+    Math.abs(Number(va.value.slice(0,4))-Number(vb.value.slice(0,4)))!==1)return null;
+  // Upload timing helps choose which year to *question*, not establish a date.
+  const scan=Date.parse(uploadedAt),anchor=Date.parse(vb.value),old=Date.parse(va.value);
+  if(!Number.isFinite(scan)||Math.abs(scan-anchor)>30*86400000||Math.abs(scan-old)<300*86400000)return null;
+  const fold=v=>String(v||"").normalize("NFKC").trim().toUpperCase().replace(/\s+/g,"");
+  const shared=["supplier_name","airport","aircraft_registration","flight_number","truck_identifier"];
+  if(shared.some(k=>!fold(a[k])||fold(a[k])!==fold(b[k])))return null;
+  const integer=v=>/^\d{1,12}$/.test(String(v||"").trim())?Number(v):null;
+  const ra=integer(a.release_number),rb=integer(b.release_number);
+  if(ra===null||rb===null||Math.abs(ra-rb)!==1)return null;
+  const first=ra<rb?a:b,second=ra<rb?b:a;
+  const start=integer(first.meter_start),join=integer(first.meter_finish),
+    next=integer(second.meter_start),end=integer(second.meter_finish);
+  if([start,join,next,end].some(v=>v===null)||join!==next||join<=start||end<=next)return null;
+  const clock=v=>{const m=String(v||"").match(/^(\d{1,2})[.:](\d{2})$/);return m&&+m[1]<24&&+m[2]<60?+m[1]*60+(+m[2]):null;};
+  const t=[clock(first.fueling_start_time),clock(first.fueling_end_time),clock(second.fueling_start_time),clock(second.fueling_end_time)];
+  if(t.some(x=>x===null)||t[0]>t[1]||t[1]>t[2]||t[2]>t[3]||t[2]-t[1]>30||t[3]-t[0]>120)return null;
+  return {field_path:"delivery_date",raw:a.delivery_date,value:vb.value,anchor_id:peer.id,rule:"consecutive_fuel_meter_year_conflict",
+    message:"Consecutive fuel tickets in the same photo share aircraft, flight, truck and continuous meter readings, but their printed years disagree. Verify the year; related ticket suggests "+vb.value+"."};
+}
+async function intakeFuelSequenceYearConflict(principal,job,record){
+  if(record?.document_type!=="fuel_release"||record.state!=="extracted"||!job?.batch_id||
+    job.nested_parent_id||record.parent_document_id||record.review_metadata?.reprocess_request)return null;
+  try{
+    const scope={organization_id:"eq."+job.organization_id,created_by:"eq."+job.created_by};
+    const root=(await database(principal,"GET",INTAKE_TABLE,{...scope,id:"eq."+job.batch_id,
+      select:"id,status,source_mime,created_at,classification",limit:"1"}))[0];
+    if(root?.status!=="split"||!["image/jpeg","image/png"].includes(root.source_mime)||
+       root.classification?.separation?.kind!=="independent_photo_papers")return null;
+    const siblings=await database(principal,"GET",INTAKE_TABLE,{...scope,batch_id:"eq."+job.batch_id,
+      select:"id,status,source_sha256,nested_parent_id",limit:"5"});
+    if(siblings.length<2||siblings.length>4||!siblings.some(j=>j.id===record.id&&j.source_sha256===record.source_sha256))return null;
+    const peers=siblings.filter(j=>j.id!==record.id&&!j.nested_parent_id&&["ready","done"].includes(j.status)&&
+      INTAKE_UUID.test(j.id)&&j.source_sha256!==record.source_sha256);
+    if(!peers.length)return null;
+    const rows=await database(principal,"GET","document_records",{...scope,id:"in.("+peers.map(j=>j.id).join(",")+")",
+      select:"id,state,document_type,parent_document_id,source_sha256,extracted_data,reviewed_data,review_metadata",limit:"4"});
+    const found=rows.filter(r=>!r.parent_document_id&&!r.review_metadata?.reprocess_request&&
+      r.review_metadata?.intake_submission_id===r.id&&peers.some(j=>j.id===r.id&&j.source_sha256===r.source_sha256))
+      .map(r=>fuelSequenceYearConflict(record,r,root.created_at)).filter(Boolean);
+    return found.length===1?found[0]:null;
+  }catch{return null;}
+}
+function applyFuelYearReviewHint(normalized,conflict){
+  if(!normalized||!conflict||!normalized.fields?.delivery_date)return normalized;
+  const result=structuredClone(normalized);
+  const field=result.fields.delivery_date;
+  field.suggested_value=conflict.value;
+  field.reason=conflict.message;
+  result.issues=[...(result.issues||[]).filter(i=>i.code!=="fuel_sequence_year_conflict"),
+    {field_path:"delivery_date",code:"fuel_sequence_year_conflict",message:conflict.message,
+      suggested_value:conflict.value,anchor_id:conflict.anchor_id}];
+  result.status="needs_review";
+  return result;
+}
 async function intakeFamilyResolution(principal,job,record,group=null,estimates=null){
   if(record.state!=="extracted"||record.review_metadata?.reprocess_request||record.review_metadata?.reprocess_audit_pending||
      !["payment_slip","generic_document"].includes(record.review_metadata?.classification?.profile))return null;
@@ -11387,7 +11456,8 @@ async function intakeReviewDetail(principal,id){
   // Rebuild effective normalized dates from original family evidence. This
   // does not change the stored OCR or authorize any accounting entry.
   const familyResolution=await intakeFamilyResolution(principal,job,record,related_group,supporting_estimates);
-  const normalized=pendingSemanticNormalization(record,familyResolution?.normalized||meta.normalization?.extracted||null);
+  const fuelYearConflict=await intakeFuelSequenceYearConflict(principal,job,record);
+  const normalized=applyFuelYearReviewHint(pendingSemanticNormalization(record,familyResolution?.normalized||meta.normalization?.extracted||null),fuelYearConflict);
   const relatedPayment=related_group?.children?.find(c=>c.id===id)?.payment;
   if(record.parent_document_id&&relatedPayment?.suggested_date&&normalized?.fields?.issue_date?.status==="ambiguous"){
     const doc=record.extracted_data||{};
