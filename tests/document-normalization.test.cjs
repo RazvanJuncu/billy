@@ -550,6 +550,33 @@ test("A single localized POS transaction date also normalizes the identical paym
 });
 
 
+test("Duplicate clear POS date regions share the validated calendar interpretation, not the upload date",()=>{
+ const n=normalizer();
+ const doc={issue_date:"08/12/26",payment_date:"08/12/26",currency:"EUR",grand_total:"14,00"};
+ const rows=["issue_date","payment_date"].map(field_path=>({field_path,page:1,box_2d:[384,217,418,495],transcription:doc[field_path],script_type:"printed",visual_clarity:"clear",alternate_readings:[]}));
+ const hint={value:"2026-12-08",status:"ok",resolution:"ai_date_order_normalized"};
+ const convert=(d=doc,r=rows,p="payment_slip",h={issue_date:hint})=>n.convert(d,"invoice",p,r,null,null,h);
+ const out=convert();
+ assert.equal(out.values.issue_date,"2026-12-08");
+ assert.equal(out.values.payment_date,"2026-12-08");
+ assert.equal(out.fields.payment_date.raw,"08/12/26");
+ assert.equal(out.fields.payment_date.resolution,"same_printed_pos_date_region");
+ assert.equal(out.fields.payment_date.anchor_field,"issue_date");
+ assert.equal(out.issues.some(i=>i.field_path==="payment_date"),false);
+ assert.equal(convert(doc,rows,"payment_slip",{payment_date:hint}).values.issue_date,"2026-12-08");
+ assert.equal(convert(doc,rows,"payment_slip",{}).fields.payment_date.status,"ambiguous");
+ for(const changes of [{page:2},{box_2d:[450,217,480,495]},{visual_clarity:"slight_uncertainty"},{alternate_readings:["08/12/25"]},{transcription:"09/12/26"}]){
+   const differing=[rows[0],{...rows[1],...changes}];
+   assert.equal(convert(doc,differing).fields.payment_date.status,"ambiguous");
+ }
+ assert.equal(convert({...doc,payment_date:"09/12/26"},[{...rows[0]},{...rows[1],transcription:"09/12/26"}]).fields.payment_date.status,"ambiguous");
+ assert.equal(convert(doc,rows,"generic_invoice").fields.payment_date.status,"ambiguous");
+ const conflict=convert(doc,rows,"payment_slip",{issue_date:hint,payment_date:{...hint,value:"2026-08-12"}});
+ assert.equal(conflict.values.payment_date,"2026-08-12");
+ assert.equal(doc.payment_date,"08/12/26");
+ assert.equal(rows[1].transcription,"08/12/26");
+});
+
 test("Universal issuer date intelligence works without currency on fuel releases and receipts",()=>{
   const n=normalizer();
   const region=(field_path,transcription)=>({field_path,transcription,script_type:"printed",visual_clarity:"clear",alternate_readings:[]});
