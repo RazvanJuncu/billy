@@ -149,7 +149,7 @@ test("Undated taxi receipts enter attention, operator date resolves it without c
  assert.deepEqual(Array.from(missing(row)),[]);
  assert.equal(row.reviewed_data.issue_date,null);
  assert.deepEqual(Array.from(missing(root("payment_slip",{issue_date:null,payment_date:"2026-12-08"}))),[]);
- assert.deepEqual(Array.from(missing(root("fuel_release",{aircraft_registration:"YR-DDN",delivery_date:null}))),["document_date"]);
+ assert.deepEqual(Array.from(missing({...root("fuel_release",{aircraft_registration:"YR-DDN",delivery_date:null}),document_type:"fuel_release"})),["document_date"]);
  assert.match(inbox,/input\.type="date"/);
  const migration=read("supabase/migrations/20261217080000_organization_document_date.sql");
  assert.match(migration,/document_date/);
