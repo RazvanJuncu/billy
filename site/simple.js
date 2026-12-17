@@ -393,7 +393,7 @@
         status.className="simple-document-status";
         status.textContent=(record.state==="approved"?"✓":"○")+
           (record.nested_children.length?" · "+record.nested_children.length+" attached":"")+
-          (record.parent_document_id?" · Nested":"")+" · "+when;
+          (record.parent_document_id?" · Nested":"")+" · "+(record.state==="approved"&&!window.BillyDocumentsIndex?.documentDate?.(record)?"Uploaded ":"")+when;
         button.append(name,status);
         if((record.state==="approved" && record.reviewed_data)||record.extracted_data){
           button.addEventListener("click",()=>window.BillyDocumentPreview?.open(record));
