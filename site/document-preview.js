@@ -316,6 +316,8 @@
                 body:JSON.stringify({auto_reconcile_record_id:record.id})
               });
               if(attempt.ok){
+                const outcome=await attempt.json();
+                if(outcome.linked===true)window.dispatchEvent(new CustomEvent("billy:financial-links-changed"));
                 const fresh=await fetch(api+"/api/vision/financial?record_id="+encodeURIComponent(record.id),{headers,cache:"no-store"});
                 if(fresh.ok){const next=await fresh.json();if(Array.isArray(next.links))payload=next;}
               }
@@ -443,6 +445,7 @@
                   });
                   const result=await r.json();
                   if(!r.ok||result.unlinked!==true)throw Error(result.detail||"Unlink failed");
+                  window.dispatchEvent(new CustomEvent("billy:financial-links-changed"));
                   if(overlay===shade)open(record);
                   void window.BillyFinancial?.refresh?.();
                 }catch(e){remove.disabled=false;remove.title=e.message||"Unlink failed";}
@@ -478,6 +481,7 @@
                 });
                 const result=await r.json();
                 if(!r.ok||result.linked!==true)throw Error(result.detail||"Link failed");
+                window.dispatchEvent(new CustomEvent("billy:financial-links-changed"));
                 if(overlay===shade)open(record);
                 void window.BillyFinancial?.refresh?.();
               }catch(e){linkButton.disabled=false;linkButton.title=e.message||"Link failed";}
@@ -518,6 +522,7 @@
                 const h=await window.BillyAccounts.sessionHeaders();
                 const r=await fetch(api+"/api/vision/financial-link",{method:"POST",headers:{"Content-Type":"application/json",...h},body:JSON.stringify({shared_payment_document_id:shared.payment_document_id})});
                 const result=await r.json();if(!r.ok||result.linked!==true)throw Error(result.detail||"Shared payment unavailable");
+                window.dispatchEvent(new CustomEvent("billy:financial-links-changed"));
                 if(overlay===shade)open(record);void window.BillyFinancial?.refresh?.();
               }catch(e){confirm.disabled=false;confirm.title=e.message||"Shared payment could not be linked";}
             });actions.append(confirm);strip.append(copy,actions);financial.append(strip);
