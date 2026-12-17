@@ -2614,6 +2614,39 @@ function staleSemanticProof(source,checked,operatorVerified=new Set()){
   }
   return null;
 }
+// A POS date can be represented twice by Gemini with the very same source
+// box. Reuse an already validated calendar interpretation, not the upload day.
+// Both date roles must share exactly the same clear printed evidence.
+function resolveSharedPosDateRegion(document,profile,regions,fields,values,issues){
+  if(profile!=="payment_slip"||!Array.isArray(regions))return;
+  const raw=String(document.issue_date??"").trim();
+  if(!raw||raw!==String(document.payment_date??"").trim()||
+     !dateEvidenceClear(regions,"issue_date",raw)||!dateEvidenceClear(regions,"payment_date",raw))return;
+  const signature=key=>{
+    const rows=regions.filter(r=>r.field_path===key);
+    if(!rows.length||rows.some(r=>!Number.isInteger(r.page)||r.page<1||
+      !dateLayoutBox(r.box_2d)||r.date_layout!=null||r.weekday_marker!=null))return null;
+    return [...new Set(rows.map(r=>r.page+":"+r.box_2d.join(",")))].sort().join("|");
+  };
+  const a=signature("issue_date"),b=signature("payment_date");
+  if(!a||a!==b)return;
+  for(const [from,to] of [["issue_date","payment_date"],["payment_date","issue_date"]]){
+    const source=fields[from],target=fields[to],day=values[from];
+    if(!source||!target||!["normalized","unchanged"].includes(source.status)||
+      source.raw!==raw||target.raw!==raw||source.value!==day||
+      typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)||
+      canonicalDate(day).status!=="ok"||target.status!=="ambiguous"||target.value!=null||
+      values[to]!=null||target.family_anchor_id||target.regression_previous_value||target.regression_visual_candidate)continue;
+    const targetIssues=issues.filter(i=>i.field_path===to);
+    if(!targetIssues.length||targetIssues.some(i=>i.code!=="ambiguous"||
+      !/^Slash date could be DD\/MM or MM\/DD/.test(i.message||"")))continue;
+    // Do not suppress a different calendar interpretation supplied as a hint.
+    if(target.suggested_value!=null&&target.suggested_value!==day)continue;
+    fields[to]={raw,value:day,status:"normalized",resolution:"same_printed_pos_date_region",anchor_field:from};
+    values[to]=day;
+    for(let i=issues.length-1;i>=0;i--)if(issues[i].field_path===to&&issues[i].code==="ambiguous")issues.splice(i,1);
+  }
+}
 function normalizeDocument(document,type,profile="generic_invoice",regions=[],language=null,postalContext=null,semanticHints={}){
   const fields={},values={},issues=[],line_items=[];
   const issue=(path,code,message)=>{
@@ -2795,6 +2828,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
     fields.payment_date={raw:String(document.issue_date),value:values.issue_date,status:"normalized",resolution:"printed_pos_transaction_date"};
     for(let i=issues.length-1;i>=0;i--)if(issues[i].field_path==="payment_date")issues.splice(i,1);
   }
+  resolveSharedPosDateRegion(document,profile,regions,fields,values,issues);
   // A taxi receipt may expose its one printed date under two field names.
   // Never apply this to hotel stays, invoices with separate service dates, or
   // any receipt with contradictory or independently printed service evidence.
@@ -11085,6 +11119,7 @@ function pendingSemanticNormalization(record,base){
       issue.suggested_value=field.suggested_value;issue.message=field.reason;
     }
   }
+  resolveSharedPosDateRegion(doc,record.review_metadata?.classification?.profile,regions,result.fields||{},result.values||{},result.issues||[]);
   result.status=(result.issues||[]).some(i=>i.requires_review!==false)?"needs_review":"ready";
   return result;
 }
