@@ -6327,6 +6327,8 @@ async function approve(req,principal){
   if(!data||data.confirmed!==true||!["invoice","fuel_release"].includes(data.document_type)||
       typeof data.extraction_id!=="string"||
       !/^[0-9a-f]{8}-[0-9a-f-]{27,36}$/i.test(data.extraction_id))return error("Invalid approval request.",400);
+  const organizationDate=data.organization_document_date==null?null:organizationIsoDate(data.organization_document_date);
+  if(data.organization_document_date!=null&&(!organizationDate||organizationDate<"1900-01-01"||organizationDate>"2100-12-31"))return error("Invalid operational document date.",400);
   let checked,absentPaths;
   try{
     checked=cleanDoc(data.document,data.document_type);
@@ -6544,6 +6546,11 @@ async function approve(req,principal){
   if(stale)return error("A previously corroborated field needs verification after changes. Review "+stale.field_path+".",409);
   const reviewMetadata={
     ...(source.review_metadata||{}),...categoryMetadata,
+    ...(organizationDate?{
+      organization_overrides:{...(source.review_metadata?.organization_overrides||{}),document_date:organizationDate},
+      organization_audit:{...(source.review_metadata?.organization_audit||{}),source:"operator_verified",fields:[...new Set([...(source.review_metadata?.organization_audit?.fields||[]),"document_date"])],updated_by:principal.user_id,updated_at:new Date().toISOString()},
+      organization_document_date_provenance:{source:"operator_supplied",actor:principal.user_id,recorded_at:new Date().toISOString()}
+    }:{}),
     card_intelligence:{version:"1.1",last4_status:cardEvidenceStatus(
       checked,source.regions_data,operatorVerified.has("card_last4"))},
     not_on_document:absentPaths,manual_confirmations:confirmationClaims,
