@@ -665,3 +665,31 @@ test("Translated commercial receipt heading requires corroboration and clears de
   doc.reviewed_data.fiscal_disclaimer="NO FINANCIAL VALUE";
   assert.equal(fiscal(doc).role,"non_final");
 });
+
+
+test("Consecutive split fuel tickets expose a conflicting year for review without rewriting OCR",()=>{
+  const helper=source.slice(source.indexOf("function fuelSequenceYearConflict("),source.indexOf("async function intakeFuelSequenceYearConflict("));
+  const parser=source.slice(source.indexOf("function canonicalDate("),source.indexOf("// Same-day context resolves date order"));
+  const hint=source.slice(source.indexOf("function applyFuelYearReviewHint("),source.indexOf("async function intakeFamilyResolution("));
+  const ctx=vm.runInNewContext(parser+helper+hint+"\n;({fuelSequenceYearConflict,applyFuelYearReviewHint})",{structuredClone});
+  const base={supplier_name:"TotalEnergies",airport:"PRG",aircraft_registration:"YRNKA",flight_number:"MYJ 43",truck_identifier:"7"};
+  const a={id:"a",state:"extracted",document_type:"fuel_release",extracted_data:{...base,delivery_date:"08/dec/2025",release_number:"33068",meter_start:"17623787",meter_finish:"17624187",fueling_start_time:"15.22",fueling_end_time:"15.27"}};
+  const b={id:"b",state:"approved",document_type:"fuel_release",reviewed_data:{...base,delivery_date:"08/dec/2026",release_number:"33069",meter_start:"17624187",meter_finish:"17624247",fueling_start_time:"15.31",fueling_end_time:"15.33"}};
+  const check=(p=b,day="2026-12-16T19:04:12Z")=>ctx.fuelSequenceYearConflict(a,p,day);
+  const conflict=check();
+  assert.equal(conflict.value,"2026-12-08");
+  assert.equal(conflict.anchor_id,"b");
+  assert.equal(a.extracted_data.delivery_date,"08/dec/2025");
+  const normal={status:"ready",fields:{delivery_date:{raw:"08/dec/2025",value:"2025-12-08",status:"normalized"}},values:{delivery_date:"2025-12-08"},issues:[]};
+  const review=ctx.applyFuelYearReviewHint(normal,conflict);
+  assert.equal(review.status,"needs_review");
+  assert.equal(review.fields.delivery_date.suggested_value,"2026-12-08");
+  assert.equal(review.values.delivery_date,"2025-12-08");
+  assert.equal(normal.issues.length,0);
+  assert.equal(review.issues[0].code,"fuel_sequence_year_conflict");
+  for(const changes of [{meter_start:"17624188"},{release_number:"33070"},{aircraft_registration:"YRWHO"},{truck_identifier:"8"},{fueling_start_time:"17.31",fueling_end_time:"17.33"},{delivery_date:"09/dec/2026"}]){
+    assert.equal(check({...b,reviewed_data:{...b.reviewed_data,...changes}}),null);
+  }
+  assert.equal(check(b,"2025-12-16T19:04:12Z"),null);
+  assert.match(source,/fuelYearConflict&&!operatorVerified\.has\("delivery_date"\)/);
+});
