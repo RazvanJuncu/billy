@@ -218,7 +218,7 @@ test("Uploaded archive opens a saved-document preview instead of downloading JSO
   assert.match(preview,/addField\(brief,"Airport"/);
   assert.match(preview,/document\.createElement\(tag\)/);
   assert.match(index,/Fuel:\['path:M4 21V6/);
-  assert.match(html,/document-preview\.js\?v=1\.5\.9-auto-payment/);
+  assert.match(html,/document-preview\.js\?v=1\.5\.10-payment-groups/);
   assert.match(read("site/sw.js"),/document-preview\.js/);
 });
 
@@ -359,7 +359,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
   assert.match(css,/body\[data-billy-screen\] \.studio-header\{[\s\S]*?padding:0 max\(24px,5vw\)!important/);
   assert.match(css,/body\[data-billy-screen="home"\] \.billy-artonomy-credit\{[\s\S]*?left:max\(24px,5vw\)/);
   assert.doesNotMatch(css,/\.billy-artonomy-credit\{[\s\S]*?position:static/);
-  assert.match(html,/simple\.css\?v=2\.5\.13-linked-documents/);
+  assert.match(html,/simple\.css\?v=2\.5\.14-linked-documents/);
 });
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
@@ -378,7 +378,7 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="3"\],[\s\S]*?\.billy-hub-grid\[data-count="6"\]\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
-  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.13-linked-documents/);
+  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.14-linked-documents/);
 });
 
 
@@ -666,4 +666,14 @@ test("Archive suppresses the warning after HQ marks an invoice not required, wit
   assert.equal(api.collectionLabel({...slip,invoice_collection_state:"requested"}),"Invoice requested");
   assert.equal(api.collectionLabel({...slip,invoice_collection_state:"not_required",fiscal_assessment:{needs_verification:true}}),"");
   assert.equal(slip.payment_matching_state,"unmatched");
+});
+
+
+test("Financial relationship mutations refresh the open archive with canonical groups",()=>{
+ const fs=require("node:fs"),path=require("node:path");
+ const simple=fs.readFileSync(path.join(__dirname,"../site/simple.js"),"utf8");
+ const preview=fs.readFileSync(path.join(__dirname,"../site/document-preview.js"),"utf8");
+ assert.match(simple,/addEventListener\("billy:financial-links-changed",\(\)=>\{\s*if\(body.dataset.billyScreen==="uploaded"\)void renderUploaded\(0,false,true\)/);
+ assert.match(preview,/if\(outcome.linked===true\)window.dispatchEvent\(new CustomEvent\("billy:financial-links-changed"\)\)/);
+ assert.equal((preview.match(/new CustomEvent\("billy:financial-links-changed"\)/g)||[]).length,4);
 });
