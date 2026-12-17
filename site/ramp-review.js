@@ -399,7 +399,7 @@
     let reviewActive=true,approvalStarted=false,documentEdited=false,verificationPending=false;
     const controller=verificationPlan?new AbortController():null;
     let busy=false;
-    let selected=null,editMode=false;
+    let selected=null,editMode=false,documentDateOverride=null;
     const cropper=window.BillyQuickVerifyCrop?.create(sourceFile,page=>window.BillyRegions?.rotationFor(page)||0)||null;
     function refreshRotatedCrop(event){
       if(!selected||!substantive(valueAt(doc,selected)))return;
@@ -862,11 +862,11 @@
     },true);
     const riskCounts=()=>{
       const count={green:0,blue:0,yellow:0,red:0,pending:0};
-      for(const entry of state.values())count[entry.level]++;
+      for(const path of paths)count[state.get(path).level]++;
       return count;
     };
     // Blue means explicitly verified by the operator; no AI recheck is required.
-    const allResolved=()=>state.size>0&&(!categoryAllowed||!!reviewedCategory)&&[...state.values()]
+    const allResolved=()=>paths.length>0&&(!categoryAllowed||!!reviewedCategory)&&paths.map(path=>state.get(path))
       .every(entry=>entry.level==="green"||entry.level==="blue");
     // Preserve all client confirmations only as metadata. They are not OCR confidence.
     const readyToApprove=()=>!busy&&allResolved()&&!groupBlocked;
@@ -890,6 +890,7 @@
         })
       },
       ...(categoryAllowed&&reviewedCategory?{reviewed_category:reviewedCategory}:{}),
+      ...(documentDateOverride?{organization_document_date:documentDateOverride}:{}),
       manual_confirmations:[...humanReviewed],
       ambiguity_acknowledgements:[],
       not_on_document:[...notOnDocument],
@@ -901,9 +902,64 @@
       final_approval_gate:readyToApprove()?"passed":"not_passed",
       ai_assessment_not_a_calibrated_confidence:true
     });
+    // The Lid is an operational view of the same draft, not a second total.
+    const lidTone=path=>{
+      const level=state.get(path)?.level;
+      if(level==="red"||level==="yellow")return level;
+      if(level==="pending")return "yellow";
+      return substantive(valueAt(doc,path))?"lid-neutral":"yellow";
+    };
+    const lidValue=path=>{
+      const raw=valueAt(doc,path),f=normalizedData?.fields?.[path];
+      return substantive(raw)&&f&&String(raw).trim()===String(f.raw??"").trim()&&
+        ["ok","normalized","unchanged"].includes(f.status)&&f.value!=null?f.value:raw;
+    };
+    const lidDate=()=>{
+      if(documentDateOverride)return {value:documentDateOverride,tone:"lid-neutral"};
+      const keys=type==="fuel_release"?["delivery_date"]:profile==="payment_slip"?["issue_date","payment_date"]:profile==="public_transport_ticket"?["issue_date","service_date","ticket_valid_from"]:["issue_date","service_date","receipt_date","delivery_date"];
+      for(const path of keys){
+        if(!substantive(valueAt(doc,path)))continue;
+        const day=isoDate(String(lidValue(path)??"").split("T")[0]);
+        const tone=lidTone(path);
+        return {value:day||String(valueAt(doc,path)),tone:tone==="lid-neutral"&&!day?"yellow":tone};
+      }
+      return {value:"",tone:"yellow"};
+    };
+    const openLidField=path=>{
+      if(!state.has(path))state.set(path,classification(path,doc,type,regions,warnings,profile));
+      openEditor(path);
+    };
+    function paintLid(){
+      const lid=create("div","ramp-lid");
+      lid.setAttribute("role","group");lid.setAttribute("aria-label","Operational document fields");
+      const date=lidDate(),amount=lidValue("grand_total"),currency=lidValue("currency");
+      const moneyTone=type==="fuel_release"?"lid-neutral":lidTone("grand_total")!=="lid-neutral"?lidTone("grand_total"):lidTone("currency");
+      const cells=[
+        ["aircraft_registration","Aircraft","Aircraft",lidValue("aircraft_registration"),lidTone("aircraft_registration"),()=>openLidField("aircraft_registration")],
+        ["flight_number","Flight number","Flights",lidValue("flight_number"),lidTone("flight_number"),()=>openLidField("flight_number")],
+        ["document_date","Document date","Calendar",date.value,date.tone,openLidDate],
+        ["grand_total","Final amount","Money",type==="fuel_release"?"N/A":substantive(amount)?[amount,currency].filter(substantive).join(" "):"",moneyTone,
+          type==="fuel_release"?null:()=>openLidField(substantive(amount)&&lidTone("grand_total")==="lid-neutral"&&lidTone("currency")!=="lid-neutral"?"currency":"grand_total")]
+      ];
+      for(const [path,label,glyph,value,tone,action] of cells){
+        const button=create("button","ramp-segment ramp-lid-field ramp-"+tone);
+        button.type="button";button.dataset.lidField=path;
+        const display=substantive(value)?String(value):"—";
+        button.setAttribute("title",label+": "+display);
+        button.setAttribute("aria-label",label+": "+display+(tone==="lid-neutral"?"":", needs attention"));
+        button.setAttribute("aria-pressed",String(selected===path||path==="document_date"&&selected==="__lid_document_date"));
+        const symbol=window.BillyDocumentsHub?.icon?.(glyph,"ramp-lid-icon")||create("span","ramp-lid-icon",({"Aircraft":"✈","Flights":"↗","Calendar":"▦","Money":"¤"})[glyph]);
+        symbol.setAttribute("aria-hidden","true");
+        button.append(symbol,create("span","ramp-lid-value",display));
+        if(action)button.addEventListener("click",action);else button.disabled=true;
+        lid.append(button);
+      }
+      jar.append(lid);
+    }
     function paint(){
       for(const refresh of attachmentRefresh)refresh();
       jar.replaceChildren();
+      paintLid();
       let index=0;
       for(const path of paths){
         const item=state.get(path),button=create("button","ramp-segment ramp-"+item.level);
@@ -927,7 +983,7 @@
       const pending=totals.pending;
       progress.hidden=!verificationPending||pending===0;
       progressCopy.textContent="Checking "+pending+" field"+(pending===1?"":"s")+" · Review can continue";
-      const needsReview=[...state].filter(([path,value])=>
+      const needsReview=paths.map(path=>[path,state.get(path)]).filter(([path,value])=>
         (value.level==="red"||value.level==="yellow")&&!humanReviewed.has(path));
       // Each flagged field is explicitly resolved by the operator; no second model call.
       finish.hidden=!readyToApprove();
@@ -943,7 +999,7 @@
     }
     const isFuelDate=path=>type==="fuel_release"&&path==="delivery_date";
     const dateOnlyPaths=new Set(["issue_date","payment_date","due_date","delivery_date","service_date","document_date","check_in_date","check_out_date","stay_start","stay_end"]);
-    const isCalendarDate=path=>isFuelDate(path)||dateOnlyPaths.has(path)&&(
+    const isCalendarDate=path=>path==="__lid_document_date"||isFuelDate(path)||dateOnlyPaths.has(path)&&(
       (profile==="payment_slip"&&["issue_date","payment_date"].includes(path))||normalizationIssues.some(issue=>issue.field_path===path));
     const suggestedCalendarDate=path=>{
       const canonical=normalizedData?.fields?.[path];
@@ -998,6 +1054,21 @@
       if(enabled)fieldInput.focus();
       else fieldConfirm.focus();
     }
+    function openLidDate(){
+      if(busy||approvalStarted)return;
+      selected="__lid_document_date";editMode=true;
+      detail.className="ramp-field-detail";
+      fieldTitle.textContent="Document date";
+      onlinePanel.replaceChildren();onlinePanel.hidden=true;
+      cropper?.cancel();sourceCrop.replaceChildren();sourceCrop.hidden=true;sourceTitle.hidden=true;
+      currentValue.hidden=true;currentCaption.hidden=true;normalizedHint.hidden=true;
+      reason.hidden=false;reason.textContent="Enter the actual document date from the source or operational records. This does not change the extracted date or payment evidence.";
+      fieldNotPresent.hidden=true;fieldEdit.hidden=true;fieldInput.hidden=false;
+      calendarMode.hidden=false;dateEditorMode(true,isoDate(lidDate().value));
+      fieldConfirm.disabled=false;fieldConfirm.textContent="Confirm date";
+      inspectOriginal.textContent="View document";
+      detail.hidden=false;paint();fieldInput.focus();detail.scrollIntoView?.({block:"nearest",behavior:"smooth"});
+    }
     function closeEditor(){
       selected=null;editMode=false;
       onlinePanel.replaceChildren();
@@ -1022,8 +1093,9 @@
       }
     }
     function openEditor(path){
-      if(busy||!state.has(path))return;
+      if(busy||approvalStarted||!state.has(path))return;
       selected=path;
+      fieldEdit.hidden=false;
       const entry=state.get(path);
       const missing=!substantive(valueAt(doc,path));
       detail.className=missing?"ramp-field-detail ramp-missing":"ramp-field-detail";
@@ -1212,6 +1284,11 @@
     });
     fieldConfirm.addEventListener("click",()=>{
       if(!selected)return;
+      if(selected==="__lid_document_date"){
+        const day=calendarEntry(fieldInput.value);
+        if(!day){reason.hidden=false;reason.textContent="Enter a valid calendar date.";fieldInput.focus();return;}
+        documentDateOverride=day;closeEditor();return;
+      }
       if(!editMode&&!substantive(valueAt(doc,selected))){
         setEditMode(true); // Enter value, then save through the same button.
         return;
