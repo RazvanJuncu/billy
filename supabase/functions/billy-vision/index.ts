@@ -11699,19 +11699,93 @@ async function runIntakeJob(owner,job){
   try{await refreshIntakeFamilyResolution(owner,job);}catch{console.warn("Billy family date normalization deferred");}
   return response;
 }
+// Manual Skylegs adapter: the browser sends only allowlisted typed operational
+// fields. Never retain the workbook or trust an organization/actor from JSON.
+function validateManualFlightRows(body){
+  if(!body||typeof body!=="object"||Object.keys(body).some(k=>k!=="rows")||
+    !Array.isArray(body.rows)||body.rows.length<1||body.rows.length>2000)throw Error("Expected 1–2,000 flight rows.");
+  const patterns={
+    mission_number:/^[A-Z0-9-]{1,32}$/,flight_number:/^[A-Z0-9]{2,12}$/,aircraft_registration:/^[A-Z0-9-]{2,12}$/,
+    departure_icao:/^[A-Z]{4}$/,arrival_icao:/^[A-Z]{4}$/,status:/^(?:READY|OPEN|DELAYED|ACTIVE|TERMINATED|COMPLETED|CANCELLED)$/,
+    atl_number:/^[A-Z0-9-]{1,32}$/,actual_departure_icao:/^[A-Z]{4}$/,actual_arrival_icao:/^[A-Z]{4}$/
+  };
+  const dates=["scheduled_date","estimated_date","actual_date"];
+  const clocks=["scheduled_obt","estimated_obt","estimated_tot","estimated_ldt","estimated_ibt","actual_obt","actual_tot","actual_ldt","actual_ibt"];
+  const pax=["scheduled_pax","actual_pax"],measures=["departure_uplift","departure_density","arrival_uplift","arrival_density"];
+  const labels={category:80,fuel_type:40,fuel_unit:20,uplift_unit:20,departure_handler:160,arrival_handler:160};
+  const allowed=new Set([...Object.keys(patterns),...dates,...clocks,...pax,...measures,...Object.keys(labels)]);
+  const required=["mission_number","flight_number","aircraft_registration","departure_icao","arrival_icao","scheduled_date","scheduled_obt","status"];
+  const keys=new Set();
+  return body.rows.map((r,i)=>{
+    const fail=()=>{throw Error("Invalid operational field or duplicate identity in row "+(i+1)+".");};
+    if(!r||typeof r!=="object"||Array.isArray(r)||Object.keys(r).some(k=>!allowed.has(k))||required.some(k=>r[k]==null))fail();
+    const clean={};
+    for(const k of allowed){
+      const v=r[k];if(v==null)continue;
+      if(Object.hasOwn(patterns,k)){
+        if(typeof v!=="string"||!patterns[k].test(v))fail();
+      }else if(dates.includes(k)){
+        if(typeof v!=="string"||!(/^\d{4}-\d{2}-\d{2}$/).test(v)||v<"2000-01-01"||v>"2100-12-31")fail();
+        const d=new Date(v+"T00:00:00Z");
+        if(!Number.isFinite(d.getTime())||d.toISOString().slice(0,10)!==v)fail();
+      }else if(clocks.includes(k)){
+        if(typeof v!=="string"||!(/^(?:[01]\d|2[0-3]):[0-5]\d$/).test(v))fail();
+      }else if(pax.includes(k)){
+        if(typeof v!=="number"||!Number.isInteger(v)||v<0||v>1000)fail();
+      }else if(measures.includes(k)){
+        if(typeof v!=="number"||!Number.isFinite(v)||v<0||v>1e8)fail();
+      }else if(typeof v!=="string"||!v.trim()||v.length>labels[k]||/[\u0000-\u001f<>]/.test(v))fail();
+      clean[k]=v;
+    }
+    const key=JSON.stringify([clean.mission_number,clean.flight_number,clean.aircraft_registration,clean.departure_icao,clean.arrival_icao,clean.scheduled_date,clean.scheduled_obt]);
+    if(keys.has(key))fail();keys.add(key);
+    return clean;
+  });
+}
+async function flightRegistry(req,principal){
+  if(!["owner","reviewer"].includes(principal.role))return error("Flight import requires HQ permission.",403);
+  const scope={organization_id:"eq."+principal.organization_id};
+  if(req.method==="GET"){
+    const [settings,history]=await Promise.all([
+      database(principal,"GET","billy_flight_import_settings",{...scope,select:"manual_enabled",limit:"1"}),
+      database(principal,"GET","billy_flight_import_batches",{...scope,select:"imported_at,row_count,inserted_count,updated_count,unchanged_count,source",order:"imported_at.desc",limit:"1"})
+    ]);
+    return json({manual_enabled:settings[0]?.manual_enabled!==false,last_import:history[0]||null});
+  }
+  let rows;
+  try{
+    const declared=Number(req.headers.get("content-length")||0);
+    if(declared>2e6)return error("Flight import exceeds size limit.",413);
+    const reader=req.body?.getReader();
+    if(!reader)return error("Flight import is empty.",400);
+    let total=0;const chunks=[];const decoder=new TextDecoder();
+    try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.length;
+      if(total>2e6){await reader.cancel();return error("Flight import exceeds size limit.",413);}
+      chunks.push(decoder.decode(value,{stream:true}));}}
+    finally{reader.releaseLock();}
+    chunks.push(decoder.decode());
+    rows=validateManualFlightRows(JSON.parse(chunks.join("")));
+  }catch(e){return error(e instanceof SyntaxError?"Invalid flight import JSON.":e.message,400);}
+  const result=await database(principal,"POST","rpc/billy_ingest_manual_flights",{},
+    {p_org:principal.organization_id,p_actor:principal.user_id,p_rows:rows});
+  if(result?.status==="disabled")return error("Manual flight ingestion has been disabled.",409);
+  if(result?.status==="conflict")return error(result.reason||"Flight identity conflict.",409);
+  if(result?.status!=="imported")return error("Flight import did not complete.",503);
+  return json(result);
+}
 async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
   // Match only known routes regardless of which valid prefix the edge runtime preserves.
-  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/invoice-request","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source"];
+  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/invoice-request","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source","/api/vision/flight-registry"];
   const suffix=routes.find(route=>path===route||path.endsWith("/billy-vision"+route));
   if(!suffix)return error("Not found.",404);
   if(suffix==="/api/vision/background-run"||suffix==="/api/vision/intake-run"){
     if(req.method!=="POST")return error("Method not allowed.",405);
     try{return await backgroundWorker(req,suffix==="/api/vision/intake-run");}catch{return error("Background worker unavailable.",503);}
   }
-  if(req.method!==(suffix==="/api/vision/intake"&&req.method==="POST"||suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/invoice-request"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
+  if(req.method!==(suffix==="/api/vision/intake"&&req.method==="POST"||suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/invoice-request"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/flight-registry"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
   try{
     const authStarted=(typeof performance==="undefined"?Date.now():performance.now());
     const principal=await trusted(req);
@@ -11742,6 +11816,7 @@ async function handleVisionRequest(req){
       hq_intake:await intakeEnabled(principal),hq_reviewer:canReviewIntake(principal),
       nested_review_prefetch:true,background_attachments:await backgroundReady(principal),handwriting:{enabled:false,source:"not_configured"},storage:"supabase_private_ledger"
     });
+    if(suffix==="/api/vision/flight-registry")return await flightRegistry(req,principal);
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
     if(suffix==="/api/vision/analytics")return await piggyAnalyticsAsk(req,principal);
     if(suffix==="/api/vision/assistant")return await assistantAsk(req,principal);
