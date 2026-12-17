@@ -62,11 +62,12 @@
     const part=key=>parts.find(p=>p.type===key)?.value||"";
     return part("year")+"-"+part("month")+"-"+part("day");
   };
-  const archiveDate=record=>{
+  const documentDate=record=>{
     if(record.state==="approved"&&record.reviewed_data){
       const d=record.reviewed_data,m=record.review_metadata||{};
+      const override=isoFlightDate(m.organization_overrides?.document_date);if(override)return override;
       const normalized=m.normalization?.approved||{};
-      const keys=record.document_type==="fuel_release"?["delivery_date"]:m.classification?.profile==="public_transport_ticket"?["issue_date","service_date","ticket_valid_from"]:["issue_date","service_date","receipt_date","delivery_date"];
+      const keys=record.document_type==="fuel_release"?["delivery_date"]:m.classification?.profile==="payment_slip"?["issue_date","payment_date"]:m.classification?.profile==="public_transport_ticket"?["issue_date","service_date","ticket_valid_from"]:["issue_date","service_date","receipt_date","delivery_date"];
       for(const key of keys){
         const field=normalized.fields?.[key];
         if(field&&!["ok","normalized","unchanged"].includes(field.status))continue;
@@ -75,8 +76,9 @@
         if(day)return day;
       }
     }
-    return archiveDay(Date.parse(record.created_at||""));
+    return "";
   };
+  const archiveDate=record=>documentDate(record)||archiveDay(Date.parse(record.created_at||""));
   const monthKey=day=>day?day.slice(0,7):"__undated__";
   function groupMonths(families,descending=true){
     const groups=new Map();
@@ -692,8 +694,11 @@
       if(row.__billyRecordId!==id||!row.__billyRecord)continue;
       const r=row.__billyRecord;
       r.review_metadata={...(r.review_metadata||{}),organization_overrides:overrides};
-      if(overrides.vendor&&Array.isArray(r.organization_missing_fields))
-        r.organization_missing_fields=r.organization_missing_fields.filter(x=>x!=="vendor");
+      if(Array.isArray(r.organization_missing_fields))
+        r.organization_missing_fields=r.organization_missing_fields.filter(x=>!overrides[x]);
+      const button=row.querySelector?.(".simple-document-item");
+      const status=button?.querySelector(".simple-document-status");
+      if(status&&overrides.document_date){const day=documentDate(r);if(day)status.textContent="✓ · "+new Date(day+"T00:00:00Z").toLocaleDateString(undefined,{timeZone:"UTC"});}
       row.__billyDocument=info(r);
       const name=row.querySelector?.(".simple-document-name");if(name)name.textContent=row.__billyDocument.title;
     }
@@ -722,5 +727,5 @@
     refresh();
   }
   window.BillyDocumentsIndex={tag,session,label,end,info,registration,navigate,back,start,serviceIcon,
-    groupFamilies,groupMonths,archiveDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,refreshCollection,rememberVendorAlias,awaitingInvoice,collectionLabel};
+    groupFamilies,groupMonths,archiveDate,documentDate,monthLabel,familySummary,familyMemberLabel,refresh,refreshOrganization,refreshCollection,rememberVendorAlias,awaitingInvoice,collectionLabel};
 })();

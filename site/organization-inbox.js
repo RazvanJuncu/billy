@@ -10,7 +10,7 @@
     ["parking","Parking"],["crew_expenses","Crew Expenses"],
     ["aircraft_supplies","Aircraft Supplies"],["other","Other"]
   ];
-  const titles={aircraft:"Aircraft",airport:"Airport",service:"Service",vendor:"Provider"};
+  const titles={aircraft:"Aircraft",airport:"Airport",service:"Service",vendor:"Provider",document_date:"Document date"};
   const create=(tag,cls,text)=>{
     const n=document.createElement(tag);if(cls)n.className=cls;
     if(text!==undefined)n.textContent=String(text);
@@ -55,6 +55,7 @@
     const norm=meta.normalization?.approved?.values||meta.normalization?.extracted?.values||{};
     const over=meta.organization_overrides||{};
     switch(field){
+      case "document_date":return window.BillyDocumentsIndex?.documentDate?.(record)||"";
       case "aircraft":return over.aircraft||norm.aircraft_registration||data.aircraft_registration||"";
       case "airport":return over.airport||norm.airport_icao||data.airport_icao||data.airport||"";
       case "vendor":return over.vendor||data.supplier_name||data.property_name||data.operator_name||"";
@@ -103,17 +104,20 @@
     let input;
     if(key==="aircraft"||key==="service"){
       input=create("select","billy-org-input");
-      input.append(create("option","","Select "+titles[key].toLowerCase()));
+      const placeholder=create("option","","Select "+titles[key].toLowerCase());placeholder.value="";input.append(placeholder);
       const options=key==="aircraft"?fleet.map(v=>[v,v]):services;
       for(const [v,name] of options){
         const option=create("option","",name);option.value=v;input.append(option);
       }
+    }else if(key==="document_date"){
+      input=create("input","billy-org-input");input.type="date";
+      wrap.append(create("small","billy-org-read","Enter the actual date from operational records. Upload date is not evidence."));
     }else if(key==="vendor"){
       const source=record.reviewed_data||record.extracted_data||{};
       const read=source.supplier_name||source.property_name||source.operator_name||"";
       if(read)wrap.append(create("small","billy-org-read","Read from document: "+read));
       input=create("select","billy-org-input");
-      input.append(create("option","","Select a vendor"));
+      const placeholder=create("option","","Select a vendor");placeholder.value="";input.append(placeholder);
       for(const vendor of vendors){
         const option=create("option","",vendor.name);option.value=vendor.id;input.append(option);
       }
@@ -155,7 +159,7 @@
     for(const key of record.missing_fields){
       const input=form.querySelector('[data-organization-field="'+key+'"]');
       const value=String(input?.value||"").trim();
-      if(!value){status.textContent="Complete "+titles[key].toLowerCase()+".";input?.focus();return;}
+      if(!value)continue; // Unknown context can remain pending; save only verified values.
       if(key==="vendor"){
         if(value==="__new__"){
           const name=form.querySelector("[data-vendor-new]");
@@ -167,6 +171,7 @@
         }else vendorChoice={vendor_id:value};
       }else values[key]=key==="airport"?value.toUpperCase():value;
     }
+    if(!Object.keys(values).length&&!vendorChoice){status.textContent="Enter at least one verified field.";return;}
     const api=window.BILLY_AUTH_CONFIG?.apiUrl;
     button.disabled=true;status.textContent="Saving organization...";
     try{
@@ -243,7 +248,7 @@
     const form=create("form","billy-org-form");
     // Missing associations always come first; detected fields are only context.
     for(const key of record.missing_fields)form.append(control(record,key));
-    const known=["aircraft","airport","service","vendor"].filter(key=>!record.missing_fields.includes(key));
+    const known=["aircraft","airport","service","vendor","document_date"].filter(key=>!record.missing_fields.includes(key));
     if(known.length){
       form.append(create("p","billy-org-known-title","Already identified"));
       for(const key of known)form.append(control(record,key));

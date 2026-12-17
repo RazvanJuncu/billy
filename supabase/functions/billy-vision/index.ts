@@ -6768,6 +6768,32 @@ function withResolvedAirport(record){
     ...meta,organization_overrides:{...overrides,airport:result.key}
   }};
 }
+// An organizational date is operator-supplied context, not a new OCR reading
+// or a verified payment date. Keep the approved source and its normalization intact.
+function organizationIsoDate(raw){
+  if(typeof raw!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(raw))return null;
+  const stamp=Date.parse(raw+"T00:00:00Z");
+  return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===raw?raw:null;
+}
+function organizationDocumentDate(record){
+  const m=record.review_metadata||{},d=record.reviewed_data||{},n=m.normalization?.approved||{};
+  const override=organizationIsoDate(m.organization_overrides?.document_date);
+  if(override)return override;
+  const profile=m.classification?.profile;
+  const keys=record.document_type==="fuel_release"?["delivery_date"]:
+    profile==="payment_slip"?["issue_date","payment_date"]:
+    profile==="public_transport_ticket"?["issue_date","service_date","ticket_valid_from"]:
+    ["issue_date","service_date","receipt_date","delivery_date"];
+  for(const key of keys){
+    const f=n.fields?.[key];
+    if(f&&!["ok","normalized","unchanged"].includes(f.status))continue;
+    if(n.issues?.some(i=>i.field_path===key&&i.requires_review!==false))continue;
+    const raw=n.values?.[key]||d[key];
+    const day=organizationIsoDate(typeof raw==="string"&&key==="ticket_valid_from"?raw.split("T")[0]:raw);
+    if(day)return day;
+  }
+  return null;
+}
 function organizationMissing(record,directory){
   if(!record||record.state!=="approved"||record.parent_document_id)return [];
   const doc=record.reviewed_data||record.extracted_data||{};
@@ -6793,6 +6819,7 @@ function organizationMissing(record,directory){
   // alias/canonical-name match, or a historical manual override, resolves it.
   if(!overrides.vendor && (directory?!resolvedVendor(record,directory):!vendor))
     missing.push("vendor");
+  if(!organizationDocumentDate(record))missing.push("document_date");
   return missing;
 }
 async function organizationInbox(principal){
@@ -6883,8 +6910,8 @@ async function organizeDocument(req,principal){
     return error("Choose only one vendor assignment.",400);
   const keys=submitted.filter(key=>key!=="vendor");
   const choice=data.vendor_choice??(legacyVendor!==undefined?{new_name:legacyVendor}:undefined);
-  if((!submitted.length&&!choice)||keys.length>3||
-     submitted.some(key=>!["aircraft","airport","service","vendor"].includes(key)))
+  if((!submitted.length&&!choice)||keys.length>4||
+     submitted.some(key=>!["aircraft","airport","service","vendor","document_date"].includes(key)))
     return error("Unsupported organization fields.",400);
   if(choice!==undefined&&(!choice||typeof choice!=="object"||Array.isArray(choice)||
      Object.keys(choice).length!==1||
@@ -6919,6 +6946,10 @@ async function organizeDocument(req,principal){
       if(!ORGANIZATION_SERVICES.includes(clean))
         return error("Select a supported service category.",400);
       verified.service=clean;
+    }else if(key==="document_date"){
+      const day=organizationIsoDate(clean);
+      if(!day)return error("Enter a valid calendar date (YYYY-MM-DD).",400);
+      verified.document_date=day;
     }
   }
   let overrides;
