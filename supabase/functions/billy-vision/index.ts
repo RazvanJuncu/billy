@@ -126,8 +126,8 @@ const SEMANTIC_INTERPRETATIONS_SCHEMA={type:"array",items:{type:"object",propert
 const SEMANTIC_PROMPT=" After exact raw extraction, provide document_context and semantic_interpretations SEPARATELY. Context values: country_basis printed/inferred/unknown; date_order DMY/MDY/YMD/mixed/unknown; decimal_separator dot/comma/mixed/unknown (use literal . or ,); thousands_separator literal . or , or space/apostrophe/none/mixed/unknown. At most 8 evidence_paths. Candidate kind date/number/duration/vat_treatment; format DMY/MDY/YMD/decimal_comma/decimal_dot/grouped_comma/grouped_dot/HH:MM/MM:SS/HH:MM:SS/explicit/unknown. Do not edit the raw fields to fit your interpretation. Determine the primary legal issuer's country (ISO two-letter code; distinguish printed vs inferred vs unknown), date order, decimal/grouping separators using visible issuer, language, fiscal labels, currency and address, not the customer, aircraft, user locale or unrelated overlay. Use evidence_paths pointing to existing localized extracted fields, not free-text or invented evidence. Mixed conventions are possible: field-specific format takes precedence over document convention. For up to 24 nontrivial fields (prioritize ambiguous dates, quantities, distance, durations, amounts, VAT), interpret exact raw text with the correct units and meaning. Use ISO YYYY-MM-DD dates and ASCII decimal numeric strings without grouping. For elapsed times, use field-specific format HH:MM, MM:SS or HH:MM:SS according to the transaction context and plausibility. Copy the exact raw elapsed text into value as well as raw: Billy computes the exact conversion from the raw digits, with minutes for trip_duration_minutes and hours for hourly-billed waiting quantities. Do not calculate a decimal duration. Check quantity times unit price against printed totals, plausibility and explicit units: do not assume three trailing digits mean thousands or decimals; a genuine 1000 must remain 1000. VAT treatment value must be one of supplier_not_vat_registered, exempt, excluded, zero_rate, taxable, unknown; distinguish missing VAT from zero and explicit supplier registration status from an exempt supply. Refer to the localized fiscal disclaimer or line VAT rate; never invent a legal basis or missing value. Use null/unknown context and omit uncertain candidates. Only use the primary document or designated foreground crop. Never include full card numbers, bank identifiers or unrelated sensitive values. These are hypotheses, not certified values.";
 // Extraction guidance shares the existing semantic schema; never replace source text.
 function normalizationContractPrompt(type,profile){
-  const common=" BILLY NORMALIZATION CONTRACT v1.0: Raw fields and regions must preserve the actual printed characters; canonical values belong only in the existing semantic_interpretations when the kind is supported. Dates: 08.12.2026 and 8 Dec 2026 mean ISO 2026-12-08; slash dates need explicit DMY/MDY interpretation from context; do not use the upload day. Amounts: 1.234,56 and 1,234.56 normalize to 1234.56; 1,500 or 1.500 alone is ambiguous, distinguish using printed context and arithmetic. Currency accepts EUR, EURO, €, RON, LEI, GBP, £, TRY, TL, ₺ and explicit ISO codes; never guess an ambiguous symbol. Aircraft YRWHO, YR WHO and YR-WHO normalize to YR-WHO; do not confuse registration with flight number. Keep identifiers as strings including leading zeros. Missing values stay null; no invented regions.";
-  const invoice=" VAT: preserve literal V.A.T. %, VAT %, TVA % or other printed heading, and each row's literal rate or marker (e.g. 0 *, 0%, *, 20%). Include clear separate heading and per-row VAT regions, with original page and coordinates. Copy the complete matching exemption footnote into notes verbatim, including its marker (e.g. *) V.A.T. free acc. to ...); distinguish exempt from zero_rate and excluded. A generic tax column, a marker without matching legend, or zero VAT total alone is not proof of exemption. Use vat_treatment candidates only where supported by the actual evidence; retain numeric rates, printed footnotes, amounts and totals independently. Preserve payment labels such as Visa (VI) as raw, never infer a card number or payment date. Preserve explicit quantity and price units (h, t, km, per h/per t); do not treat a clock time as a quantity.";
+  const common=" BILLY NORMALIZATION CONTRACT v1.1: Raw fields and regions must preserve the actual printed characters; canonical values belong only in the existing semantic_interpretations when the kind is supported. Dates: 08.12.2026 and 8 Dec 2026 mean ISO 2026-12-08; slash dates need explicit DMY/MDY interpretation from context; do not use the upload day. Amounts: 1.234,56 and 1,234.56 normalize to 1234.56; 1,500 or 1.500 alone is ambiguous, distinguish using printed context and arithmetic. Currency accepts EUR, EURO, €, RON, LEI, GBP, £, TRY, TL, ₺ and explicit ISO codes; never guess an ambiguous symbol. Aircraft YRWHO, YR WHO and YR-WHO normalize to YR-WHO; do not confuse registration with flight number. Keep identifiers as strings including leading zeros. Missing values stay null; no invented regions.";
+  const invoice=" VAT: preserve literal V.A.T. %, VAT %, TVA % or other printed heading, and each row's literal rate or marker (e.g. 0 *, 0%, *, 20%). Include clear separate heading and per-row VAT regions, with original page and coordinates. Copy the complete matching exemption footnote into notes verbatim, including its marker (e.g. *) V.A.T. free acc. to ...); distinguish exempt from zero_rate and excluded. A generic tax column, a marker without matching legend, or zero VAT total alone is not proof of exemption. Use vat_treatment candidates only where supported by the actual evidence; retain numeric rates, printed footnotes, amounts and totals independently. Preserve payment labels such as Visa (VI) as raw, never infer a card number or payment date. Preserve explicit quantity and price units; do not treat a clock time as a quantity. Supported line billing units: "+billingUnitGuidance()+". LE and ST remain distinct literal codes, not inferred translations or interchangeable units. Preserve unfamiliar unit labels exactly; do not replace them with a guessed known unit. Unrecognized codes need review.";
   const fuel=" Fuel units: L, litre(s), liter(s), litri, ltr; kg, kilogram(s); t, tonnes, metric tons; m³ or m3; US gal or Imp gal only when explicitly qualified. Unqualified gallons are ambiguous; never infer mass, volume, density or a conversion from aircraft type. Preserve printed units and raw meter readings.";
   return common+(type==="invoice"?invoice:"")+(type==="fuel_release"?fuel:"")+(profile==="taxi_receipt"?" Taxi elapsed durations: distinguish trip start/end clock times from elapsed HH:MM, MM:SS or HH:MM:SS; Billy computes minutes from raw digits.":"");
 }
@@ -1356,9 +1356,31 @@ function canonicalFlight(raw){
 // 2h) and a *rate* in a currency per that unit (3,00€/t, 50,00€/h).
 // Only supported, unambiguous suffixes are removed for numeric parsing.
 // Their meaning is retained for accounting/inventory and downstream exports.
+// Billing units belong to invoice lines, not the fuel inventory unit engine.
+// LE and ST are literal billing codes, deliberately not expanded or conflated.
+function billingUnitRegistry(){
+  return [
+    {unit:"km",pattern:"km|kilomet(?:er|re)s?",examples:"km, kilometres"},
+    {unit:"t",pattern:"t|tonnes?|metric\\s+tons?",examples:"t, tonnes, metric tons"},
+    {unit:"h",pattern:"h|hr|hrs|hours?|ore",examples:"H, hr, hours, ore"},
+    {unit:"min",pattern:"min|mins|minutes?",examples:"min, minutes"},
+    {unit:"PAX",pattern:"pax|passengers?",examples:"PAX, passengers"},
+    {unit:"count",pattern:"pcs?\\.?|pieces?|items?|ea\\.?|each|count",examples:"pcs, pieces, items, ea"},
+    {unit:"LE",pattern:"LE",examples:"LE (literal billing code)"},
+    {unit:"ST",pattern:"ST",examples:"ST (literal billing code)"},
+    {unit:"kg",pattern:"kg|kilograms?|kilogrammes?",examples:"kg, kilograms"},
+    {unit:"L",pattern:"l\\.?|lt\\.?|ltr\\.?|litres?|liters?|litri|litru",examples:"L, litres, liters"},
+    {unit:"m³",pattern:"m3|m³|cubic meters?|cubic metres?",examples:"m³, m3"},
+    {unit:"US gal",pattern:"us gal|us gallons?|gallons? us|usg",examples:"US gal"},
+    {unit:"Imp gal",pattern:"imp gal|imperial gallons?|uk gallons?",examples:"Imp gal"}
+  ];
+}
+function billingUnitGuidance(){
+  return billingUnitRegistry().map(r=>r.examples+" → "+r.unit).join("; ");
+}
 function canonicalLineMeasure(raw,kind){
   const source=String(raw??"").normalize("NFKC").replace(/[\u00a0\u202f]/g," ").trim();
-  const unitPattern="(?:km|kilomet(?:er|re)s?|t|tonnes?|metric\\s+tons?|h|hr|hrs|hours?|ore)";
+  const unitPattern="(?:"+billingUnitRegistry().map(r=>r.pattern).join("|")+")";
   const currencyPattern="(?:€|EUR|RON|LEI|USD|\\$|CHF|GBP|£|CZK|KČ)";
   let amount=source,unit=null,currency=null;
   if(kind==="quantity"){
@@ -1375,6 +1397,18 @@ function canonicalLineMeasure(raw,kind){
     else{
       const plain=source.match(new RegExp("^(.+?)\\s*\\/\\s*("+unitPattern+")$","i"));
       if(plain){amount=plain[1].trim();unit=canonicalLineUnit(plain[2]);}
+    }
+  }
+  // A separated unfamiliar printed code is not an accepted dimension.
+  // Retain its numeric candidate and literal label for review; do not make
+  // unverified quantities eligible for arithmetic or inventory conversions.
+  if(!unit){
+    const unknown=kind==="quantity"?source.match(/^(.+?)\s+([A-Z][A-Z0-9]{0,7})$/):
+      source.match(/^(.+?)\s*\/\s*([A-Z][A-Z0-9]{0,7})$/);
+    if(unknown&&!canonicalCurrency(unknown[2]).value){
+      const numeric=canonicalNumber(unknown[1]);
+      if(numeric.status==="ok")return {value:null,status:"ambiguous",unknown_unit:unknown[2],
+        suggested_value:numeric.value,reason:"Unrecognized billing unit; numeric quantity retained for review."};
     }
   }
   const result=canonicalNumber(amount);
@@ -1429,11 +1463,8 @@ function taxiDistanceProof(doc,regions){
   return matches.length===1?{...matches[0],unit:"km",resolution:"distance_matches_reconciled_meter_fare"}:null;
 }
 function canonicalLineUnit(raw){
-  const text=String(raw).toLowerCase().trim().replace(/\s+/g," ");
-  if(/^(?:km|kilomet(?:er|re)s?)$/.test(text))return "km";
-  if(/^(?:t|tonne|tonnes|metric ton|metric tons)$/.test(text))return "t";
-  if(/^(?:h|hr|hrs|hour|hours|ore)$/.test(text))return "h";
-  return null;
+  const text=String(raw).normalize("NFKC").trim().replace(/\s+/g," ");
+  return billingUnitRegistry().find(r=>new RegExp("^(?:"+r.pattern+")$","i").test(text))?.unit??null;
 }
 // Resolve only a separator ambiguity in a plain, same-currency invoice row.
  // Do not infer missing quantities, amounts, units, discounts or tax codes.
@@ -3003,7 +3034,7 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
       if(name==="unit_price"&&parsed.status==="ambiguous")
         parsed=resolveLineUnitPrice(raw,currency)||parsed;
       const path="lines["+i+"]."+name;
-      if(parsed.status==="ambiguous"&&Object.hasOwn(semanticHints,path))parsed=semanticHints[path];
+      if(parsed.status==="ambiguous"&&!parsed.unknown_unit&&Object.hasOwn(semanticHints,path))parsed=semanticHints[path];
       if(parsed.status==="ok"){
         item.values[name]=MONETARY_FIELDS.has(name)?
           {value:parsed.value,currency:parsed.currency||currency,
@@ -3018,8 +3049,9 @@ function normalizeDocument(document,type,profile="generic_invoice",regions=[],la
         if(name==="unit_price"&&parsed.currency&&currency&&parsed.currency!==currency)
           issue(path,"currency_mismatch","Line rate currency differs from document currency.");
       }else{
-        fields[path]={raw:String(raw[name]),value:null,status:parsed.status,reason:parsed.reason};
-        issue(path,parsed.status,parsed.reason);
+        fields[path]={raw:String(raw[name]),value:null,status:parsed.status,reason:parsed.reason,
+          ...(parsed.unknown_unit?{unit_raw:parsed.unknown_unit,suggested_value:parsed.suggested_value}: {})};
+        issue(path,parsed.unknown_unit?"unit_unrecognized":parsed.status,parsed.reason);
       }
     }
     if((["exempt","excluded"].includes(item.values.vat_treatment)||item.values.vat_rate===0)&&item.values.net_amount?.currency&&Number.isFinite(item.values.net_amount.value)&&
