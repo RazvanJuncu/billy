@@ -305,8 +305,23 @@
           const response=await fetch(api+"/api/vision/financial?record_id="+
             encodeURIComponent(record.id),{headers,cache:"no-store"});
           if(!response.ok)throw Error("Financial relationship lookup failed");
-          const payload=await response.json();
+          let payload=await response.json();
           if(overlay!==shade||!Array.isArray(payload.links))return;
+          // Backfill older approved independent pairs without another user action.
+          // The server rechecks uniqueness, authorization and current coverage.
+          if(!payload.links.length&&payload.suggested_link?.automatic_eligible===true){
+            try{
+              const attempt=await fetch(api+"/api/vision/financial-link",{
+                method:"POST",headers:{"Content-Type":"application/json",...headers},
+                body:JSON.stringify({auto_reconcile_record_id:record.id})
+              });
+              if(attempt.ok){
+                const fresh=await fetch(api+"/api/vision/financial?record_id="+encodeURIComponent(record.id),{headers,cache:"no-store"});
+                if(fresh.ok){const next=await fresh.json();if(Array.isArray(next.links))payload=next;}
+              }
+            }catch{/* Keep the original suggestion available if reconciliation is temporarily unavailable. */}
+          }
+          if(overlay!==shade)return;
           financial.replaceChildren();
           const request=payload.invoice_request;
           if(request&&request.state!=="unavailable"){
@@ -387,6 +402,7 @@
               verified?"Transaction approved":"Transaction status not independently confirmed"]
               .filter(Boolean).join(" · ");
             label.append(node("small","",detail));
+            if(link.match_method==="separate_uploads_auto")label.append(node("small","","Automatically matched · amount, merchant, location and date evidence"));
             if(!isExpense&&related.operational_context){
               const op=related.operational_context;
               const own=record.reviewed_data||{};
@@ -444,7 +460,7 @@
             text.append(node("small","",
               (Number(proposal.amount_minor)/100).toFixed(2)+" "+proposal.currency+
               " · "+(proposal.relation==="separate_uploads"?
-                "Separate uploads · "+(proposal.date_basis==="service_date"?"service date":proposal.date_basis==="explicit_payment_date"?"payment date":"invoice date")+" matches · "+
+                "Separate uploads · "+(proposal.date_basis==="service_date"?"service date":proposal.date_basis==="explicit_payment_date"?"payment date":proposal.date_basis==="departure_date"?"departure date":"invoice date")+" matches · "+
                 (proposal.vendor_basis==="legal_name_variant"?"possible legal-name variant":"matching vendor"):
                 "Same photo, amount, currency and date")));
             const actions=node("div","billy-preview-financial-actions");

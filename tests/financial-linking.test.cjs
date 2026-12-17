@@ -44,7 +44,7 @@ function mount(){
     "\nthis.match=samePhotoCandidate;this.reconcile=reconcileSamePhoto;"+
     "this.trend=financialTrend;this.status=financialTransactionStatus;"+
     "this.batchPairs=uniquePhotoPairs;this.batchReconcile=reconcilePhotoBatch;"+
-    "this.crossCandidate=crossPhotoCandidate;this.crossSuggestions=crossPhotoSuggestions;",sandbox);
+    "this.crossCandidate=crossPhotoCandidate;this.crossSuggestions=crossPhotoSuggestions;this.independent=reconcileIndependentPayment;",sandbox);
   return sandbox;
 }
 test("P0 Payment Slip 1.1 extracts only masked last four, transaction status and reference",()=>{
@@ -369,6 +369,82 @@ test("Independent POS matches a unique bill on the service date and a narrow leg
   slip.review_metadata.normalization.approved.fields.issue_date={status:"ambiguous"};
   assert.equal(x.crossCandidate(invoice,slip),null);
 });
+function departurePaymentFixture(){
+  const bill=record(INVOICE,"handling_invoice","1930.71","EUR","2026-12-08");
+  const slip=record(PAYMENT,"payment_slip","1930.71","EUR","2026-12-09");
+  slip.source_sha256="b".repeat(64);
+  Object.assign(bill.reviewed_data,{supplier_name:"JETSET AVIATION",merchant_city:"Spata",
+    merchant_country:"Greece",issue_date:"08/12/2026",service_date:"2026-12-08",
+    arrival_datetime:"08/12/2026",departure_datetime:"09/12/2026"});
+  Object.assign(bill.review_metadata.normalization.approved.values,{service_date:"2026-12-08",
+    arrival_datetime:"08/12/2026",departure_datetime:"09/12/2026"});
+  Object.assign(slip.reviewed_data,{supplier_name:"JETSET AVIATION E.E.",merchant_city:"SPATA",
+    merchant_country:"GRC",transaction_status:"APPROVED",card_last4:"2212",
+    transaction_reference:"634309368332",authorization_code:"323630"});
+  return {bill,slip};
+}
+test("Independent handling payment on the actual departure date is automatically eligible",()=>{
+  const x=mount(),{bill,slip}=departurePaymentFixture();
+  const match=x.crossCandidate(bill,slip);
+  assert.equal(match.date_basis,"departure_date");
+  assert.equal(match.vendor_basis,"legal_name_variant");
+  assert.equal(match.expense_date,"2026-12-08");
+  assert.equal(match.payment_date,"2026-12-09");
+  assert.equal(match.evidence.date_equal,false);
+  assert.equal(match.automatic_eligible,true);
+  assert.equal(match.payment_result,"confirmed");
+  assert.equal(match.amount_minor,193071);
+  assert.equal(x.crossSuggestions([bill],[slip],[])[0].automatic_eligible,true);
+  assert.equal(x.crossSuggestions([bill],[slip],[{expense_document_id:bill.id,payment_document_id:slip.id}]).length,0);
+  assert.equal(x.crossSuggestions([bill],[slip],[],[{expense_document_id:bill.id,payment_document_id:slip.id}]).length,0);
+  const duplicate={...slip,id:PAYMENT2,source_sha256:"c".repeat(64)};
+  assert.equal(x.crossSuggestions([bill],[slip,duplicate],[]).length,0);
+  const secondBill={...bill,id:id("d"),source_sha256:"d".repeat(64)};
+  assert.equal(x.crossSuggestions([bill,secondBill],[slip],[]).length,0);
+  assert.equal(x.crossSuggestions([bill],[slip,duplicate],[{expense_document_id:id("e"),payment_document_id:duplicate.id}])[0].automatic_eligible,false);
+  const copy=()=>structuredClone(slip);
+  let p=copy();p.reviewed_data.transaction_status="DEBIT";
+  assert.equal(x.crossCandidate(bill,p).automatic_eligible,false);
+  p=copy();p.reviewed_data.authorization_code=null;
+  assert.equal(x.crossCandidate(bill,p).automatic_eligible,false);
+  p=copy();p.reviewed_data.merchant_city="Elsewhere";
+  assert.equal(x.crossCandidate(bill,p),null);
+  p=copy();p.reviewed_data.transaction_status="DECLINED";
+  assert.equal(x.crossCandidate(bill,p),null);
+  p=copy();p.reviewed_data.supplier_name="JETSET AVIATION PARTNER E.E.";
+  assert.equal(x.crossCandidate(bill,p),null);
+  p=copy();p.review_metadata.normalization.approved.values.issue_date="2026-12-10";
+  p.reviewed_data.issue_date="2026-12-10";
+  assert.equal(x.crossCandidate(bill,p),null);
+  bill.reviewed_data.payment_date="2026-12-10";
+  assert.equal(x.crossCandidate(bill,slip),null);
+});
+test("Automatic independent reconciliation persists an audited link once, never an operator confirmation",async()=>{
+  const x=mount(),{bill,slip}=departurePaymentFixture(),links=[];
+  x.canReviewIntake=()=>true;
+  x.crossPhotoSnapshot=async()=>({complete:true,suggestions:x.crossSuggestions([bill],[slip],links.filter(l=>l.state==="active"),links.filter(l=>l.state==="revoked"))});
+  x.database=async (p,method,table,q,body)=>{
+    if(table==="document_records")return [bill,slip].filter(r=>q.id==="eq."+r.id);
+    if(table==="billy_financial_links"&&method==="GET")return links;
+    if(table==="billy_financial_links"&&method==="POST"){links.push({...body,id:"auto-link"});return [links[0]];}
+    throw Error("Unexpected call");
+  };
+  assert.equal(await x.independent(principal,slip.id),"linked");
+  assert.equal(links.length,1);
+  assert.equal(links[0].match_method,"separate_uploads_auto");
+  assert.equal(links[0].evidence.automatic_relation,true);
+  assert.equal(links[0].evidence.operator_confirmed_relation,false);
+  assert.equal(await x.independent(principal,bill.id),"already_assessed");
+  links[0].state="revoked";
+  assert.equal(await x.independent(principal,slip.id),"already_assessed");
+  assert.equal(links.length,1);
+  const migration=read("supabase/migrations/20261216200000_independent_payment_auto_match.sql");
+  assert.match(migration,/separate_uploads_auto/);
+  assert.match(migration,/for update/);
+  assert.match(migration,/operator_confirmed_relation/);
+  assert.match(preview,/auto_reconcile_record_id/);
+});
+
 test("Invoice requests are audited independently from payment links and remain explicit",async()=>{
   const block=source.slice(source.indexOf("function invoiceRequestEligible("),source.indexOf("async function financialGet("));
   const rows=[],invoice=record(INVOICE,"handling_invoice"),other=record(PAYMENT,"payment_slip");
