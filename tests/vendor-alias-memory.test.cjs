@@ -21,7 +21,7 @@ function functions(){
 }
 function record(raw){
   return {id:"fake-id",state:"approved",parent_document_id:null,
-    reviewed_data:{aircraft_registration:"YR-WNT",airport_icao:"LROP",supplier_name:raw},
+    reviewed_data:{aircraft_registration:"YR-WNT",airport_icao:"LROP",supplier_name:raw,issue_date:"2026-12-08"},
     review_metadata:{classification:{profile:"handling_invoice",expense_category:"handling"}}};
 }
 test("Unknown nonempty OCR vendor is unresolved until a verified alias exists",()=>{
