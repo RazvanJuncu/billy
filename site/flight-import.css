@@ -11,3 +11,15 @@
 .billy-flight-preview{overflow:auto;max-height:360px}
 .billy-flight-preview table{border-collapse:collapse;font-size:.8rem;white-space:nowrap;width:100%}
 .billy-flight-preview th,.billy-flight-preview td{text-align:left;padding:7px 9px;border-bottom:1px solid rgba(127,127,127,.15)}
+
+.billy-flight-shadow{margin-top:20px;padding-top:12px}
+.billy-flight-shadow h3{margin:0 0 8px;font-size:1rem}
+.billy-flight-shadow .billy-flight-actions{align-items:flex-end}
+.billy-flight-shadow .billy-flight-actions label{margin:0}
+.billy-flight-shadow input[type=month]{width:auto;min-width:145px}
+.billy-flight-shadow-results{max-height:560px;overflow:auto}
+.billy-flight-shadow-overview,.billy-flight-shadow-item,.billy-flight-shadow-candidate{padding:10px;margin:6px 0;background:var(--raised,#1b1d1f);border-radius:8px}
+.billy-flight-shadow-item summary{display:flex;justify-content:space-between;gap:12px;cursor:pointer;flex-wrap:wrap}
+.billy-flight-shadow-item summary span,.billy-flight-shadow-item small{font-size:.8rem;color:var(--silver,#c7c7c7)}
+.billy-flight-shadow-candidate{background:var(--panel,#101112)}
+.billy-flight-shadow-candidate p{overflow-wrap:anywhere}
