@@ -110,7 +110,11 @@
     const linked=m.flight_link||{};
     const flightId=text(ctx.skylegs_flight_id)||text(ctx.flight_id)||
       text(linked.skylegs_flight_id)||text(linked.flight_id);
-    const number=text(ctx.flight_number)||value(norm,"flight_number")||value(d,"flight_number");
+    const rawNumber=text(ctx.flight_number)||text(linked.flight_number)||value(norm,"flight_number")||value(d,"flight_number");
+    // A callsign is a browsing reference, not a confirmed link. Reject obvious
+    // aircraft registrations and placeholder strings; preserve the actual designator.
+    const normalizedNumber=text(rawNumber).normalize("NFKC").toUpperCase().replace(/\s+/g,"");
+    const number=/^[A-Z0-9]{2,12}$/.test(normalizedNumber)&&/[0-9]/.test(normalizedNumber)&&!/^YR[A-Z0-9]{3}$/.test(normalizedNumber)?normalizedNumber:"";
     const date=isoFlightDate(text(ctx.flight_date)||text(ctx.departure_date)||
       value(norm,"flight_date","departure_date")||value(d,"flight_date","departure_date"));
     const from=routeCode(text(ctx.departure_icao)||value(norm,"departure_icao","origin_icao")||
@@ -122,7 +126,8 @@
     // and registration to avoid grouping separate legs into one flight.
     const key=flightId?"id:"+flightId:
       number&&date&&aircraft!=="Unassigned"?"observed:"+number.toUpperCase()+"|"+date+"|"+aircraft:"";
-    return {key,number,date,from,to,aircraft};
+    const referenceKey=number?"number:"+number:"";
+    return {key,referenceKey,number,date,from,to,aircraft};
   };
   // Archive titles are a deterministic presentation of reviewed data. Never
   // spend an AI call or manufacture an airport/vendor/flight to name a record.
@@ -588,7 +593,7 @@
       const groups=new Map();
       matching.forEach(family=>{
         // Category is defined by the parent, never by its payment evidence.
-        const key=groupKey==="flight"?(family.root.__billyDocument.flight?.key||"__unlinked__"):
+        const key=groupKey==="flight"?(family.root.__billyDocument.flight?.key||family.root.__billyDocument.flight?.referenceKey||"__unlinked__"):
           (family.root.__billyDocument[groupKey]||"Unassigned");
         if(!groups.has(key))groups.set(key,[]);
         groups.get(key).push(family);
@@ -611,9 +616,11 @@
           const flight=groups.get(key).map(f=>f.root.__billyDocument.flight)
             .find(f=>f?.number||f?.from||f?.to)||groups.get(key)[0].root.__billyDocument.flight;
           const copy=el("span","billy-doc-flight-copy");
-          copy.append(el("strong","",key==="__unlinked__"?"Not linked to a flight":
+          copy.append(el("strong","",key==="__unlinked__"?"Unassigned":
             flight.number?"Flight "+flight.number:"Linked flight"));
-          if(key!=="__unlinked__"){
+          if(key.startsWith("number:")){
+            copy.append(el("small","","Flight number known · Flight link unconfirmed"));
+          }else if(key!=="__unlinked__"){
             const details=[flight.date,flight.from&&flight.to?flight.from+" → "+flight.to:"",
               flight.aircraft!=="Unassigned"?flight.aircraft:""].filter(Boolean);
             if(details.length)copy.append(el("small","",details.join(" · ")));
