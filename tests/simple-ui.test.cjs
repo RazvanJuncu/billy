@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.10/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.11-flight-number-groups/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -332,6 +332,25 @@ test("Flight grouping uses explicit identifiers and cannot infer flights from up
   assert.notEqual(a.flight.key,c.flight.key);
   assert.equal(info(row({flight_number:"MJT42",service_date:"2026-11-16"})).flight.key,"");
   assert.equal(info(row({flight_number:"MJT42",flight_date:"invalid"})).flight.key,"");
+  const provisional=info(row({flight_number:"myj 845",service_date:"2026-12-08"}));
+  assert.equal(provisional.flight.key,"","An expense date is not a flight date");
+  assert.equal(provisional.flight.referenceKey,"number:MYJ845");
+  assert.equal(provisional.flight.number,"MYJ845");
+  assert.equal(provisional.flight.date,"");
+  const other=info(row({flight_number:"MYJ845",aircraft_registration:"YR-DSR",issue_date:"2026-12-09"}));
+  assert.equal(other.flight.referenceKey,provisional.flight.referenceKey);
+  assert.equal(other.flight.key,"","A number group is not an actual leg");
+  assert.equal(info(row({flight_number:"YR-DSR"})).flight.referenceKey,"");
+  assert.equal(info(row({flight_number:"N/A"})).flight.referenceKey,"");
+  assert.equal(info(row({})).flight.referenceKey,"");
+  assert.equal(info(row({}, {flight_link:{flight_number:"MYJ845"}})).flight.referenceKey,"number:MYJ845");
+  assert.equal(linked.flight.referenceKey,"number:MJT42");
+  const source=read("site/documents-index.js");
+  assert.ok(source.includes('flight?.key||family.root.__billyDocument.flight?.referenceKey||"__unlinked__"'));
+  assert.ok(source.includes("Flight number known · Flight link unconfirmed"));
+  assert.ok(source.includes('key==="__unlinked__"?"Unassigned"'));
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.11-flight-number-groups/);
+
   const root={__billyRecordId:"root",__billyParentId:null};
   const slip={__billyRecordId:"slip",__billyParentId:"root"};
   const family=context.window.BillyDocumentsIndex.groupFamilies([root,slip]);
