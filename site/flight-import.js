@@ -211,8 +211,9 @@
     commit.disabled=false;
   }
   async function request(method,body){
+    const expectedScope=scope,expectedEpoch=epoch;
     const headers=await root.BillyAccounts.sessionHeaders();
-    if(headers["X-Billy-Organization"]!==scope)throw Error("Workspace changed. Reopen import.");
+    if(expectedEpoch!==epoch||expectedScope!==scope||headers["X-Billy-Organization"]!==expectedScope)throw Error("Workspace changed. Reopen import.");
     const res=await fetch(root.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/flight-registry",{method,headers:{...headers,"Content-Type":"application/json"},cache:"no-store",...(body?{body:JSON.stringify(body)}:{})});
     const result=await res.json().catch(()=>({}));
     if(!res.ok)throw Error(result.detail||"Flight registry unavailable.");
@@ -230,7 +231,9 @@
     panel.hidden=!scope||!["owner","reviewer"].includes(event.detail?.role);
     if(!panel.hidden&&panel.open)void load();
   });
-  root.addEventListener("billy:account-cleared",()=>{clear();scope=null;panel.hidden=true;panel.open=false;});
+  const clearAccount=()=>{clear();scope=null;panel.hidden=true;panel.open=false;};
+  root.addEventListener("billy:account-cleared",clearAccount);
+  root.addEventListener("billy:auth-resolved",()=>{if(!root.BillyAccounts?.active?.())clearAccount();});
   panel.addEventListener("toggle",()=>{if(panel.open&&scope&&!panel.hidden)void load();});
   file.addEventListener("change",()=>{paste.value="";invalidate();feedback.textContent="";});
   paste.addEventListener("input",()=>{file.value="";invalidate();feedback.textContent="";});
