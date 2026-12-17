@@ -19,7 +19,7 @@ function analyzer(){
 }
 const root=(profile="handling_invoice",doc={},overrides={})=>({
   id:"record",state:"approved",parent_document_id:null,
-  reviewed_data:{supplier_name:"My Handler",airport_icao:"LRBS",...doc},
+  reviewed_data:{supplier_name:"My Handler",airport_icao:"LRBS",issue_date:"2026-12-08",...doc},
   review_metadata:{classification:{profile,expense_category:"handling"},
     organization_overrides:overrides}
 });
@@ -31,7 +31,7 @@ test("BCM, BBU and BEG resolve from verified IATA codes without changing approve
     "\nthis.resolveAirport=airportResolution;this.virtualAirport=withResolvedAirport;this.missing=organizationMissing;",ctx);
   for(const [iata,icao] of [["BCM","LRBC"],["BBU","LRBS"],["BEG","LYBE"]]){
     const row=root("fuel_release",{supplier_name:"Ordinary fueler",airport:iata,airport_icao:null,
-      aircraft_registration:"YR-DDN"});
+      aircraft_registration:"YR-DDN",delivery_date:"2026-12-08"});
     row.review_metadata.classification.expense_category="fuel";
     assert.equal(ctx.resolveAirport(row).icao,icao);
     assert.deepEqual(Array.from(ctx.missing(row)),[]);
@@ -126,12 +126,33 @@ test("Split inbox shows private original and only missing form controls",()=>{
   assert.match(inbox,/window\.BillyOriginals\.retrieve\(id\)/);
   assert.match(inbox,/mime==="application\/pdf"\?"iframe":"img"/);
   assert.match(inbox,/for\(const key of record\.missing_fields\)form\.append\(control\(record,key\)\)/);
-  assert.match(inbox,/const known=\["aircraft","airport","service","vendor"\]\.filter/);
+  assert.match(inbox,/const known=\["aircraft","airport","service","vendor","document_date"\]\.filter/);
   assert.match(inbox,/const owns=record\.created_by===window\.BillyAccounts\?\.userId\?\.\(\)/);
   assert.match(inbox,/Save & organize/);
   assert.match(inbox,/api\+"\/api\/vision\/organization"/);
   assert.match(idx,/m\.organization_overrides\|\|\{\}/);
   assert.match(idx,/refreshOrganization/);
   assert.match(read("site/simple.js"),/window\.BillyOrganizer\?\.load\?\.\(\)/);
-  assert.match(read("site/index.html"),/organization-inbox\.js\?v=1\.1\.3/);
+  assert.match(read("site/index.html"),/organization-inbox\.js\?v=1\.1\.4/);
+});
+
+
+test("Undated taxi receipts enter attention, operator date resolves it without changing OCR",()=>{
+ const missing=analyzer(),row=root("taxi_receipt",{issue_date:null,grand_total:"42,00"});
+ row.review_metadata.classification.expense_category="taxi";
+ assert.deepEqual(Array.from(missing(row)),["document_date"]);
+ row.created_at="2026-12-17T07:00:00Z";
+ assert.deepEqual(Array.from(missing(row)),["document_date"]);
+ row.review_metadata.organization_overrides={document_date:"2026-02-30"};
+ assert.deepEqual(Array.from(missing(row)),["document_date"]);
+ row.review_metadata.organization_overrides={document_date:"2026-12-08"};
+ assert.deepEqual(Array.from(missing(row)),[]);
+ assert.equal(row.reviewed_data.issue_date,null);
+ assert.deepEqual(Array.from(missing(root("payment_slip",{issue_date:null,payment_date:"2026-12-08"}))),[]);
+ assert.deepEqual(Array.from(missing(root("fuel_release",{aircraft_registration:"YR-DDN",delivery_date:null}))),["document_date"]);
+ assert.match(inbox,/input\.type="date"/);
+ const migration=read("supabase/migrations/20261217080000_organization_document_date.sql");
+ assert.match(migration,/document_date/);
+ assert.match(migration,/to service_role/);
+ assert.match(migration,/for update/);
 });
