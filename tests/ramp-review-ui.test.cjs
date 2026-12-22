@@ -43,7 +43,7 @@ test("Only selected fields open for confirmation and original evidence is initia
 });
 test("Operator review never calls Gemini again to verify human corrections",()=>{
   assert.doesNotMatch(ramp,/\/api\/vision\/recheck|Recheck with AI|recheckWithAI|checkedRevision/);
-  assert.match(ramp,/const readyToApprove=\(\)=>!busy&&allResolved\(\)/);
+  assert.match(ramp,/const readyToApprove=\(\)=>!busy&&!operationalSaving&&allResolved\(\)/);
   assert.match(ramp,/state\.set\(path,\{level:"blue",reason:changed\?/);
   assert.match(ramp,/const finish=create\("button","ramp-primary","Approve & continue"\)/);
   assert.match(ramp,/ai_recheck_count:0/);
@@ -83,7 +83,7 @@ test("Operator verification turns the field blue and retains evidence provenance
   assert.match(ramp,/state\.set\(path,\{level:"blue",reason:"Operator confirmed absent/);
   assert.match(ramp,/state\.set\(path,\{level:"blue",reason:changed\?/);
   assert.match(ramp,/humanReviewed\.add\(path\)/);
-  assert.match(ramp,/const readyToApprove=\(\)=>!busy&&allResolved\(\)/);
+  assert.match(ramp,/const readyToApprove=\(\)=>!busy&&!operationalSaving&&allResolved\(\)/);
   assert.match(ramp,/entry\.level==="green"\|\|entry\.level==="blue"/);
   assert.match(backend,/source:userActed\?"operator_verified":"ai_extracted"/);
   assert.match(backend,/field_provenance:provenance/);
@@ -262,7 +262,7 @@ test("review-time verification never overwrites human input and does not gate ma
   assert.match(ramp,/touched\.has\(p\)\|\|humanReviewed\.has\(p\)\|\|documentEdited\|\|selected===p/);
   assert.match(ramp,/reviewActive=false;controller\?\.abort\(\)/);
   assert.match(ramp,/approvalStarted\|\|!root\.contains\(compact\)/);
-  assert.match(ramp,/const readyToApprove=\(\)=>!busy&&allResolved\(\)/);
+  assert.match(ramp,/const readyToApprove=\(\)=>!busy&&!operationalSaving&&allResolved\(\)/);
   assert.match(ramp,/verifiedDuringReview\.clear\(\)/);
 });
 
@@ -412,7 +412,7 @@ test("Attached payment reviews keep a compact relationship summary and no indepe
   assert.doesNotMatch(group,/ramp-heading|p\.authorization_code|p\.transaction_reference|p\.vendor/);
   assert.match(ramp,/const attachedPayment=profile==="payment_slip"&&!!result\.parent_document_id/);
   assert.match(ramp,/const categoryAllowed=[^;]+&&!attachedPayment/);
-  assert.match(ramp,/readyToApprove=\(\)=>!busy&&allResolved\(\)&&!groupBlocked/);
+  assert.match(ramp,/readyToApprove=\(\)=>!busy&&!operationalSaving&&allResolved\(\)&&!groupBlocked/);
   assert.match(ramp,/Approve and archive the parent first/);
 });
 

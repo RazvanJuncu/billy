@@ -1,0 +1,131 @@
+const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
+const crypto=require("node:crypto").webcrypto;
+const edge=fs.readFileSync("supabase/functions/billy-vision/index.ts","utf8");
+const airport=fs.readFileSync("supabase/functions/billy-vision/airport-intelligence.js","utf8");
+const ui=fs.readFileSync("site/ramp-review.js","utf8");
+const plain=x=>JSON.parse(JSON.stringify(x));
+const fixture=(extra={})=>{
+  const d={aircraft_registration:"YR-TST",airport_icao:"LOWW",service_date:"2026-01-02",arrival_datetime:"2026-01-02 11:00 LT",departure_datetime:"2026-01-02 14:00 LT",...extra};
+  return {id:"test-doc",organization_id:"test-org",created_by:"test-uploader",state:"extracted",source_sha256:"test-source",document_type:"invoice",extracted_data:d,
+    regions_data:Object.entries(d).filter(([,v])=>v).map(([field_path,transcription])=>({field_path,transcription,visual_clarity:"clear",script_type:"printed",alternate_readings:[]})),
+    review_metadata:{intake_submission_id:"test-doc",classification:{profile:"handling_invoice"}}};
+};
+const leg=(id,mission,from,to,obt,ibt,number="TST101")=>({id,mission_number:mission,flight_number:number,aircraft_registration:"YR-TST",departure_icao:from,arrival_icao:to,scheduled_date:"2026-01-02",scheduled_obt:obt,
+ operational_data:{status:"COMPLETED",actual_date:"2026-01-02",actual_obt:obt,actual_ibt:ibt,actual_departure_icao:from,actual_arrival_icao:to}});
+const a=leg("a","M1","LRBS","LOWW","08:00","10:00"),b=leg("b","M1","LOWW","LIRQ","13:00","14:00");
+const principal={role:"reviewer",organization_id:"test-org",user_id:"test-reviewer"};
+function harness(record=fixture(),rows=[a,b]){
+  const calls=[];
+  const h=vm.createContext({crypto,TextEncoder,TextDecoder,Intl,Date,console,URL,Response,Request,Headers,Deno:{serve(){},env:{get(){return "";}}}});
+  vm.runInContext(airport,h);
+  const source=edge.replace('import "./airport-intelligence.js";','');
+  vm.runInContext(source+`
+    database=async(p,m,t,q,body)=>globalThis.mockDb(p,m,t,q,body);
+    intakeEnabled=async()=>true;
+    intakeReviewAccess=async(p,id)=>globalThis.mockAccess(p,id);
+    globalThis.api={flightAssistProposal,flightShadowReview,flightAssistDecision,flightAssistReject,flightShadowLegs,flightAssistEdited,flightAssistEligible,flightAssistRevision};
+  `,h);
+  h.mockAccess=(p,id)=>p.organization_id===record.organization_id&&id===record.id?{record}:null;
+  h.mockDb=async(p,m,t,q,body)=>{
+    calls.push({p,m,t,q,body});
+    if(m==="GET"){assert.equal(q.organization_id,"eq."+record.organization_id);return rows;}
+    assert.equal(t,"document_records");
+    assert.equal(q.organization_id,"eq."+record.organization_id);
+    assert.equal(q.created_by,"eq."+record.created_by);
+    assert.equal(q.state,"eq.extracted");
+    if(record.state!=="extracted")return [];
+    const rev=record.review_metadata.operational_revision;
+    if(q["review_metadata->>operational_revision"]!==(rev?"eq."+rev:"is.null"))return [];
+    record.review_metadata=body.review_metadata;
+    return [{id:record.id}];
+  };
+  return {...h.api,calls,record,rows};
+}
+const claim=(p,action="accept",candidate_index=0)=>({confirmed:true,action,candidate_index,proposal_token:p.proposal_token,extraction_id:"test-doc"});
+test("strong turnaround prefills context, not source; opening review makes only scoped reads",async()=>{
+ const h=harness(),before=JSON.stringify(h.record),p=await h.flightShadowReview(principal,h.record);
+ assert.equal(p.status,"strong_candidate");assert.equal(p.prefill,true);
+ assert.equal(p.candidates[0].context.scope,"turnaround");assert.equal(p.candidates[0].context.mission_number,"M1");
+ assert.equal(p.candidates[0].context.flight_id,null);assert.deepEqual(plain(p.candidates[0].context.leg_ids),["a","b"]);
+ assert.equal(JSON.stringify(h.record),before);assert.deepEqual(h.calls.map(x=>x.m),["GET"]);
+ const decision=h.flightAssistDecision(p,claim(p),principal.user_id);
+ assert.equal(decision.selected.mission_number,"M1");assert.equal(decision.validation,"operator_decision_not_independent_ground_truth");
+ assert.equal(JSON.stringify(h.record),before);
+});
+test("cross-mission turnaround preserves both missions and no single mission or leg id",async()=>{
+ const h=harness(fixture(),[a,{...b,mission_number:"M2",flight_number:"TST102"}]);
+ const p=await h.flightShadowReview(principal,h.record),c=p.candidates[0].context;
+ assert.equal(p.prefill,true);assert.equal(c.mission_number,null);assert.equal(c.flight_number,null);assert.equal(c.flight_id,null);
+ assert.deepEqual(plain(c.mission_numbers),["M1","M2"]);
+});
+test("review-only and ambiguous proposals do not prefill; selection is explicit",async()=>{
+ const r=fixture({service_date:null,issue_date:"2026-01-02",arrival_datetime:null,departure_datetime:null,flight_number:"TST101"});
+ const h=harness(r,[a]);const p=await h.flightShadowReview(principal,r);
+ assert.equal(p.status,"review_candidate");assert.equal(p.prefill,false);
+ assert.equal(h.flightAssistDecision(p,claim(p),"reviewer").selected.scope,"leg");
+ const j=harness(r,[a,{...b,mission_number:"M2"}]);const q=await j.flightShadowReview(principal,r);
+ assert.equal(q.status,"ambiguous");assert.equal(q.prefill,false);
+ assert.throws(()=>j.flightAssistDecision(q,{...claim(q),candidate_index:null},"reviewer"));
+ const correction=j.flightAssistDecision(q,claim(q,"correct",1),"reviewer");
+ assert.equal(correction.action,"correct");assert.equal(correction.selected.mission_number,"M2");
+});
+test("conflict, insufficient evidence, payment and approved records abstain",async()=>{
+ const r=fixture({departure_datetime:"2026-01-02 18:30 LT"}),h=harness(r);
+ const p=await h.flightShadowReview(principal,r);assert.equal(p.status,"conflicting");assert.equal(p.prefill,false);
+ assert.throws(()=>h.flightAssistDecision(p,claim(p),"reviewer"));
+ for(const record of [fixture({service_date:null,arrival_datetime:null,departure_datetime:null}),{...fixture(),state:"approved"}]){
+   const j=harness(record),q=await j.flightShadowReview(principal,record);
+   assert.equal(q.prefill??false,false);assert.equal(q.candidates.length,0);
+ }
+ const slip=fixture();slip.review_metadata.classification.profile="payment_slip";
+ const s=harness(slip);assert.equal((await s.flightShadowReview(principal,slip)).candidates.length,0);assert.equal(s.calls.length,0);
+ assert.equal(await s.flightShadowReview({...principal,role:"operator"},slip),null);
+});
+test("stale registry, edited evidence and missing confirmation cannot approve",async()=>{
+ const h=harness(),p=await h.flightShadowReview(principal,h.record);
+ assert.throws(()=>h.flightAssistDecision(p,{...claim(p),confirmed:false},"r"));
+ assert.throws(()=>h.flightAssistDecision(p,{...claim(p),candidate_index:99},"r"));
+ const changed=await h.flightAssistProposal(h.record,h.flightShadowLegs([a,{...b,mission_number:"M2"}]));
+ assert.notEqual(changed.proposal_token,p.proposal_token);
+ assert.throws(()=>h.flightAssistDecision(changed,claim(p),"r"));
+ assert.equal(h.flightAssistEdited(h.record.extracted_data,{...h.record.extracted_data,aircraft_registration:"YR-NEW"},null),true);
+ assert.equal(h.flightAssistEdited(h.record.extracted_data,{...h.record.extracted_data,grand_total:"22"},null),false);
+ assert.equal(h.flightAssistEdited(h.record.extracted_data,h.record.extracted_data,"2026-01-02"),true);
+});
+test("rejection persists in scoped pending metadata and suppresses future prefills; no assignment",async()=>{
+ const h=harness(),p=await h.flightShadowReview(principal,h.record);
+ const req=x=>({json:async()=>x});
+ const res=await h.flightAssistReject(req(claim(p,"reject")),principal);
+ assert.equal(res.status,200);assert.equal(h.record.review_metadata.operational_decisions[0].action,"reject");
+ assert.equal(h.record.review_metadata.flight_context,undefined);
+ const again=await h.flightShadowReview(principal,h.record);assert.equal(again.rejected,true);assert.equal(again.prefill,false);
+ assert.throws(()=>h.flightAssistDecision(again,claim(again),"r"));
+ assert.equal((await h.flightAssistReject(req(claim(p,"reject")),principal)).status,409);
+ assert.equal((await h.flightAssistReject(req(claim(p,"reject")),{...principal,role:"operator"})).status,403);
+ assert.equal((await h.flightAssistReject(req(claim(p,"reject")),{...principal,organization_id:"other"})).status,409);
+ assert.equal(h.calls.filter(c=>c.m==="PATCH").length,1);
+ h.record.state="approved";assert.equal((await h.flightAssistReject(req(claim(p,"reject")),principal)).status,409);
+});
+test("only explicit pending HQ approval can commit context, separate from approved OCR and provenance",()=>{
+ assert.match(edge,/if\(data\.operational_decision!=null\)/);
+ assert.match(edge,/!intakeAccess\|\|!flightAssistEligible\(source\)/);
+ assert.match(edge,/flightAssistEdited\(source.extracted_data,checked,organizationDate\)/);
+ assert.match(edge,/flightAssistDecision\(proposal,data.operational_decision,principal.user_id\)/);
+ assert.match(edge,/state:"approved",reviewed_data:checked,validation_warnings:warnings,\s*review_metadata:reviewMetadata/);
+ assert.match(edge,/\.\.\.flightAssistRevision\(source\)/);
+ assert.match(ui,/let operationalDecision=null/);
+ assert.match(ui,/operational_decision:operationalEdited\(\)\?null:operationalDecision/);
+ assert.match(ui,/Registry inference, not OCR/);
+ assert.match(ui,/candidate_index:index,proposal_token:operational.proposal_token,confirmed:true/);
+ assert.match(ui,/flight-assist-reject/);
+});
+test("archive groups confirmed turnaround separately from individual leg and preserves OCR",async()=>{
+ const h=harness(),p=await h.flightShadowReview(principal,h.record);
+ const ctx={window:{},Intl,Date,Map,Set};
+ vm.runInNewContext(fs.readFileSync("site/documents-index.js","utf8"),ctx);
+ const info=ctx.window.BillyDocumentsIndex.info;
+ const record={...h.record,state:"approved",reviewed_data:h.record.extracted_data,review_metadata:{...h.record.review_metadata,flight_context:plain(p.candidates[0].context)}};
+ const x=info(record);assert.equal(x.flight.key,"turnaround:a|b");assert.equal(x.flight.scope,"turnaround");
+ assert.equal(info({...record,review_metadata:{...record.review_metadata,flight_context:plain(p.candidates[1].context)}}).flight.scope,"leg");
+ assert.equal(record.reviewed_data.flight_number,undefined);
+});

@@ -327,3 +327,14 @@ body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){m
 .ramp-lid-value{font-size:11px;font-weight:700;line-height:1.2;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;font-variant-numeric:tabular-nums}
 .ramp-lid-field.ramp-yellow,.ramp-lid-field.ramp-red{color:#171a1c!important}
 .ramp-lid-field:disabled{opacity:1;cursor:default}
+
+/* Operational inference is deliberately distinct from OCR green/verified blue. */
+.ramp-assist{display:grid;gap:8px;border:1px solid #6c5a91;background:#231f2d}
+.ramp-assist-status,.ramp-assist-note,.ramp-assist-reasons{margin:0;font-size:12px;line-height:1.45;color:#d4c6ed}
+.ramp-assist-note{color:#b6bcc2;font-size:11px}
+.ramp-assist-values:empty,.ramp-assist-actions:empty{display:none}
+.ramp-assist-inferred{color:#d7baff;font-weight:600;overflow-wrap:anywhere}
+.ramp-assist-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ramp-assist-button,.ramp-assist-select{font:inherit;font-size:12px;padding:8px 10px;border:1px solid #806da4;border-radius:8px;color:#f1e9ff;background:#352a48;cursor:pointer}
+.ramp-assist-select{max-width:100%;min-width:0}
+.ramp-assist-button:focus-visible,.ramp-assist-select:focus-visible{outline:2px solid #d7baff;outline-offset:2px}

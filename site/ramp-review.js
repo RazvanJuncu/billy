@@ -593,7 +593,103 @@
       }
     }
     const operational=result.operational_shadow;
-    if(operational?.mode==="shadow"){
+    let operationalDecision=null,operationalSaving=false;
+    const operationalFields=["aircraft_registration","flight_number","mission_number","airport","airport_icao","arrival_airport","departure_destination","service_date","delivery_date","issue_date","payment_date","arrival_datetime","departure_datetime","arrival_flight_number","departure_flight_number","arrival_pax","departure_pax","supplier_name","commercial_brand","invoice_issuer"];
+    const operationalEdited=()=>!!documentDateOverride||operationalFields.some(k=>String(doc[k]??"").trim()!==String(source[k]??"").trim());
+    if(result.hq_intake===true&&profile!=="payment_slip"&&operational?.mode==="assisted"&&operational.version==="0.3"){
+      const panel=create("section","ramp-attachment-row ramp-assist");
+      panel.setAttribute("aria-label","Operational suggestion");
+      const heading=create("strong","","Operational suggestion");
+      const status=create("p","ramp-assist-status");
+      status.setAttribute("role","status");
+      const summary=create("div","ramp-operational-summary ramp-assist-values");
+      const details=create("details","ramp-operational-details");
+      details.append(create("summary","","Matching details"));
+      const detailsBody=create("div","ramp-operational-explanations");
+      details.append(detailsBody);
+      const actions=create("div","ramp-assist-actions");
+      const candidates=operational.candidates||[];
+      let chosen=operational.prefill?0:null,correcting=false,rejected=operational.rejected===true,notice="";
+      const selectable=["strong_candidate","review_candidate","ambiguous"].includes(operational.status);
+      const reasons={aircraft:"Aircraft agrees",airport:"Airport agrees",handler:"Handler agrees",movement_date:"Movement date agrees",
+        movement_time:"Movement times agree",service_date:"Service date agrees",delivery_date:"Delivery date agrees",
+        printed_flight_number:"Printed flight number agrees",printed_mission_number:"Printed mission agrees",
+        printed_route:"Printed route agrees",passenger_count:"Passenger count agrees",consecutive_same_airport_legs:"Consecutive legs at the same airport",
+        multiple_legs_same_mission:"Legs belong to the same mission",issue_date:"Invoice date only",payment_date:"Payment date only"};
+      const button=(label,fn)=>{const b=create("button","ramp-assist-button",label);b.type="button";b.addEventListener("click",()=>{if(!approvalStarted&&!busy&&!operationalSaving&&!operationalEdited())fn();});actions.append(b);return b;};
+      const route=c=>(c?.context?.route||[]).map(l=>l.from+" → "+l.to).join(" / ");
+      const describe=c=>[c.scope==="turnaround"?"Turnaround":c.scope==="mission"?"Mission":"Leg",
+        c.context?.mission_numbers?.join(" / "),c.context?.flight_numbers?.join(" / "),route(c)].filter(Boolean).join(" · ");
+      const line=(label,value)=>{if(!value)return;const item=create("div","ramp-operational-line");
+        item.append(create("span","ramp-operational-label",label),create("span","ramp-operational-value ramp-assist-inferred",value));summary.append(item);};
+      const select=create("select","ramp-assist-select");
+      select.setAttribute("aria-label","Select operational candidate");
+      const empty=create("option","","Choose a candidate");empty.value="";select.append(empty);
+      candidates.forEach((c,i)=>{const o=create("option","",describe(c));o.value=String(i);o.disabled=!c.selectable;select.append(o);});
+      select.addEventListener("change",()=>{if(approvalStarted||busy||operationalSaving||operationalEdited())return;chosen=select.value===""?null:Number(select.value);operationalDecision=null;notice="";refresh();});
+      const refresh=()=>{
+        const stale=operationalEdited();
+        if(stale){chosen=null;operationalDecision=null;}
+        const active=selectable&&!stale&&!rejected&&!operationalSaving&&!approvalStarted&&!busy;
+        const candidate=chosen!==null?candidates[chosen]:["review_candidate","strong_candidate"].includes(operational.status)&&!correcting?candidates[0]:null;
+        status.textContent=stale?"Saved evidence changed · reopen to recalculate":rejected?"Suggestion rejected · no assignment":
+          operationalSaving?"Saving rejection…":operationalDecision?"Confirmed for approval · not yet saved":
+          operational.status==="conflicting"?"Conflicting evidence · manual review required":
+          operational.status==="ambiguous"?"Multiple candidates · choose explicitly":
+          operational.prefill?"Suggested fields · confirm before approval":
+          operational.status==="strong_candidate"?"Possible match · confirm explicitly":
+          operational.status==="review_candidate"?"Possible match · check before accepting":operational.reason||"No suggestion.";
+        if(notice)status.textContent+=" · "+notice;
+        summary.replaceChildren();actions.replaceChildren();detailsBody.replaceChildren();
+        if(!stale&&!rejected&&candidate){
+          const c=candidate.context||{};
+          line("Scope",candidate.scope==="turnaround"?"Turnaround":candidate.scope==="mission"?"Mission":"Flight leg");
+          line("Mission",c.mission_numbers?.join(" / "));line("Flight",c.flight_numbers?.join(" / "));
+          line("Aircraft",c.aircraft_registration);line("Airport",c.airport_icao);line("Route",route(candidate));
+          line("Service date (registry)",c.service_date);
+          const why=(candidate.evidence||[]).map(k=>reasons[k]).filter(Boolean);
+          if(why.length)summary.append(create("p","ramp-assist-reasons",why.join(" · ")));
+        }
+        if(!stale){
+          for(const conflict of operational.assignment_conflicts||[])detailsBody.append(create("p","","Existing "+conflict.field+": "+conflict.existing+" · document: "+conflict.document));
+          for(const c of candidates){
+            detailsBody.append(create("strong","",describe(c)+" · score "+c.score),
+              create("p","",(c.evidence||[]).join(", ")));
+            for(const l of c.legs||[])detailsBody.append(create("p","",[l.side,l.from+" → "+l.to,l.local?.day,l.local?.clock,l.difference_minutes!=null?"Δ "+l.difference_minutes+" min":""].filter(Boolean).join(" · ")));
+            if(c.warnings?.length)detailsBody.append(create("p","","Review: "+c.warnings.join(", ")));
+          }
+        }
+        if(active){
+          if(correcting||operational.status==="ambiguous"){select.value=chosen===null?"":String(chosen);actions.append(select);}
+          if(!operationalDecision&&candidate?.selectable){
+            button(correcting?"Confirm correction":"Accept suggestion",()=>{
+              const index=chosen??0;
+              chosen=index;operationalDecision={action:correcting?"correct":"accept",candidate_index:index,proposal_token:operational.proposal_token,confirmed:true};
+              notice="";refresh();
+            });
+          }
+          if(!correcting&&candidates.length)button("Correct",()=>{correcting=true;chosen=null;operationalDecision=null;notice="Choose an alternative, or reject and correct source fields if not listed.";refresh();});
+          if(operationalDecision||correcting)button("Clear selection",()=>{operationalDecision=null;chosen=null;correcting=false;notice="";refresh();});
+          if(candidates.length)button("Reject",async()=>{
+            operationalDecision=null;chosen=null;operationalSaving=true;notice="";paint();
+            try{
+              const response=await fetch(endpoint+"/api/vision/flight-assist-reject",{method:"POST",
+                headers:{"Content-Type":"application/json",...await getHeaders()},
+                body:JSON.stringify({extraction_id:result.extraction_id,action:"reject",confirmed:true,proposal_token:operational.proposal_token})});
+              const body=await response.json();if(!response.ok||body.saved!==true)throw Error(body.detail||"Rejection not saved");
+              rejected=true;
+            }catch(e){notice=e.message||"Rejection not saved";}
+            finally{operationalSaving=false;paint();}
+          });
+        }
+        if(!stale&&!rejected&&operational.status==="conflicting")summary.append(create("p","ramp-assist-reasons","Check the original and Skylegs. Correct the document evidence manually; no suggestion will be applied."));
+        details.hidden=stale||!detailsBody.childElementCount;
+      };
+      panel.append(heading,status,summary,actions,details,create("p","ramp-assist-note","Registry inference, not OCR. Accepted context is saved only when you approve the document."));
+      relationships.append(panel);
+      attachmentRefresh.push(refresh);
+    }
+    else if(operational?.mode==="shadow"){
       const row=create("details","ramp-attachment-row ramp-relationship");
       const header=create("summary","ramp-attachment-header ramp-relationship-header");
       header.append(create("span","ramp-attachment-title","Operational evidence · read only"));
@@ -895,9 +991,10 @@
     const allResolved=()=>paths.length>0&&(!categoryAllowed||!!reviewedCategory)&&paths.map(path=>state.get(path))
       .every(entry=>entry.level==="green"||entry.level==="blue");
     // Preserve all client confirmations only as metadata. They are not OCR confidence.
-    const readyToApprove=()=>!busy&&allResolved()&&!groupBlocked;
+    const readyToApprove=()=>!busy&&!operationalSaving&&allResolved()&&!groupBlocked;
     window.BillyReview.canApprove=readyToApprove;
     window.BillyReview.rampAudit=()=>({
+      operational_decision:operationalEdited()?null:operationalDecision,
       ai_recheck_count:0, // No post-confirmation AI review; deferred checks have their own backend audit.
       confidence_engine:{
         version:"1.0",
