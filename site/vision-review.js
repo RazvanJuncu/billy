@@ -348,6 +348,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
        body:JSON.stringify({
          extraction_id:extractId,document_type:documentType,document:draft,confirmed:true,
          operational_decision:window.BillyReview?.rampAudit?.()?.operational_decision,
+         payment_pair_expense_id:window.BillyReview?.rampAudit?.()?.payment_pair_expense_id,
          reviewed_category:window.BillyReview?.rampAudit?.()?.reviewed_category,
           organization_document_date:window.BillyReview?.rampAudit?.()?.organization_document_date,
          not_on_document:window.BillyReview?.rampAudit?.()?.not_on_document||[],
@@ -358,6 +359,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
      const resultBody=await response.json();
      if(!response.ok)throw Error(resultBody.detail||"Approval was not saved");
      approved=true;approvalResult=resultBody;
+     if(resultBody.financial_linking==="confirmation_pending")window.alert("Document approved, but the selected link could not be saved. Open Financial → Payments to review the match.");
      if(resultBody.review_metadata?.classification)classification=resultBody.review_metadata.classification;
      approveButton.textContent="Submitted · record "+resultBody.approval_id;
      notice.textContent=resultBody.original_archive==="stored"?"Approved and archived. Company Excel is not updated.":resultBody.original_archive==="pending"?"Approved. Original archive can be retried from pending documents.":"Approved values saved. Original archival follows separately; company Excel is not updated.";

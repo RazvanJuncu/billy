@@ -238,13 +238,13 @@ test("Cross-photo matcher rejects ambiguous invoices, duplicated slips, active l
   slip.reviewed_data.transaction_status="Approved";
   assert.equal(x.crossCandidate(invoice,slip).payment_result,"confirmed");
 });
-test("Cross-photo matching exposes operator-only suggestions and no automatic creation endpoint",()=>{
+test("Cross-photo matching exposes owner or authorized HQ suggestions and revalidates explicit links",()=>{
   const backend=read("supabase/functions/billy-vision/index.ts");
   assert.match(backend,/match_suggestions:safeSuggestions/);
-  assert.match(backend,/\.filter\(row=>row\.owner_id===principal\.user_id\)/);
+  assert.match(backend,/\.filter\(row=>row\.owner_id===principal\.user_id\|\|canReviewIntake\(principal\)\)/);
   assert.match(backend,/const snapshot=await crossPhotoSnapshot\(principal\)/);
   assert.match(backend,/if\(!proposal\)return error\("No unique, verifiable payment match/);
-  assert.match(backend,/Only the uploading operator may link this payment/);
+  assert.match(backend,/Only the uploading operator or authorized HQ reviewer may link this payment/);
   assert.match(backend,/match_method:"operator_verified"/);
   assert.match(backend,/state:"eq.revoked"/);
   assert.doesNotMatch(backend,/autoLinkCrossPhoto\(/);
@@ -692,4 +692,66 @@ test("Consecutive split fuel tickets expose a conflicting year for review withou
   }
   assert.equal(check(b,"2025-12-16T19:04:12Z"),null);
   assert.match(source,/fuelYearConflict&&!operatorVerified\.has\("delivery_date"\)/);
+});
+
+test("Pending independent POS review is read-only, supports approved registry context, then explicit HQ linking",async()=>{
+  const h=vm.createContext({console,URL,Response,Request,Headers,TextEncoder,TextDecoder,Intl,Date,crypto:require("node:crypto").webcrypto,Deno:{serve(){},env:{get(){return "";}}}});
+  vm.runInContext(read("supabase/functions/billy-vision/airport-intelligence.js"),h);
+  vm.runInContext(source.replace('import "./airport-intelligence.js";','')+`
+    database=async(...args)=>globalThis.mockDb(...args);
+    globalThis.api={pendingPaymentSuggestion,pendingPaymentProjection,crossPhotoCandidate,crossPhotoSuggestions,financialLink,financialOperations,financialTransactionStatus,linkedExpenseContext};
+  `,h);
+  const a=h.api,invoice=record(INVOICE,"handling_invoice","123.45","EUR","2026-01-02"),
+    approvedSlip=record(PAYMENT,"payment_slip","123.45","EUR","2026-01-02");
+  invoice.source_sha256="a".repeat(64);approvedSlip.source_sha256="b".repeat(64);
+  invoice.reviewed_data.supplier_name=approvedSlip.reviewed_data.supplier_name="Synthetic Airport Services GmbH";
+  invoice.review_metadata.flight_context={source:"hq_confirmed_operational_inference",aircraft_registration:"YR-TST",flight_number:"TST101",airport_icao:"LOWW",mission_numbers:["SYNTHETIC"],scope:"turnaround"};
+  Object.assign(approvedSlip.reviewed_data,{card_last4:"1234",card_brand:"VISA",transaction_status:"Genehmigt",payment_method:"VISA",transaction_reference:"SYN123",authorization_code:"ABC123"});
+  const pending={...approvedSlip,state:"extracted",reviewed_data:null,extracted_data:approvedSlip.reviewed_data,regions_data:[{field_path:"card_last4",visual_clarity:"clear",transcription:"VISA ****1234"}],
+    review_metadata:{classification:approvedSlip.review_metadata.classification,normalization:{extracted:approvedSlip.review_metadata.normalization.approved}}};
+  const reviewer={...principal,role:"reviewer",user_id:"hq-reviewer"};
+  const records=[invoice,pending],links=[],calls=[];
+  h.mockDb=async(p,m,t,q,b)=>{
+    calls.push({m,t,q,b});
+    assert.equal(q.organization_id||b?.organization_id,"eq.team-1"===q.organization_id?"eq.team-1":"team-1");
+    if(t==="document_records"){
+      if(q.id)return records.filter(r=>r.id===q.id.slice(3));
+      if(q.parent_document_id==="eq."+INVOICE)return [];
+      if(q.parent_document_id?.startsWith("eq."))return [];
+      return records.filter(r=>r.state==="approved");
+    }
+    if(t==="billy_payment_cards")return [{last4:"1234",holder_label:"Synthetic directory label"}];
+    if(t==="billy_financial_links"){
+      if(m==="POST"){links.push({...b,id:"test-link"});return [links.at(-1)];}
+      return links.filter(l=>!q.state||"eq."+l.state===q.state);
+    }
+    if(t==="billy_financial_allocations")return [];
+    throw Error("Unexpected "+t);
+  };
+  assert.equal(a.crossPhotoCandidate(invoice,pending),null);
+  const before=JSON.stringify(records);
+  const suggestion=await a.pendingPaymentSuggestion(reviewer,pending);
+  assert.equal(suggestion.status,"proposed");assert.equal(suggestion.expense_document_id,INVOICE);
+  assert.equal(suggestion.operational_context.flight_number,"TST101");
+  assert.equal(suggestion.operational_context.mission_numbers[0],"SYNTHETIC");
+  assert.equal(suggestion.card.holder_label,"Synthetic directory label");
+  assert.equal(JSON.stringify(records),before);assert.ok(calls.every(c=>c.m==="GET"));
+  assert.equal(await a.pendingPaymentSuggestion({...reviewer,role:"operator"},pending),null);
+  const projection=a.pendingPaymentProjection(pending);
+  const draft=a.crossPhotoCandidate(invoice,projection,true);
+  assert.equal(draft.automatic_eligible,false);assert.equal(draft.payment_result,"unverified");
+  assert.equal(a.crossPhotoSuggestions([invoice,{...invoice,id:PAYMENT2,source_sha256:"d".repeat(64)}],[projection],[],[],true).length,0);
+  assert.equal(a.crossPhotoSuggestions([invoice],[projection],[],[{expense_document_id:INVOICE,payment_document_id:PAYMENT}],true).length,0);
+  const body=()=>new Request("https://example.invalid",{method:"POST",body:JSON.stringify({expense_document_id:INVOICE,payment_document_id:PAYMENT})});
+  assert.equal((await a.financialLink(body(),reviewer)).status,409);
+  records[1]=approvedSlip;
+  assert.equal(a.financialTransactionStatus(approvedSlip),"confirmed");
+  assert.equal(a.financialTransactionStatus({...approvedSlip,reviewed_data:{...approvedSlip.reviewed_data,transaction_status:"Abgelehnt"}}),"failed");
+  assert.equal(a.crossPhotoCandidate(invoice,approvedSlip).automatic_eligible,false);
+  assert.equal((await a.financialLink(body(),reviewer)).status,200);
+  assert.equal(links.length,1);assert.equal(links[0].match_method,"operator_verified");
+  assert.equal(links[0].payment_result,"confirmed");assert.equal(links[0].created_by,reviewer.user_id);
+  assert.equal((await a.financialLink(body(),reviewer)).status,409);assert.equal(links.length,1);
+  assert.equal(a.financialOperations(records,[approvedSlip],links,"2026-01-02").ledger.length,1);
+  assert.equal(invoice.reviewed_data.flight_number,undefined);
 });

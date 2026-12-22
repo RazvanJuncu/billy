@@ -6630,6 +6630,13 @@ async function approve(req,principal){
     ...(fuelYearConflict?{fuel_year_review:{...fuelYearConflict,confirmed_value:checked.delivery_date,operator_verified:operatorVerified.has("delivery_date")}}:{}),
     ...(confidenceAudit?{confidence_engine:confidenceAudit}:{})
   };
+  if(data.payment_pair_expense_id!=null){
+    if(!intakeAccess||!canReviewIntake(principal)||!UUID_FORMAT.test(data.payment_pair_expense_id))
+      return error("Payment linking requires pending HQ review.",403);
+    const suggestion=await pendingPaymentSuggestion(principal,source,checked,approvedNormalized).catch(()=>null);
+    if(suggestion?.status!=="proposed"||suggestion.expense_document_id!==data.payment_pair_expense_id)
+      return error("Payment match changed or is ambiguous. Reopen Review or continue without pairing.",409);
+  }
   // Compare-and-swap makes repeated approvals return 409 instead of overwriting.
   const updated=await database(principal,"PATCH","document_records",{
     "select":"id",
@@ -6662,7 +6669,13 @@ async function approve(req,principal){
     console.warn("Billy financial reconciliation deferred",String(e?.message||"unavailable").slice(0,100));
     financialLinking="pending";
   }
-  if(!source.parent_document_id&&!["fuel_release","supplier_statement","generic_document"].includes(financialProfile(source))){
+  if(data.payment_pair_expense_id!=null){
+    try{
+      const response=await financialLink(new Request("https://billy.invalid/financial-link",{method:"POST",
+        body:JSON.stringify({expense_document_id:data.payment_pair_expense_id,payment_document_id:source.id})}),principal);
+      financialLinking=response.ok?"linked":"confirmation_pending";
+    }catch{financialLinking="confirmation_pending";}
+  }else if(!source.parent_document_id&&!["fuel_release","supplier_statement","generic_document"].includes(financialProfile(source))){
     try{
       const independent=await reconcileIndependentPayment(principal,source.id);
       if(independent==="linked")financialLinking=independent;
@@ -7130,14 +7143,14 @@ function separatePosTransactionType(doc,regions){
 function financialTransactionStatus(record){
   const raw=String(record?.reviewed_data?.transaction_status||"").trim().toLowerCase();
   if(/^(?:refund|refunded|reversal|reversed|void|voided|cr[ée]dit)$/i.test(String(record?.reviewed_data?.transaction_type||"").trim()))return "failed";
-  if(/^(?:paid|approved|successful|success|completed|accepted|settled|verarbeitung ok|tranzactie aprobata)$/.test(raw.normalize("NFKD").replace(/\p{M}/gu,"").replace(/\s+/g," ")))return "confirmed";
+  if(/^(?:paid|approved|successful|success|completed|accepted|settled|genehmigt|verarbeitung ok|tranzactie aprobata)$/.test(raw.normalize("NFKD").replace(/\p{M}/gu,"").replace(/\s+/g," ")))return "confirmed";
   // DEBIT alone is not evidence of success. Require a reviewed POS receipt,
   // affirmative authorization, verified masked-card evidence and explicit operator confirmation of the debit status.
   const d=record?.reviewed_data||{},meta=record?.review_metadata||{};
   if(record?.state==="approved"&&financialProfile(record)==="payment_slip"&&/^(?:débit|debit)$/.test(raw)&&
     cardPaymentMethod(d.payment_method)&&/^[A-Z0-9]{4,12}$/i.test(String(d.authorization_code||""))&&eligibleCardLast4(record)&&
     (meta.field_provenance||[]).some(p=>p.field_path==="transaction_status"&&p.source==="operator_verified"&&p.action!=="absent"))return "confirmed";
-  if(/^(?:declined|failed|failure|rejected|void|voided|cancelled|canceled|refunded|reversed|reversal)$/.test(raw))return "failed";
+  if(/^(?:declined|abgelehnt|failed|failure|rejected|void|voided|cancelled|canceled|refunded|reversed|reversal)$/.test(raw))return "failed";
   return "unverified";
 }
 function financialCardLast4(record){
@@ -7894,8 +7907,16 @@ function crossPhotoVendorEvidence(expense,payment){
      x.split(/\s+/).length>=2)return "legal_name_variant";
   return null;
 }
-function crossPhotoCandidate(expense,payment){
-  if(!expense||!payment||expense.state!=="approved"||payment.state!=="approved"||
+function pendingPaymentProjection(record,document=record?.extracted_data,normalized=record?.review_metadata?.normalization?.extracted){
+  if(record?.state!=="extracted"||record.parent_document_id||financialProfile(record)!=="payment_slip"||
+    !document||!normalized||record.review_metadata?.reprocess_request||record.review_metadata?.reprocess_audit_pending)return null;
+  // Adapter for the read-only matcher; state deliberately remains extracted.
+  return {...record,reviewed_data:document,review_metadata:{
+    classification:record.review_metadata.classification,normalization:{approved:normalized}}};
+}
+function crossPhotoCandidate(expense,payment,reviewOnly=false){
+  if(!expense||!payment||expense.state!=="approved"||
+     (payment.state!=="approved"&&!(reviewOnly&&payment.state==="extracted"))||
      expense.parent_document_id||payment.parent_document_id||
      financialProfile(payment)!=="payment_slip"||
      ["fuel_release","payment_slip","supplier_statement","generic_document"]
@@ -7926,7 +7947,7 @@ function crossPhotoCandidate(expense,payment){
   const slip=payment.reviewed_data||{};
   // Automatic reconciliation is stricter than a suggestion. The actual
   // transaction must be approved and carry identifiable card/terminal evidence.
-  const automaticEligible=outcome==="confirmed"&&!location.conflict&&expense.created_by===payment.created_by&&
+  const automaticEligible=payment.state==="approved"&&outcome==="confirmed"&&!location.conflict&&expense.created_by===payment.created_by&&
     location.same_city&&location.same_country&&/^\d{4}$/.test(slip.card_last4||"")&&
     /^[A-Z0-9]{4,40}$/i.test(String(slip.transaction_reference||slip.pos_transaction_number||""))&&
     /^[A-Z0-9]{4,12}$/i.test(String(slip.authorization_code||""))&&
@@ -7937,7 +7958,7 @@ function crossPhotoCandidate(expense,payment){
     expense_date:expenseDate,payment_date:paymentDate,date_basis:dates.basis,vendor_basis:vendor,
     automatic_eligible:automaticEligible,
     currency:expenseAmount.currency,amount_minor:expenseAmount.minor,
-    payment_result:outcome==="confirmed"?"confirmed":"unverified",
+    payment_result:payment.state==="approved"&&outcome==="confirmed"?"confirmed":"unverified",
     evidence:{version:"1.3",relation:"separate_uploads",same_photo:false,
       source_hashes_different:true,vendor_exact:vendor==="exact",vendor_basis:vendor,amount_equal:true,
       currency_equal:true,date_equal:expenseDate===paymentDate,date:paymentDate,date_basis:dates.basis,
@@ -7945,7 +7966,7 @@ function crossPhotoCandidate(expense,payment){
       unique_candidate:true,operator_confirmed_relation:false}
   };
 }
-function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[]){
+function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[],reviewOnly=false){
   const usedExpenses=new Set(activeLinks.map(row=>row.expense_document_id));
   const usedPayments=new Set(activeLinks.map(row=>row.payment_document_id));
   const revoked=new Set(revokedLinks.map(row=>
@@ -7956,7 +7977,7 @@ function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[]){
     for(const payment of payments){
       if(usedPayments.has(payment.id))continue;
       if(revoked.has(expense.id+"|"+payment.id))continue;
-      const proposal=crossPhotoCandidate(expense,payment);
+      const proposal=crossPhotoCandidate(expense,payment,reviewOnly);
       if(proposal)possible.push(proposal);
     }
   }
@@ -7977,7 +7998,7 @@ function crossPhotoSuggestions(expenses,payments,activeLinks,revokedLinks=[]){
       return {...row,automatic_eligible:row.automatic_eligible&&!duplicate};
     });
 }
-async function crossPhotoSnapshot(principal){
+async function crossPhotoSnapshot(principal,pending=null){
   const [{rows,partial},proofs,active,revoked,allocations]=await Promise.all([
     assistantRows(principal),financialEvidenceRows(principal),
     database(principal,"GET","billy_financial_links",{
@@ -7997,11 +8018,36 @@ async function crossPhotoSnapshot(principal){
   const today=assistantDay();
   const canonical=financialOperations(rows,proofs.rows,active,today,principal.user_id);
   if(canonical.records_truncated)return {complete:false,suggestions:[]};
-  return {complete:true,
-    suggestions:crossPhotoSuggestions(canonical.canonical,proofs.rows,active,revoked)
+  return {complete:true,expenses:canonical.canonical,
+    suggestions:crossPhotoSuggestions(canonical.canonical,pending?[...proofs.rows,pending]:proofs.rows,active,revoked,Boolean(pending))
       .filter(s=>!allocations.some(a=>a.expense_document_id===s.expense_document_id&&a.method!=="on_account"&&Number(a.amount_minor)>0))
       .map(s=>({...s,automatic_eligible:s.automatic_eligible&&
         !revoked.some(r=>r.expense_document_id===s.expense_document_id||r.payment_document_id===s.payment_document_id)}))};
+}
+async function pendingPaymentSuggestion(principal,record,document,normalized){
+  if(!canReviewIntake(principal))return null;
+  const pending=pendingPaymentProjection(record,document,normalized);
+  if(!pending)return null;
+  const [snapshot,card]=await Promise.all([
+    crossPhotoSnapshot(principal,pending),
+    intakeCardDirectoryMatch(principal,{card_last4:pending.reviewed_data.card_last4,
+      card_source_verified:cardEvidenceStatus(pending.reviewed_data,record.regions_data)==="ai_source_evidence"})
+  ]);
+  const match=snapshot.complete?snapshot.suggestions.find(s=>s.payment_document_id===pending.id):null;
+  if(!match)return {status:snapshot.complete?"no_unique_match":"unavailable",card};
+  const invoice=snapshot.expenses.find(r=>r.id===match.expense_document_id);
+  return {status:"proposed",card,expense_document_id:match.expense_document_id,
+    vendor:match.vendor,amount_minor:match.amount_minor,currency:match.currency,expense_date:match.expense_date,
+    reference:invoice.reviewed_data?.invoice_number||invoice.reviewed_data?.ticket_reference||null,
+    operational_context:linkedExpenseContext(invoice)};
+}
+function linkedExpenseContext(expense){
+  if(expense?.state!=="approved")return null;
+  const registry=expense.review_metadata?.flight_context?.source==="hq_confirmed_operational_inference"?expense.review_metadata.flight_context:null;
+  return {aircraft_registration:assistantValue(expense,"registration")||null,
+    flight_number:assistantValue(expense,"flight")||null,airport:assistantValue(expense,"airport")||null,
+    mission_numbers:registry?.mission_numbers||[],flight_numbers:registry?.flight_numbers||[],scope:registry?.scope||null,
+    route:registry?.route||[],source_document_id:expense.id,source:"linked_approved_expense"};
 }
 // Run after approval regardless of which document arrived first. A record
 // detail POST can also reconcile a historical approved pair without AI.
@@ -8100,12 +8146,7 @@ async function financialLinksFor(principal,recordId){
       transaction_status:financialTransactionStatus(other),
       date:financialDay(other),
       service_date:other?.review_metadata?.normalization?.approved?.values?.service_date||null,
-      operational_context:other?.state==="approved"&&link.payment_document_id===recordId?{
-        aircraft_registration:assistantValue(other,"registration")||null,
-        flight_number:assistantValue(other,"flight")||null,
-        airport:assistantValue(other,"airport")||null,
-        source_document_id:other.id,source:"linked_approved_expense"
-      }:null
+      operational_context:link.payment_document_id===recordId?linkedExpenseContext(other):null
     }};
   });
 }
@@ -8182,8 +8223,9 @@ async function financialLink(req,principal){
       row.payment_document_id===input.payment_document_id)||null;
   }
   if(!proposal)return error("No unique, verifiable payment match is available.",409);
-  if(proposal.owner_id!==principal.user_id)
-    return error("Only the uploading operator may link this payment.",403);
+  if(proposal.owner_id!==principal.user_id&&
+    !(proposal.evidence?.relation==="separate_uploads"&&canReviewIntake(principal)))
+    return error("Only the uploading operator or authorized HQ reviewer may link this payment.",403);
   const rows=await database(principal,"POST","billy_financial_links",{
     select:"id"
   },{
@@ -8785,7 +8827,7 @@ async function financialGet(principal,req){
       try{
         const snapshot=await crossPhotoSnapshot(principal);
         const match=snapshot.complete?snapshot.suggestions.find(s=>
-          (s.owner_id===principal.user_id||(s.automatic_eligible&&canReviewIntake(principal)))&&(s.expense_document_id===id||s.payment_document_id===id)):null;
+          (s.owner_id===principal.user_id||canReviewIntake(principal))&&(s.expense_document_id===id||s.payment_document_id===id)):null;
         if(match)suggested_link={expense_document_id:match.expense_document_id,payment_document_id:match.payment_document_id,
           owner_id:match.owner_id,proof:match};
       }catch{/* Optional cross-upload proposal must never break document viewing. */}
@@ -8833,7 +8875,7 @@ async function financialGet(principal,req){
   });
   const matchSuggestions=incomplete||revoked.length>=500?[]:
     crossPhotoSuggestions(ops.canonical,proofs.rows,links,revoked)
-      .filter(row=>row.owner_id===principal.user_id).slice(0,50)
+      .filter(row=>row.owner_id===principal.user_id||canReviewIntake(principal)).slice(0,50)
       .map(({owner_id,payment_result,evidence,...publicSuggestion})=>publicSuggestion);
   const allocations=await database(principal,"GET","billy_financial_allocations",{
     select:"id,expense_document_id,created_by,method,amount_minor,currency,state,created_at",
@@ -11654,7 +11696,8 @@ async function intakeReviewDetail(principal,id){
       if(issue){issue.suggested_value=value;issue.message=reason;}
     }
   }
-  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,supporting_estimates,receipt_payment_context,receipt_tax_context,operational_shadow,
+  const payment_suggestion=await pendingPaymentSuggestion(principal,record).catch(()=>({status:"unavailable"}));
+  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,supporting_estimates,receipt_payment_context,receipt_tax_context,operational_shadow,payment_suggestion,
     organization_overrides:{aircraft:meta.organization_overrides?.aircraft||null,airport:meta.organization_overrides?.airport||null},
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,

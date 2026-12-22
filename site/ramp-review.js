@@ -607,6 +607,46 @@
         row.append(meta);section.append(row);
       }
     }
+    const paymentSuggestion=result.payment_suggestion;
+    let paymentPairId=null;
+    const paymentFields=["supplier_name","grand_total","currency","issue_date","payment_date","card_last4",
+      "transaction_reference","pos_transaction_number","transaction_status","transaction_type","authorization_code",
+      "aircraft_registration","flight_number","airport_icao","airport","merchant_country","merchant_city"];
+    const paymentEdited=()=>paymentFields.some(k=>String(doc[k]??"").trim()!==String(source[k]??"").trim());
+    if(result.hq_intake===true&&profile==="payment_slip"&&paymentSuggestion){
+      const panel=create("section","ramp-attachment-row ramp-assist");
+      panel.append(create("strong","","Payment pairing"));
+      const status=create("p","ramp-assist-status");
+      status.setAttribute("role","status");panel.append(status);
+      const candidate=paymentSuggestion.status==="proposed";
+      const details=create("div","ramp-assist-values");
+      const op=paymentSuggestion.operational_context||{};
+      if(candidate){
+        const amount=(paymentSuggestion.amount_minor/100).toFixed(2)+" "+paymentSuggestion.currency;
+        details.append(create("p","",[paymentSuggestion.vendor,paymentSuggestion.reference,amount,paymentSuggestion.expense_date].filter(Boolean).join(" · ")));
+        const context=[op.aircraft_registration,op.flight_number||op.flight_numbers?.join(" / "),op.airport,op.mission_numbers?.join(" / ")].filter(Boolean).join(" · ");
+        if(context)details.append(create("p","ramp-assist-inferred","From approved invoice: "+context));
+      }
+      if(paymentSuggestion.card)details.append(create("p","","Card •••• "+paymentSuggestion.card.last4+" · Directory: "+paymentSuggestion.card.holder_label));
+      panel.append(details);
+      const button=create("button","ramp-assist-button","Confirm pairing on approval");
+      button.type="button";
+      button.addEventListener("click",()=>{
+        if(paymentEdited()||approvalStarted||busy)return;
+        paymentPairId=paymentPairId?null:paymentSuggestion.expense_document_id;paint();
+      });
+      if(candidate)panel.append(button,create("p","ramp-assist-note","Compare the originals. The payment slip is evidence, not a second expense. The link is saved only after approval."));
+      relationships.append(panel);
+      attachmentRefresh.push(()=>{
+        const stale=paymentEdited();
+        if(stale)paymentPairId=null;
+        button.disabled=stale||approvalStarted||busy;
+        button.textContent=paymentPairId?"Remove pairing selection":"Confirm pairing on approval";
+        details.hidden=stale;
+        status.textContent=stale?"Evidence edited · pairing requires a fresh review":paymentPairId?"Pairing confirmed for approval":
+          candidate?"Matching approved invoice · confirm explicitly":paymentSuggestion.status==="unavailable"?"Payment matching unavailable":"No unique invoice match · review in Financial after approval";
+      });
+    }
     const operational=result.operational_shadow;
     let operationalDecision=null,operationalSaving=false;
     let registryOverlay={},registryAccept=null,registryClear=null;
@@ -1027,6 +1067,7 @@
     window.BillyReview.canApprove=readyToApprove;
     window.BillyReview.rampAudit=()=>({
       operational_decision:operationalEdited()?null:operationalDecision,
+      payment_pair_expense_id:paymentEdited()?null:paymentPairId,
       ai_recheck_count:0, // No post-confirmation AI review; deferred checks have their own backend audit.
       confidence_engine:{
         version:"1.0",
