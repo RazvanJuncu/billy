@@ -338,3 +338,10 @@ body[data-billy-screen="review"] .formatted-output:has(.ramp-review-workspace){m
 .ramp-assist-button,.ramp-assist-select{font:inherit;font-size:12px;padding:8px 10px;border:1px solid #806da4;border-radius:8px;color:#f1e9ff;background:#352a48;cursor:pointer}
 .ramp-assist-select{max-width:100%;min-width:0}
 .ramp-assist-button:focus-visible,.ramp-assist-select:focus-visible{outline:2px solid #d7baff;outline-offset:2px}
+/* Operational values are visibly distinct from source-verified blue/green. */
+.ramp-registry-suggested,.ramp-registry-confirmed{background:#332548!important;color:#eadbff!important;border:1px solid #9272bc!important}
+.ramp-registry-confirmed{border-color:#d7baff!important}
+.ramp-registry-label{font-size:10px;font-weight:600;letter-spacing:.02em}
+.ramp-registry-value{font-size:11px;font-weight:700}
+.ramp-segment:not(.ramp-lid-field).ramp-registry-suggested,.ramp-segment:not(.ramp-lid-field).ramp-registry-confirmed{width:auto;min-width:65px;flex-direction:column;padding:4px 8px;gap:2px}
+.ramp-registry-detail .ramp-value-caption{color:#d7baff}

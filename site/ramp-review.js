@@ -127,6 +127,21 @@
     else doc[path]=value;
   };
   const substantive=value=>value!==null&&value!==undefined&&String(value).trim()!=="";
+  // An operational overlay is never a transcription or an approval draft edit.
+  function registryFields(context,doc,type,touched,normalized,overrides={}){
+    const fields={};
+    if(!context)return fields;
+    const airport=type==="fuel_release"?"airport":"airport_icao";
+    const candidates={flight_number:context.flight_number,aircraft_registration:context.aircraft_registration,
+      [airport]:context.airport_icao};
+    for(const [path,value] of Object.entries(candidates)){
+      if(!substantive(value)||substantive(doc[path])||touched.has(path)||(substantive(normalized?.[path])&&String(normalized[path])!==String(value)))continue;
+      if(path===airport&&(substantive(doc.airport)||substantive(doc.airport_icao)||(substantive(normalized?.airport_icao)&&normalized.airport_icao!==value)||substantive(overrides.airport)))continue;
+      if(path==="aircraft_registration"&&substantive(overrides.aircraft))continue;
+      fields[path]=value;
+    }
+    return fields;
+  }
   // Source transcription is audit evidence, not an operational value.
   // Keep the registry explicit: optional business fields are NOT exempt.
   const sourceMetadataFields={fuel_release:new Set(["delivered_volume_basis"])};
@@ -594,6 +609,14 @@
     }
     const operational=result.operational_shadow;
     let operationalDecision=null,operationalSaving=false;
+    let registryOverlay={},registryAccept=null,registryClear=null;
+    const inferred=path=>registryOverlay[path];
+    const reviewValue=path=>inferred(path)??valueAt(doc,path);
+    const reviewState=path=>inferred(path)?{level:operationalDecision?"registry-confirmed":"registry-suggested",reason:
+      operationalDecision?"Registry-derived · confirmed for approval, not OCR.":"Registry-derived · suggested, not OCR. Accept explicitly to save on approval."}:state.get(path);
+    const reviewPaths=()=>[...new Set([...paths,...Object.keys(registryOverlay)])];
+    const clearRegistryEditor=()=>{if(selected&&inferred(selected)){selected=null;editMode=false;detail.hidden=true;}};
+
     const operationalFields=["aircraft_registration","flight_number","mission_number","airport","airport_icao","arrival_airport","departure_destination","service_date","delivery_date","issue_date","payment_date","arrival_datetime","departure_datetime","arrival_flight_number","departure_flight_number","arrival_pax","departure_pax","supplier_name","commercial_brand","invoice_issuer"];
     const operationalEdited=()=>!!documentDateOverride||operationalFields.some(k=>String(doc[k]??"").trim()!==String(source[k]??"").trim());
     if(result.hq_intake===true&&profile!=="payment_slip"&&operational?.mode==="assisted"&&operational.version==="0.3"){
@@ -609,7 +632,7 @@
       details.append(detailsBody);
       const actions=create("div","ramp-assist-actions");
       const candidates=operational.candidates||[];
-      let chosen=operational.prefill?0:null,correcting=false,rejected=operational.rejected===true,notice="";
+      let chosen=operational.prefill?0:null,correcting=false,rejected=operational.rejected===true,notice="",prefillDismissed=false;
       const selectable=["strong_candidate","review_candidate","ambiguous"].includes(operational.status);
       const reasons={aircraft:"Aircraft agrees",airport:"Airport agrees",handler:"Handler agrees",movement_date:"Movement date agrees",
         movement_time:"Movement times agree",service_date:"Service date agrees",delivery_date:"Delivery date agrees",
@@ -626,17 +649,30 @@
       select.setAttribute("aria-label","Select operational candidate");
       const empty=create("option","","Choose a candidate");empty.value="";select.append(empty);
       candidates.forEach((c,i)=>{const o=create("option","",describe(c));o.value=String(i);o.disabled=!c.selectable;select.append(o);});
-      select.addEventListener("change",()=>{if(approvalStarted||busy||operationalSaving||operationalEdited())return;chosen=select.value===""?null:Number(select.value);operationalDecision=null;notice="";refresh();});
+      select.addEventListener("change",()=>{if(approvalStarted||busy||operationalSaving||operationalEdited())return;clearRegistryEditor();chosen=select.value===""?null:Number(select.value);operationalDecision=null;notice="";paint();});
       const refresh=()=>{
         const stale=operationalEdited();
-        if(stale){chosen=null;operationalDecision=null;}
+        if(stale){chosen=null;operationalDecision=null;prefillDismissed=true;}
         const active=selectable&&!stale&&!rejected&&!operationalSaving&&!approvalStarted&&!busy;
         const candidate=chosen!==null?candidates[chosen]:["review_candidate","strong_candidate"].includes(operational.status)&&!correcting?candidates[0]:null;
+        const previousOverlay=registryOverlay;
+        registryOverlay=!stale&&!rejected&&!operationalSaving&&candidate?.selectable&&
+          (operationalDecision||(!prefillDismissed&&operational.prefill&&!correcting&&chosen===0))?
+          registryFields(candidate.context,doc,type,touched,normalizedData?.values,result.organization_overrides):{};
+        if(selected&&previousOverlay[selected]!==registryOverlay[selected]&&(previousOverlay[selected]||registryOverlay[selected])){
+          selected=null;editMode=false;detail.hidden=true;
+        }
+        registryAccept=()=>{if(!active||!candidate?.selectable)return;
+          clearRegistryEditor();const index=chosen??0;
+          chosen=index;operationalDecision={action:correcting?"correct":"accept",candidate_index:index,proposal_token:operational.proposal_token,confirmed:true};
+          notice="";paint();
+        };
+        registryClear=()=>{clearRegistryEditor();operationalDecision=null;chosen=null;correcting=false;prefillDismissed=true;notice="";paint();};
         status.textContent=stale?"Saved evidence changed · reopen to recalculate":rejected?"Suggestion rejected · no assignment":
           operationalSaving?"Saving rejection…":operationalDecision?"Confirmed for approval · not yet saved":
           operational.status==="conflicting"?"Conflicting evidence · manual review required":
           operational.status==="ambiguous"?"Multiple candidates · choose explicitly":
-          operational.prefill?"Suggested fields · confirm before approval":
+          operational.prefill&&!prefillDismissed?"Suggested fields · confirm before approval":
           operational.status==="strong_candidate"?"Possible match · confirm explicitly":
           operational.status==="review_candidate"?"Possible match · check before accepting":operational.reason||"No suggestion.";
         if(notice)status.textContent+=" · "+notice;
@@ -662,16 +698,12 @@
         if(active){
           if(correcting||operational.status==="ambiguous"){select.value=chosen===null?"":String(chosen);actions.append(select);}
           if(!operationalDecision&&candidate?.selectable){
-            button(correcting?"Confirm correction":"Accept suggestion",()=>{
-              const index=chosen??0;
-              chosen=index;operationalDecision={action:correcting?"correct":"accept",candidate_index:index,proposal_token:operational.proposal_token,confirmed:true};
-              notice="";refresh();
-            });
+            button(correcting?"Confirm correction":"Accept suggestion",registryAccept);
           }
-          if(!correcting&&candidates.length)button("Correct",()=>{correcting=true;chosen=null;operationalDecision=null;notice="Choose an alternative, or reject and correct source fields if not listed.";refresh();});
-          if(operationalDecision||correcting)button("Clear selection",()=>{operationalDecision=null;chosen=null;correcting=false;notice="";refresh();});
+          if(!correcting&&candidates.length)button("Correct",()=>{clearRegistryEditor();correcting=true;chosen=null;operationalDecision=null;prefillDismissed=true;notice="Choose an alternative, or reject and correct source fields if not listed.";paint();});
+          if(operationalDecision||correcting||Object.keys(registryOverlay).length)button("Clear selection",registryClear);
           if(candidates.length)button("Reject",async()=>{
-            operationalDecision=null;chosen=null;operationalSaving=true;notice="";paint();
+            clearRegistryEditor();operationalDecision=null;chosen=null;prefillDismissed=true;operationalSaving=true;notice="";paint();
             try{
               const response=await fetch(endpoint+"/api/vision/flight-assist-reject",{method:"POST",
                 headers:{"Content-Type":"application/json",...await getHeaders()},
@@ -988,8 +1020,8 @@
       return count;
     };
     // Blue means explicitly verified by the operator; no AI recheck is required.
-    const allResolved=()=>paths.length>0&&(!categoryAllowed||!!reviewedCategory)&&paths.map(path=>state.get(path))
-      .every(entry=>entry.level==="green"||entry.level==="blue");
+    const allResolved=()=>paths.length>0&&(!categoryAllowed||!!reviewedCategory)&&paths.every(path=>{const entry=state.get(path);return entry.level==="green"||entry.level==="blue"||
+        (operationalDecision&&inferred(path)&&["missing_value","missing_critical"].includes(entry.signal));});
     // Preserve all client confirmations only as metadata. They are not OCR confidence.
     const readyToApprove=()=>!busy&&!operationalSaving&&allResolved()&&!groupBlocked;
     window.BillyReview.canApprove=readyToApprove;
@@ -1027,12 +1059,14 @@
     });
     // The Lid is an operational view of the same draft, not a second total.
     const lidTone=path=>{
+      if(inferred(path))return operationalDecision?"registry-confirmed":"registry-suggested";
       const level=state.get(path)?.level;
       if(level==="red"||level==="yellow")return level;
       if(level==="pending")return "yellow";
       return substantive(valueAt(doc,path))?"lid-neutral":"yellow";
     };
     const lidValue=path=>{
+      if(inferred(path))return inferred(path);
       const raw=valueAt(doc,path),f=normalizedData?.fields?.[path];
       return substantive(raw)&&f&&String(raw).trim()===String(f.raw??"").trim()&&
         ["ok","normalized","unchanged"].includes(f.status)&&f.value!=null?f.value:raw;
@@ -1069,11 +1103,12 @@
         button.type="button";button.dataset.lidField=path;
         const display=substantive(value)?String(value):"—";
         button.setAttribute("title",label+": "+display);
-        button.setAttribute("aria-label",label+": "+display+(tone==="lid-neutral"?"":", needs attention"));
+        button.setAttribute("aria-label",label+": "+display+(inferred(path)?", "+reviewState(path).reason:tone==="lid-neutral"?"":", needs attention"));
         button.setAttribute("aria-pressed",String(selected===path||path==="document_date"&&selected==="__lid_document_date"));
         const symbol=window.BillyDocumentsHub?.icon?.(glyph,"ramp-lid-icon")||create("span","ramp-lid-icon",({"Aircraft":"✈","Flights":"↗","Calendar":"▦","Money":"¤"})[glyph]);
         symbol.setAttribute("aria-hidden","true");
         button.append(symbol,create("span","ramp-lid-value",display));
+        if(inferred(path))button.append(create("span","ramp-registry-label",operationalDecision?"Registry ✓":"Registry"));
         if(action)button.addEventListener("click",action);else button.disabled=true;
         lid.append(button);
       }
@@ -1084,8 +1119,8 @@
       jar.replaceChildren();
       paintLid();
       let index=0;
-      for(const path of paths){
-        const item=state.get(path),button=create("button","ramp-segment ramp-"+item.level);
+      for(const path of reviewPaths()){
+        const item=reviewState(path),button=create("button","ramp-segment ramp-"+item.level);
         button.type="button";
         button.setAttribute("aria-label",labelFor(path,type,doc,profile)+": "+
           (item.level==="blue"?"checked by operator":item.level)+". "+item.reason);
@@ -1093,7 +1128,8 @@
         button.setAttribute("aria-pressed",String(selected===path));
         button.dataset.fieldPath=path;
         index++;
-        if(item.level==="blue"){
+        if(inferred(path)){button.append(create("span","ramp-registry-label",labelFor(path,type,doc,profile)),create("span","ramp-registry-value",inferred(path)));}
+        else if(item.level==="blue"){
           const icon=create("span","ramp-segment-check","✓");
           icon.setAttribute("aria-hidden","true");
           button.append(icon);
@@ -1107,7 +1143,7 @@
       progress.hidden=!verificationPending||pending===0;
       progressCopy.textContent="Checking "+pending+" field"+(pending===1?"":"s")+" · Review can continue";
       const needsReview=paths.map(path=>[path,state.get(path)]).filter(([path,value])=>
-        (value.level==="red"||value.level==="yellow")&&!humanReviewed.has(path));
+        (value.level==="red"||value.level==="yellow")&&!humanReviewed.has(path)&&!(operationalDecision&&inferred(path)&&["missing_value","missing_critical"].includes(value.signal)));
       // Each flagged field is explicitly resolved by the operator; no second model call.
       finish.hidden=!readyToApprove();
       finish.disabled=busy;
@@ -1206,7 +1242,7 @@
       const ordered=[...paths.slice(i+1),...paths.slice(0,i+1)];
       const next=ordered.find(path=>{
         const entry=state.get(path);
-        return entry&&(entry.level==="yellow"||entry.level==="red")&&!humanReviewed.has(path);
+        return entry&&(entry.level==="yellow"||entry.level==="red")&&!humanReviewed.has(path)&&!(operationalDecision&&inferred(path)&&["missing_value","missing_critical"].includes(entry.signal));
       });
       if(next){openEditor(next);return;}
       closeEditor();
@@ -1216,8 +1252,23 @@
       }
     }
     function openEditor(path){
-      if(busy||approvalStarted||!state.has(path))return;
+      if(busy||approvalStarted||(!state.has(path)&&!inferred(path)))return;
       selected=path;
+      if(inferred(path)){
+        editMode=false;detail.className="ramp-field-detail ramp-registry-detail";
+        fieldTitle.textContent=labelFor(path,type,doc,profile);
+        currentCaption.textContent=operationalDecision?"REGISTRY · CONFIRMED":"REGISTRY · SUGGESTED";
+        currentCaption.hidden=false;currentValue.hidden=false;currentValue.textContent=reviewValue(path);
+        fieldInput.type="text";fieldInput.value=reviewValue(path);fieldInput.hidden=true;
+        sourceTitle.hidden=true;sourceCrop.hidden=true;cropper?.cancel();sourceCrop.replaceChildren();
+        onlinePanel.hidden=true;onlinePanel.replaceChildren();normalizedHint.hidden=true;calendarMode.hidden=true;
+        reason.hidden=false;reason.textContent=reviewState(path).reason;
+        fieldConfirm.disabled=false;fieldConfirm.textContent=operationalDecision?"Done":"Accept suggestion";
+        fieldEdit.hidden=false;fieldEdit.textContent="Edit source value";fieldNotPresent.hidden=true;
+        inspectOriginal.textContent="View document";detail.hidden=false;paint();
+        detail.scrollIntoView?.({block:"nearest",behavior:"smooth"});return;
+      }
+      currentCaption.textContent="BILLY EXTRACTED";
       fieldEdit.hidden=false;
       const entry=state.get(path);
       const missing=!substantive(valueAt(doc,path));
@@ -1381,6 +1432,10 @@
     });
     fieldEdit.addEventListener("click",()=>{
       if(!selected)return;
+      if(inferred(selected)){
+        // Editing is an explicit source correction, never an implicit acceptance.
+        const path=selected;registryClear?.();openLidField(path);setEditMode(true);return;
+      }
       if(!editMode&&!substantive(valueAt(doc,selected))){
         // Missing fields are a two-choice decision, with no disabled Correct.
         fieldNotPresent.click();
@@ -1407,6 +1462,7 @@
     });
     fieldConfirm.addEventListener("click",()=>{
       if(!selected)return;
+      if(inferred(selected)){if(operationalDecision)closeEditor();else registryAccept?.();return;}
       if(selected==="__lid_document_date"){
         const day=calendarEntry(fieldInput.value);
         if(!day){reason.hidden=false;reason.textContent="Enter a valid calendar date.";fieldInput.focus();return;}

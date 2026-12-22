@@ -121,6 +121,14 @@ function getApprovedSpreadsheetData(){
     .map(([key,label])=>({key,label,value:
       key==="aircraft_registration"?displayRegistration(draft[key],canonical):
       Object.prototype.hasOwnProperty.call(canonicalValues,key)?canonicalValues[key]:draft[key]}));
+  const op=typeof approvalResult!=="undefined"?approvalResult?.review_metadata?.flight_context:null;
+  if(op?.source==="hq_confirmed_operational_inference"){
+    const rows=[["scope","Operational scope",op.scope],["aircraft_registration","Aircraft",op.aircraft_registration],
+      ["airport_icao","Airport",op.airport_icao],["flight_number","Flight",op.flight_numbers?.join(" / ")],
+      ["mission_number","Mission",op.mission_numbers?.join(" / ")],["service_date","Movement date",op.service_date],
+      ["route","Route",op.route?.map(l=>l.from+" → "+l.to).join(" / ")]];
+    for(const [key,label,value] of rows)if(value)details.push({key:"registry_"+key,label:label+" (confirmed registry)",value});
+  }
   // Free-text notes are part of the approved extraction, not disposable extras.
   if(Array.isArray(draft.notes))draft.notes.forEach((value,index)=>{
     if(value!==null&&value!==undefined&&String(value).trim()!=="")
@@ -189,6 +197,7 @@ function exportJSON(){
     classification:approvalResult?.review_metadata?.classification||auditMeta?.classification||null,
     category_review:approvalResult?.review_metadata?.category_review||null,document:draft,original_extraction:original,
     normalized_data:approvalResult?.normalized_data||null,
+    operational_context:approvalResult?.review_metadata?.flight_context||null,
     semantic_corrections:auditMeta?.semantic_corrections||[],
     fleet_assessment:auditMeta?.fleet_assessment||null,
     confidence_arbitration:auditMeta?.confidence_arbitration||null,

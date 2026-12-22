@@ -6827,6 +6827,12 @@ function airportResolution(record){
   }
   // An unknown explicit reading must never be replaced by a billing-company inference.
   if(base.status!=="missing")return {status:"needs_review",icao:null,evidence};
+  const confirmed=record.state==="approved"&&meta.flight_context?.source==="hq_confirmed_operational_inference"?meta.flight_context:null;
+  if(confirmed?.airport_icao){
+    if(operator&&operator!==confirmed.airport_icao)return {status:"conflict",icao:null,evidence};
+    const registry=catalog.resolve(confirmed.airport_icao);
+    if(registry.status==="resolved")return identity(registry.airport,"hq_confirmed_operational_inference",evidence);
+  }
   const match=catalog.resolve(operator);
   if(match.status==="resolved")return identity(match.airport,"verified_airport_operator",evidence);
   return {status:"unresolved",icao:null,evidence};
@@ -6876,7 +6882,7 @@ function organizationMissing(record,directory){
   const aviation=AVIATION_ORGANIZATION_PROFILES.has(profile);
   const missing=[];
   const aircraft=String(overrides.aircraft||normalized.aircraft_registration||
-    doc.aircraft_registration||"").toUpperCase().trim().replace(/^YR\s+/,"YR-");
+    doc.aircraft_registration||(metadata.flight_context?.source==="hq_confirmed_operational_inference"?metadata.flight_context.aircraft_registration:null)||"").toUpperCase().trim().replace(/^YR\s+/,"YR-");
   const airportEvidence=airportResolution(record);
   const airport=airportEvidence.status==="resolved"?airportEvidence.icao:null;
   const service=String(overrides.service||metadata.classification?.expense_category||"").trim().toLowerCase();
@@ -9503,8 +9509,9 @@ function assistantValue(record,key){
   const meta=record.review_metadata||{},doc=record.reviewed_data||{};
   const norm=meta.normalization?.approved?.values||{};
   const over=meta.organization_overrides||{};
+  const confirmed=record.state==="approved"&&meta.flight_context?.source==="hq_confirmed_operational_inference"?meta.flight_context:null;
   if(key==="registration")
-    return assistantRegistration(over.aircraft||norm.aircraft_registration||doc.aircraft_registration);
+    return assistantRegistration(over.aircraft||norm.aircraft_registration||doc.aircraft_registration||confirmed?.aircraft_registration);
   if(key==="vendor")return String(over.vendor||doc.supplier_name||
     doc.property_name||doc.operator_name||"").trim();
   if(key==="airport"){
@@ -9512,9 +9519,9 @@ function assistantValue(record,key){
       const resolution=airportResolution(record);
       return resolution.status==="resolved"?resolution.key:"";
     }
-    return String(over.airport||norm.airport_icao||doc.airport_icao||doc.airport||"").toUpperCase().trim();
+    return String(over.airport||norm.airport_icao||doc.airport_icao||doc.airport||confirmed?.airport_icao||"").toUpperCase().trim();
   }
-  if(key==="flight")return String(norm.flight_number||doc.flight_number||"").toUpperCase().trim();
+  if(key==="flight")return String(norm.flight_number||doc.flight_number||confirmed?.flight_number||"").toUpperCase().trim();
   if(key==="category")return String(over.service||meta.classification?.expense_category||"").toLowerCase();
   return "";
 }
@@ -11648,6 +11655,7 @@ async function intakeReviewDetail(principal,id){
     }
   }
   const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,supporting_estimates,receipt_payment_context,receipt_tax_context,operational_shadow,
+    organization_overrides:{aircraft:meta.organization_overrides?.aircraft||null,airport:meta.organization_overrides?.airport||null},
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
     invoice:record.document_type==="invoice"?familyEffectiveDocument(record,familyResolution):null,

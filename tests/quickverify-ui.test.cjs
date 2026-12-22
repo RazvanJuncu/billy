@@ -45,7 +45,7 @@ function fakeDocument(){
     const el={
       tagName:tag.toUpperCase(),className:"",children:[],parentNode:null,
       hidden:false,disabled:false,value:"",textContent:"",dataset:{},attrs:{},style:{},
-      listeners:new Map(),
+      listeners:new Map(),classList:{toggle(){}},
       append(...children){for(const child of children)this.appendChild(child);},
       appendChild(child){
         if(child.parentNode){
@@ -115,6 +115,7 @@ function simulate(options={}){
   if(options.attachedPayment)Object.assign(copied,{card_last4:"1234",issue_date:"02/12/2026",payment_date:"02/12/2026",transaction_time:"09:47:40",authorization_code:"123456",currency:"EUR"});
   if(options.missing)copied[options.missing]=null;
   if(options.lid)Object.assign(copied,{aircraft_registration:null,flight_number:null});
+  if(options.operational)Object.assign(copied,{aircraft_registration:"YR-TST",flight_number:null,airport_icao:null,service_date:"2026-01-02",...options.operationalSource});
   if(options.reviewPlan)copied.issue_date="09.11.2026";
   const rawRegion=(path,clarity)=>({
     field_path:path,visual_clarity:clarity,page:1,box_2d:[100,200,150,390],
@@ -170,6 +171,11 @@ function simulate(options={}){
     validation_warnings:[],translation:null,
     ...(options.reviewPlan?{review_verification:{date_paths:["issue_date"],entity_paths:[]},extraction_id:"test"}:{})
   };
+  if(options.operational)Object.assign(result,{hq_intake:true,extraction_id:"test",classification:{profile:"handling_invoice",expense_category:"handling"},
+    operational_shadow:{mode:"assisted",version:"0.3",status:"strong_candidate",prefill:true,proposal_token:"test-token",candidates:[
+      {scope:"turnaround",selectable:true,context:{aircraft_registration:"YR-TST",flight_number:"TST101",flight_numbers:["TST101"],mission_numbers:["M1"],airport_icao:"LOWW",route:[]}},
+      {scope:"leg",selectable:true,context:{aircraft_registration:"YR-TST",flight_number:"TST102",flight_numbers:["TST102"],mission_numbers:["M2"],airport_icao:"LOWW",route:[]}}
+    ]}});
   if(options.attachedPayment){
     Object.assign(result,{hq_intake:true,extraction_id:"receipt",parent_document_id:"invoice",classification:{profile:"payment_slip",expense_category:"handling"},
       normalized_data:{issues:[{field_path:"issue_date"},{field_path:"payment_date"}]},
@@ -644,4 +650,69 @@ test("Jar Lid uses the same reviewed grand total and never maintains a second am
   assert.equal(sourceDraft.grand_total,"42.00");
   assert.equal(find("ramp-lid").children[3].children[1].textContent,"42.00 USD");
   assert.ok(find("ramp-lid").children[3].className.includes("ramp-lid-neutral"));
+});
+
+function assistButton(dom,label){return dom.root.querySelectorAll(".ramp-assist-button").find(x=>x.textContent===label);}
+function lidField(dom,path){return dom.root.querySelectorAll(".ramp-lid-field").find(x=>x.dataset.lidField===path);}
+test("Registry flight and airport render in normal tiles and editors, acceptance preserves source draft",()=>{
+  const {window,find,segment,dom,sourceDraft}=simulate({operational:true});
+  assert.equal(lidField(dom,"flight_number").children[1].textContent,"TST101");
+  assert.match(lidField(dom,"flight_number").className,/registry-suggested/);
+  assert.equal(window.BillyReview.rampAudit().operational_decision,null);
+  lidField(dom,"flight_number").click();
+  assert.equal(find("ramp-current-value").textContent,"TST101");
+  assert.equal(find("ramp-field-input").value,"TST101");
+  assert.match(find("ramp-value-caption").textContent,/REGISTRY/);
+  find("ramp-confirm").click();
+  assert.match(lidField(dom,"flight_number").className,/registry-confirmed/);
+  assert.equal(window.BillyReview.rampAudit().operational_decision.candidate_index,0);
+  lidField(dom,"flight_number").click();
+  assert.equal(find("ramp-current-value").textContent,"TST101");
+  assert.match(find("ramp-value-caption").textContent,/CONFIRMED/);
+  segment("airport_icao").click();
+  assert.equal(find("ramp-current-value").textContent,"LOWW");
+  assert.equal(sourceDraft.flight_number,null);assert.equal(sourceDraft.airport_icao,null);
+  assert.equal(window.BillyReview.rampAudit().manual_confirmations.length,0);
+});
+test("Clear and alternative correction replace only the operational overlay",()=>{
+  const {window,dom,sourceDraft}=simulate({operational:true});
+  assistButton(dom,"Accept suggestion").click();
+  assistButton(dom,"Clear selection").click();
+  assert.equal(lidField(dom,"flight_number").children[1].textContent,"—");
+  assert.equal(window.BillyReview.rampAudit().operational_decision,null);
+  assistButton(dom,"Correct").click();
+  const select=dom.root.querySelector(".ramp-assist-select");select.value="1";select.dispatchEvent({type:"change"});
+  assistButton(dom,"Confirm correction").click();
+  assert.equal(lidField(dom,"flight_number").children[1].textContent,"TST102");
+  assert.equal(window.BillyReview.rampAudit().operational_decision.action,"correct");
+  assert.equal(sourceDraft.flight_number,null);
+});
+test("Changing genuine source evidence invalidates the accepted proposal and removes inferred values",()=>{
+  const {window,dom,find,sourceDraft}=simulate({operational:true});
+  assistButton(dom,"Accept suggestion").click();
+  lidField(dom,"aircraft_registration").click();
+  find("ramp-edit").click();find("ramp-field-input").value="YR-NEW";find("ramp-confirm").click();
+  assert.equal(sourceDraft.aircraft_registration,"YR-NEW");
+  assert.equal(window.BillyReview.rampAudit().operational_decision,null);
+  assert.equal(lidField(dom,"flight_number").children[1].textContent,"—");
+  assert.match(find("ramp-assist-status").textContent,/evidence changed/);
+});
+test("Reject removes overlay and never submits source fields",async()=>{
+  let requests=[];
+  const {window,dom,sourceDraft,find}=simulate({operational:true,fetch:async(url,params)=>{requests.push([url,JSON.parse(params.body)]);return {ok:true,json:async()=>({saved:true})};}});
+  assistButton(dom,"Accept suggestion").click();
+  assert.equal(requests.length,0);
+  assistButton(dom,"Reject").click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(requests.length,1);assert.match(requests[0][0],/flight-assist-reject$/);
+  assert.equal(sourceDraft.flight_number,null);
+  assert.equal(window.BillyReview.rampAudit().operational_decision,null);
+  assert.equal(lidField(dom,"flight_number").children[1].textContent,"—");
+  assert.match(find("ramp-assist-status").textContent,/rejected/);
+});
+test("Source readings take precedence over a registry overlay",()=>{
+  const {dom,sourceDraft}=simulate({operational:true,operationalSource:{flight_number:"TST101",airport_icao:"LOWW"}});
+  assistButton(dom,"Accept suggestion").click();
+  assert.doesNotMatch(lidField(dom,"flight_number").className,/registry/);
+  assert.equal(sourceDraft.flight_number,"TST101");assert.equal(sourceDraft.airport_icao,"LOWW");
 });

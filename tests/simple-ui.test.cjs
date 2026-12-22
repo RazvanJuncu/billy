@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.12-operational-assist/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.13-assisted-fields/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -214,11 +214,11 @@ test("Uploaded archive opens a saved-document preview instead of downloading JSO
   assert.match(preview,/aria-modal/);
   assert.match(preview,/Original PDF\/photo is not archived/);
   assert.match(preview,/function exportJSON\(record\)/);
-  assert.match(preview,/addField\(brief,"Aircraft"/);
-  assert.match(preview,/addField\(brief,"Airport"/);
+  assert.match(preview,/addField\(brief,sourceAircraft\?"Aircraft"/);
+  assert.match(preview,/addField\(brief,confirmed\?\.airport_icao/);
   assert.match(preview,/document\.createElement\(tag\)/);
   assert.match(index,/Fuel:\['path:M4 21V6/);
-  assert.match(html,/document-preview\.js\?v=1\.5\.11-document-date/);
+  assert.match(html,/document-preview\.js\?v=1\.5\.12-assisted-fields/);
   assert.match(read("site/sw.js"),/document-preview\.js/);
 });
 
@@ -349,7 +349,7 @@ test("Flight grouping uses explicit identifiers and cannot infer flights from up
   assert.ok(source.includes('flight?.key||family.root.__billyDocument.flight?.referenceKey||"__unlinked__"'));
   assert.ok(source.includes("Flight number known · Flight link unconfirmed"));
   assert.ok(source.includes('key==="__unlinked__"?"Unassigned"'));
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.12-operational-assist/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.13-assisted-fields/);
 
   const root={__billyRecordId:"root",__billyParentId:null};
   const slip={__billyRecordId:"slip",__billyParentId:"root"};
