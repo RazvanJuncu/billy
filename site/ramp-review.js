@@ -1075,7 +1075,7 @@
       return count;
     };
     // Blue means explicitly verified by the operator; no AI recheck is required.
-    const allResolved=()=>paths.length>0&&(!treatmentRequired||!!financialTreatment)&&(!categoryAllowed||!!reviewedCategory)&&paths.every(path=>{const entry=state.get(path);return entry.level==="green"||entry.level==="blue"||
+    const allResolved=()=>paths.length>0&&(!treatmentRequired||!!financialTreatment)&&(!categoryAllowed||!!reviewedCategory)&&(financialTreatment!=="standalone_expense"||reviewedCategory!=="unknown")&&paths.every(path=>{const entry=state.get(path);return entry.level==="green"||entry.level==="blue"||
         (operationalDecision&&inferred(path)&&["missing_value","missing_critical"].includes(entry.signal));});
     // Preserve all client confirmations only as metadata. They are not OCR confidence.
     const readyToApprove=()=>!busy&&!operationalSaving&&allResolved()&&!groupBlocked;

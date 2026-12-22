@@ -338,8 +338,10 @@ function render(result,endpoint,authHeaders,sourceFile=null){
  // Operator approval stores the document's reviewed values, not training crops.
  approveButton=node("button","review-approve","Approve document");
  approveButton.type="button";approveButton.disabled=false;
+ let distinctResolution=null,distinctResolutionSnapshot=null;
  async function submitReview(){
    if(approved)return;
+   if(distinctResolutionSnapshot!==JSON.stringify(draft))distinctResolution=null;
    // Ramp verification flow is a mandatory gate when active.
    if(typeof window.BillyReview?.canApprove==="function"&&!window.BillyReview.canApprove())return;
    approveButton.disabled=true;
@@ -352,6 +354,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
          extraction_id:extractId,document_type:documentType,document:draft,confirmed:true,
          operational_decision:window.BillyReview?.rampAudit?.()?.operational_decision,
          payment_pair_expense_id:window.BillyReview?.rampAudit?.()?.payment_pair_expense_id,
+         ...(distinctResolution?{pos_distinct_resolution:distinctResolution}:{}),
          financial_treatment:window.BillyReview?.rampAudit?.()?.financial_treatment,
          reviewed_category:window.BillyReview?.rampAudit?.()?.reviewed_category,
           organization_document_date:window.BillyReview?.rampAudit?.()?.organization_document_date,
@@ -361,7 +364,17 @@ function render(result,endpoint,authHeaders,sourceFile=null){
        })
      });
      const resultBody=await response.json();
-     if(!response.ok)throw Error(resultBody.detail||"Approval was not saved");
+     if(!response.ok){
+       distinctResolution=null;
+       if(resultBody.code==="pos_reconciliation_required"&&resultBody.candidates?.length){
+         const list=resultBody.candidates.map(c=>[c.vendor,c.date,c.reference,c.id].filter(Boolean).join(" · ")).join("\n");
+         if(window.confirm("Possible overlapping expenses:\n"+list+"\n\nOnly continue if you have compared the originals and ALL listed records are genuinely distinct expenses. Otherwise cancel and reconcile in Archive.")){
+           const reason=window.prompt("Record why these are separate expenses (required audit):");
+           if(reason&&reason.trim().length>=5){distinctResolution={record_ids:resultBody.candidates.map(c=>c.id),reason};distinctResolutionSnapshot=JSON.stringify(draft);}
+         }
+       }
+       throw Error(distinctResolution?"Distinct expense confirmation recorded for retry. Click Approve again to save it.":resultBody.detail||"Approval was not saved");
+     }
      approved=true;approvalResult=resultBody;
      if(resultBody.financial_linking==="confirmation_pending")window.alert("Document approved, but the selected link could not be saved. Open Financial → Payments to review the match.");
      if(resultBody.review_metadata?.classification)classification=resultBody.review_metadata.classification;

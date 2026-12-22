@@ -88,3 +88,12 @@ do $$ begin
  exception when others then if sqlerrm<>'POS_RECONCILIATION_REQUIRED' then raise; end if;
  end;
 end $$;
+-- HQ compares the surviving separate transaction and approves the invoice.
+update public.document_records set state='approved',review_metadata=jsonb_set(review_metadata,'{pos_distinct_resolution}',
+ jsonb_build_object('source','hq_confirmed_distinct','actor_id','00000000-0000-0000-0000-000000000002',
+ 'reason','Different verified transaction reference','record_ids',jsonb_build_array('00000000-0000-0000-0000-000000000011')))
+where id='00000000-0000-0000-0000-000000000012';
+do $$ begin
+ if (select count(*) from public.document_records where state='approved' and review_metadata#>>'{financial_treatment,kind}'='standalone_expense')<>1 then raise exception 'Separate expense disappeared'; end if;
+ if not exists(select from public.billy_financial_review_events where updated_fields=array['pos_distinct_resolution']) then raise exception 'Missing distinct expense audit'; end if;
+end $$;

@@ -4395,7 +4395,11 @@ async function database(principal,method,path,query,body,prefer="return=represen
     body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
   if(!response.ok){
     const failure=await response.json().catch(()=>null);
-    if(failure?.message==="POS_RECONCILIATION_REQUIRED")throw Error("POS_RECONCILIATION_REQUIRED");
+    if(failure?.message==="POS_RECONCILIATION_REQUIRED"){
+      const conflict=Error("POS_RECONCILIATION_REQUIRED");
+      try{conflict.pos_candidates=JSON.parse(failure.details);}catch{}
+      throw conflict;
+    }
     throw Error("Could not save or read the Billy review record.");
   }
   return await response.json();
@@ -6653,8 +6657,18 @@ async function approve(req,principal){
     if(suggestion?.status!=="proposed"||suggestion.expense_document_id!==data.payment_pair_expense_id)
       return error("Payment match changed or is ambiguous. Reopen Review or continue without pairing.",409);
   }
+  if(data.pos_distinct_resolution!==undefined){
+    const claim=data.pos_distinct_resolution;
+    if(!intakeAccess||!canReviewIntake(principal)||!Array.isArray(claim?.record_ids)||
+      !claim.record_ids.length||claim.record_ids.length>100||claim.record_ids.some(id=>!UUID_FORMAT.test(id))||
+      typeof claim.reason!=="string"||claim.reason.trim().length<5||claim.reason.length>500)
+      return error("Explicit HQ confirmation of distinct expenses is required.",400);
+    reviewMetadata.pos_distinct_resolution={source:"hq_confirmed_distinct",actor_id:principal.user_id,
+      recorded_at:new Date().toISOString(),record_ids:[...new Set(claim.record_ids)],reason:claim.reason.trim()};
+  }
   // Compare-and-swap makes repeated approvals return 409 instead of overwriting.
-  const updated=await database(principal,"PATCH","document_records",{
+  let updated;
+  try{updated=await database(principal,"PATCH","document_records",{
     "select":"id",
     "id":"eq."+source.id,"organization_id":"eq."+principal.organization_id,
     "created_by":"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),"state":"eq.extracted",
@@ -6663,7 +6677,11 @@ async function approve(req,principal){
     state:"approved",reviewed_data:checked,validation_warnings:warnings,
     review_metadata:reviewMetadata,
     approved_at:new Date().toISOString(),approved_by:principal.user_id
-  });
+  });}catch(e){
+    if(e?.message==="POS_RECONCILIATION_REQUIRED")return json({detail:"Possible duplicate expense. Reconcile matching receipts in Archive, or explicitly confirm distinct expenses after comparing originals.",
+      code:"pos_reconciliation_required",...(intakeAccess&&canReviewIntake(principal)&&Array.isArray(e.pos_candidates)?{candidates:e.pos_candidates}:{})},409);
+    throw e;
+  }
   if(!Array.isArray(updated)||updated.length!==1)return error("Approval state changed. Reopen the document to check its saved status.",409);
   await saveCrossCheckAudit(principal,source.id,"approved",approvalEvidence,crossContext.report);
   // Registration is based on the FINAL approved reading, never raw extraction.
