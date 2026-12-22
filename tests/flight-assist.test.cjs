@@ -120,7 +120,7 @@ test("rejection persists in scoped pending metadata and suppresses future prefil
 });
 test("only explicit pending HQ approval can commit context, separate from approved OCR and provenance",()=>{
  assert.match(edge,/if\(data\.operational_decision!=null\)/);
- assert.match(edge,/!intakeAccess\|\|!flightAssistEligible\(source\)/);
+ assert.match(edge,/!intakeAccess\|\|!flightAssistEligible\(standaloneSelection\?/);
  assert.match(edge,/flightAssistEdited\(source.extracted_data,checked,organizationDate\)/);
  assert.match(edge,/flightAssistDecision\(proposal,data.operational_decision,principal.user_id\)/);
  assert.match(edge,/state:"approved",reviewed_data:checked,validation_warnings:warnings,\s*review_metadata:reviewMetadata/);

@@ -178,7 +178,7 @@
     const rows=selectedExpenses(data);
     if(!rows.length)return null;
     const columns=["group","document_id","vendor","aircraft","airport","category",
-      "sender","document_date","profile","amount","currency","fuel_litres","fuel_tonnes"];
+      "sender","document_date","profile","amount","currency","fuel_litres","fuel_tonnes","financial_treatment"];
     const output=[columns.map(csvCell).join(",")];
     for(const row of rows){
       const values=[namedGroup(row,selection),row.id,row.vendor,row.aircraft,row.airport,
@@ -186,7 +186,7 @@
         Number.isSafeInteger(row.amount_minor)?(row.amount_minor/100).toFixed(2):"",
         row.currency,
         typeof row.fuel_litres==="number"?row.fuel_litres:"",
-        typeof row.fuel_tonnes==="number"?row.fuel_tonnes:""];
+        typeof row.fuel_tonnes==="number"?row.fuel_tonnes:"",row.financial_treatment||""];
       output.push(values.map(csvCell).join(","));
     }
     return "\uFEFF"+output.join("\r\n")+"\r\n";

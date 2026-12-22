@@ -4393,7 +4393,15 @@ async function database(principal,method,path,query,body,prefer="return=represen
     headers:{"apikey":principal.secret,"Authorization":"Bearer "+principal.secret,
       "Content-Type":"application/json","Prefer":prefer},
     body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
-  if(!response.ok)throw Error("Could not save or read the Billy review record.");
+  if(!response.ok){
+    const failure=await response.json().catch(()=>null);
+    if(failure?.message==="POS_RECONCILIATION_REQUIRED"){
+      const conflict=Error("POS_RECONCILIATION_REQUIRED");
+      try{conflict.pos_candidates=JSON.parse(failure.details);}catch{}
+      throw conflict;
+    }
+    throw Error("Could not save or read the Billy review record.");
+  }
   return await response.json();
 }
 // Billy External Double-Check 1.0: an autonomous, best-effort sidecar.
@@ -6403,6 +6411,18 @@ async function approve(req,principal){
   if(source.state!=="extracted")return json({detail:"This document was already approved. Reopen it to finish archival; no new edits were saved.",code:"already_approved",approval_id:source.id},409);
   let categoryMetadata;
   try{categoryMetadata=reviewedCategoryMetadata(source,data.reviewed_category);}catch{return error("Invalid reviewed expense category.",400);}
+  const standaloneSelection=data.financial_treatment==="standalone_expense";
+  const posRoot=financialProfile(source)==="payment_slip"&&!source.parent_document_id;
+  if(data.financial_treatment!==undefined&&(!posRoot||!canReviewIntake(principal)||
+    !["standalone_expense","payment_evidence"].includes(data.financial_treatment)))
+    return error("Financial treatment requires authorized HQ review of an independent POS slip.",403);
+  if(posRoot&&intakeAccess&&!data.financial_treatment)
+    return error("Select the financial treatment before approval.",400);
+  if(standaloneSelection&&financialTransactionStatus({...source,reviewed_data:checked})==="failed")return error("Failed or reversed POS transactions cannot be posted as expenses.",409);
+  if(standaloneSelection&&(!data.reviewed_category||!ORGANIZATION_SERVICES.includes(data.reviewed_category)||data.payment_pair_expense_id!=null))
+    return error("Choose a verified expense category and remove any payment pairing.",400);
+  if(data.financial_treatment)categoryMetadata.financial_treatment={
+    kind:data.financial_treatment,source:"hq_confirmed",actor_id:principal.user_id,recorded_at:new Date().toISOString()};
   if(intakeAccess&&!source.parent_document_id){
     const group=await intakeGroupContext(principal,intakeAccess.job,source);
     if(group&&!group.ready)return error("Finish processing or resolve attention on attached documents before approving the parent.",409);
@@ -6596,12 +6616,12 @@ async function approve(req,principal){
   if(stale)return error("A previously corroborated field needs verification after changes. Review "+stale.field_path+".",409);
   let operationalMetadata={};
   if(data.operational_decision!=null){
-    if(!intakeAccess||!flightAssistEligible(source)||data.operational_decision.action==="reject")
+    if(!intakeAccess||!flightAssistEligible(standaloneSelection?{...source,review_metadata:{...source.review_metadata,...categoryMetadata}}:source)||data.operational_decision.action==="reject")
       return error("Operational assignments require pending HQ review.",409);
     if(flightAssistEdited(source.extracted_data,checked,organizationDate))
       return error("Document evidence changed. Remove the suggestion or reopen Review.",409);
     try{
-      const proposal=await flightAssistProposal(source,await loadFlightShadowLegs(principal));
+      const proposal=await flightAssistProposal(standaloneSelection?{...source,review_metadata:{...source.review_metadata,...categoryMetadata}}:source,await loadFlightShadowLegs(principal));
       const decision=flightAssistDecision(proposal,data.operational_decision,principal.user_id);
       const history=source.review_metadata?.operational_decisions||[];
       if(history.length>=100)throw Error("Operational history limit reached.");
@@ -6637,8 +6657,18 @@ async function approve(req,principal){
     if(suggestion?.status!=="proposed"||suggestion.expense_document_id!==data.payment_pair_expense_id)
       return error("Payment match changed or is ambiguous. Reopen Review or continue without pairing.",409);
   }
+  if(data.pos_distinct_resolution!==undefined){
+    const claim=data.pos_distinct_resolution;
+    if(!intakeAccess||!canReviewIntake(principal)||!Array.isArray(claim?.record_ids)||
+      !claim.record_ids.length||claim.record_ids.length>100||claim.record_ids.some(id=>!UUID_FORMAT.test(id))||
+      typeof claim.reason!=="string"||claim.reason.trim().length<5||claim.reason.length>500)
+      return error("Explicit HQ confirmation of distinct expenses is required.",400);
+    reviewMetadata.pos_distinct_resolution={source:"hq_confirmed_distinct",actor_id:principal.user_id,
+      recorded_at:new Date().toISOString(),record_ids:[...new Set(claim.record_ids)],reason:claim.reason.trim()};
+  }
   // Compare-and-swap makes repeated approvals return 409 instead of overwriting.
-  const updated=await database(principal,"PATCH","document_records",{
+  let updated;
+  try{updated=await database(principal,"PATCH","document_records",{
     "select":"id",
     "id":"eq."+source.id,"organization_id":"eq."+principal.organization_id,
     "created_by":"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),"state":"eq.extracted",
@@ -6647,7 +6677,11 @@ async function approve(req,principal){
     state:"approved",reviewed_data:checked,validation_warnings:warnings,
     review_metadata:reviewMetadata,
     approved_at:new Date().toISOString(),approved_by:principal.user_id
-  });
+  });}catch(e){
+    if(e?.message==="POS_RECONCILIATION_REQUIRED")return json({detail:"Possible duplicate expense. Reconcile matching receipts in Archive, or explicitly confirm distinct expenses after comparing originals.",
+      code:"pos_reconciliation_required",...(intakeAccess&&canReviewIntake(principal)&&Array.isArray(e.pos_candidates)?{candidates:e.pos_candidates}:{})},409);
+    throw e;
+  }
   if(!Array.isArray(updated)||updated.length!==1)return error("Approval state changed. Reopen the document to check its saved status.",409);
   await saveCrossCheckAudit(principal,source.id,"approved",approvalEvidence,crossContext.report);
   // Registration is based on the FINAL approved reading, never raw extraction.
@@ -7160,7 +7194,7 @@ function financialCardLast4(record){
 function samePhotoCandidate(expense,payment){
   if(!expense||!payment||expense.state!=="approved"||payment.state!=="approved"||
     expense.parent_document_id||payment.parent_document_id!==expense.id||
-    financialProfile(payment)!=="payment_slip"||
+    (financialProfile(payment)!=="payment_slip"||(payment.review_metadata?.financial_treatment?.kind==="standalone_expense"))||
     ["payment_slip","supplier_statement","generic_document","fuel_release"].includes(financialProfile(expense)))
     return null;
   const a=assistantMoney(expense),b=assistantMoney(payment);
@@ -7178,7 +7212,7 @@ function samePhotoCandidate(expense,payment){
 }
 function photoBatchCandidate(expense,payment){
   if(!expense||!payment||expense.id===payment.id||expense.parent_document_id||payment.parent_document_id||
-    expense.state!=="approved"||payment.state!=="approved"||financialProfile(payment)!=="payment_slip"||
+    expense.state!=="approved"||payment.state!=="approved"||(financialProfile(payment)!=="payment_slip"||(payment.review_metadata?.financial_treatment?.kind==="standalone_expense"))||
     ["payment_slip","supplier_statement","generic_document","fuel_release"].includes(financialProfile(expense)))return null;
   const a=assistantMoney(expense),b=assistantMoney(payment);
   if(!a||!b||a.currency!==b.currency||a.minor!==b.minor||a.minor<=0)return null;
@@ -7200,7 +7234,7 @@ function photoBatchCandidate(expense,payment){
 function sharedTicketPaymentCandidate(rows){
   if(!Array.isArray(rows)||rows.length<3||rows.length>4||
      rows.some(r=>r.state!=="approved"||r.parent_document_id))return null;
-  const slips=rows.filter(r=>financialProfile(r)==="payment_slip");
+  const slips=rows.filter(r=>financialProfile(r)==="payment_slip"&&r.review_metadata?.financial_treatment?.kind!=="standalone_expense");
   const tickets=rows.filter(r=>financialProfile(r)==="public_transport_ticket");
   if(slips.length!==1||tickets.length!==rows.length-1)return null;
   const payment=slips[0],money=assistantMoney(payment),day=financialDay(payment);
@@ -7253,7 +7287,7 @@ function validatePhotoRelationships(raw,count){
 function contextualPhotoProof(expense,payment,assessment){
   if(assessment?.status!=="linked"||assessment.kind!=="payment_for"||
     expense?.state!=="approved"||payment?.state!=="approved"||expense.id===payment.id||
-    expense.parent_document_id||payment.parent_document_id||financialProfile(payment)!=="payment_slip"||
+    expense.parent_document_id||payment.parent_document_id||(financialProfile(payment)!=="payment_slip"||(payment.review_metadata?.financial_treatment?.kind==="standalone_expense"))||
     ["payment_slip","supplier_statement","generic_document","fuel_release","unknown",""].includes(financialProfile(expense)))return null;
   const a=assistantMoney(expense),b=assistantMoney(payment);
   if(!a||!b||a.currency!==b.currency||a.minor<=0||b.minor<a.minor||
@@ -7448,7 +7482,7 @@ function financialTrend(rows,day){
   const seen=new Set(),grouped=new Map();let excluded=0,undated=0;
   for(const rec of rows){
     if(rec.parent_document_id||rec.state!=="approved"||
-      ["fuel_release","payment_slip","supplier_statement","generic_document"].includes(financialProfile(rec)))
+      (["fuel_release","payment_slip","supplier_statement","generic_document"].includes(financialProfile(rec))&&!(rec.review_metadata?.financial_treatment?.kind==="standalone_expense")))
       continue;
     const money=assistantMoney(rec);
     if(!money)continue;
@@ -7474,7 +7508,7 @@ function financialTrend(rows,day){
 }
 
 // Financial Operations P1.1/P1.2: full approved ledger plus an actionable,
-// explicit exception queue. No POS is counted as a standalone expense.
+// explicit exception queue. Only HQ-confirmed independent POS slips count as expenses.
 // The same exact-source approved fingerprint governs the timeline and ledger.
 function financialOperations(roots,evidence,links,today,viewerId=null){
   const excludedProfiles=new Set(["fuel_release","payment_slip","supplier_statement","generic_document"]);
@@ -7509,7 +7543,7 @@ function financialOperations(roots,evidence,links,today,viewerId=null){
   };
   for(const record of roots){
     if(record.parent_document_id||record.state!=="approved"||
-       excludedProfiles.has(financialProfile(record)))continue;
+       (excludedProfiles.has(financialProfile(record))&&!(record.review_metadata?.financial_treatment?.kind==="standalone_expense"))||byProof.has(record.id))continue;
     const key=financialFingerprint(record)||"record:"+record.id;
     const previous=byFingerprint.get(key);
     if(!previous||preferred(record,previous))byFingerprint.set(key,record);
@@ -7517,7 +7551,7 @@ function financialOperations(roots,evidence,links,today,viewerId=null){
   const canonical=[...byFingerprint.values()];
   const excludedDuplicates=roots.filter(r=>
     r.state==="approved"&&!r.parent_document_id&&
-    !excludedProfiles.has(financialProfile(r))).length-canonical.length;
+    (!excludedProfiles.has(financialProfile(r))||(r.review_metadata?.financial_treatment?.kind==="standalone_expense"))&&!byProof.has(r.id)).length-canonical.length;
   const ledger=[],attention=[],counts={
     expenses:canonical.length,priced:0,missing_amount:0,missing_currency:0,
     missing_date:0,no_payment_proof:0,unmatched_payments:0,
@@ -7548,11 +7582,11 @@ function financialOperations(roots,evidence,links,today,viewerId=null){
     // Four visible digits alone do NOT prove payment.
     const bill_card_evidence=printedCardPayment(doc);
     const bill_card_last4=eligibleCardLast4(rec);
-    const payment_state=paymentLinks.some(x=>x.payment_result==="confirmed")?
+    const payment_state=(rec.review_metadata?.financial_treatment?.kind==="standalone_expense")&&financialTransactionStatus(rec)==="confirmed"?"payment_confirmed":paymentLinks.some(x=>x.payment_result==="confirmed")?
       "payment_confirmed":paymentLinks.length?"payment_linked":"no_payment_proof";
-    if(!paymentLinks.length)counts.no_payment_proof++;
+    if(!paymentLinks.length&&payment_state==="no_payment_proof")counts.no_payment_proof++;
     const record={
-      id:rec.id,profile:financialProfile(rec),
+      id:rec.id,profile:financialProfile(rec),financial_treatment:rec.review_metadata?.financial_treatment?.kind||null,
       vendor:assistantValue(rec,"vendor")||"Unassigned",
       aircraft:assistantValue(rec,"registration")||null,
       airport:assistantValue(rec,"airport")||null,
@@ -7581,8 +7615,9 @@ function financialOperations(roots,evidence,links,today,viewerId=null){
       amount_minor:money?.minor??null,currency:money?.currency??(
         typeof currency==="string"&&ISO_CURRENCIES.has(currency)?currency:null),
       payment_state,linked_payment_count:paymentLinks.length,
+      standalone_payment_confirmed:rec.review_metadata?.financial_treatment?.kind==="standalone_expense"&&payment_state==="payment_confirmed",
       bill_card_evidence,bill_card_last4:bill_card_evidence?bill_card_last4:null,
-      issues,can_review:rec.created_by===viewerId,
+      issues,can_review:rec.created_by===viewerId&&rec.review_metadata?.financial_treatment?.kind!=="standalone_expense",
       original_available:Boolean(rec.original_storage_key),
       operator_override_fields:Object.keys(overrides).filter(k=>
         ["grand_total","currency","issue_date"].includes(k))
@@ -7595,12 +7630,12 @@ function financialOperations(roots,evidence,links,today,viewerId=null){
       can_review:record.can_review
     });
   }
-  // Payment evidence is never an expense, even if it has a numerical total.
+  // Payment evidence is never an expense; confirmed standalone POS slips are separate.
   // An unmatched slip means no *linked proof*, never that money was not paid.
   const seenSlips=new Set();
   for(const slip of evidence){
     if(slip.state!=="approved"||financialProfile(slip)!=="payment_slip"||
-       byProof.has(slip.id))continue;
+       byProof.has(slip.id)||(slip.review_metadata?.financial_treatment?.kind==="standalone_expense"))continue;
     const proofKey=financialFingerprint(slip)||"payment:"+slip.id;
     if(seenSlips.has(proofKey))continue;
     seenSlips.add(proofKey);
@@ -7675,13 +7710,13 @@ function financialIntegrityReport(operations,proofs,activeLinks,audit,partial){
       "No dated, priced expenses were available to validate.",
     mismatches.length);
   const misplaced=canonical.filter(rec=>rec.parent_document_id||
-    rec.state!=="approved"||["fuel_release","payment_slip","supplier_statement","generic_document"]
-      .includes(financialProfile(rec)));
+    rec.state!=="approved"||(["fuel_release","payment_slip","supplier_statement","generic_document"]
+      .includes(financialProfile(rec))&&!(rec.review_metadata?.financial_treatment?.kind==="standalone_expense")));
   add("expense_vs_proof","Expense / payment separation",
     partial?"incomplete":misplaced.length?"fail":"pass",
     partial?"Cannot confirm that all documents were considered.":
       misplaced.length?"A payment or non-expense is included as an expense.":
-      "Payment slips, fuel releases and nested documents are excluded from spending totals.",
+      "Payment evidence, fuel releases and nested documents are excluded from spending totals.",
     misplaced.length);
   let linkFaults=0,unverifiedLinks=0;
   const groupedProofs=new Map();
@@ -7918,7 +7953,7 @@ function crossPhotoCandidate(expense,payment,reviewOnly=false){
   if(!expense||!payment||expense.state!=="approved"||
      (payment.state!=="approved"&&!(reviewOnly&&payment.state==="extracted"))||
      expense.parent_document_id||payment.parent_document_id||
-     financialProfile(payment)!=="payment_slip"||
+     (financialProfile(payment)!=="payment_slip"||(payment.review_metadata?.financial_treatment?.kind==="standalone_expense"))||
      ["fuel_release","payment_slip","supplier_statement","generic_document"]
        .includes(financialProfile(expense)))return null;
   const leftHash=String(expense.source_sha256||"").toLowerCase();
@@ -8083,6 +8118,19 @@ async function financialReview(req,principal){
   try{const raw=await req.text();if(raw.length>1100)throw Error("Too large");
     data=JSON.parse(raw);}
   catch{return error("Invalid financial review request.",400);}
+  if(data?.financial_treatment!==undefined){
+    if(!canReviewIntake(principal)||!UUID_FORMAT.test(data.record_id||"")||
+      !["standalone_expense","payment_evidence"].includes(data.financial_treatment)||
+      typeof data.reason!=="string"||data.reason.trim().length<5||data.reason.length>500||
+      (data.financial_treatment==="standalone_expense"&&!ORGANIZATION_SERVICES.includes(data.category)))
+      return error("Authorized HQ treatment, category and correction reason required.",400);
+    try{
+      const result=await database(principal,"POST","rpc/billy_correct_pos_treatment",{},{
+        p_org:principal.organization_id,p_actor:principal.user_id,p_record:data.record_id,
+        p_kind:data.financial_treatment,p_category:data.category||null,p_reason:data.reason});
+      return result?.saved?json(result):error("Treatment could not be saved.",409);
+    }catch{return error("Treatment conflicts with existing invoice or payment evidence. Reconcile first.",409);}
+  }
   if(!data||typeof data!=="object"||Array.isArray(data)||
     !UUID_FORMAT.test(data.record_id||"")||
     !data.values||typeof data.values!=="object"||Array.isArray(data.values)||
@@ -8257,9 +8305,10 @@ function financialCoverage(ledger,links,allocations){
   return ledger.map(expense=>{
     const proof=byExpenseLinks.get(expense.id)||[];
     const reported=byExpenseManual.get(expense.id)||[];
-    const proof_minor=proof.reduce((sum,row)=>sum+Number(row.amount_minor||0),0);
+    const selfProof=expense.standalone_payment_confirmed===true&&Number.isSafeInteger(expense.amount_minor)?expense.amount_minor:0;
+    const proof_minor=proof.reduce((sum,row)=>sum+Number(row.amount_minor||0),selfProof);
     const confirmed_proof_minor=proof.reduce((sum,row)=>
-      sum+(row.payment_result==="confirmed"?Number(row.amount_minor||0):0),0);
+      sum+(row.payment_result==="confirmed"?Number(row.amount_minor||0):0),selfProof);
     const reported_minor=reported.reduce((sum,row)=>
       sum+(row.method==="on_account"?0:Number(row.amount_minor||0)),0);
     const amount=Number.isSafeInteger(expense.amount_minor)&&expense.amount_minor>0?
@@ -8691,7 +8740,7 @@ function financialRelationshipIntelligence(roots,proofs,links,allocations,ops,re
   const physicalParents=new Set(proofs.filter(p=>p.state==="approved"&&p.parent_document_id).map(p=>p.parent_document_id));
   const fingerprints=new Set(proofs.filter(p=>linkedProofs.has(p.id)).map(financialFingerprint).filter(Boolean));
   const eligible=p=>p?.state==="approved"&&!p.parent_document_id&&
-    financialProfile(p)==="payment_slip"&&!linkedProofs.has(p.id)&&
+    financialProfile(p)==="payment_slip"&&!(p.review_metadata?.financial_treatment?.kind==="standalone_expense")&&!linkedProofs.has(p.id)&&
     !fingerprints.has(financialFingerprint(p))&&financialTransactionStatus(p)!=="failed";
   const amountKey=r=>{const m=assistantMoney(r);return m&&m.minor>0?m.currency+":"+m.minor:"";};
   const expenseBuckets=new Map();
@@ -8846,7 +8895,7 @@ async function financialGet(principal,req){
     }catch{/* Existing financial review remains usable. */}
     let shared_payment_proposal=null;
     if(!links.length){try{shared_payment_proposal=await sharedTicketPaymentFor(principal,id);}catch{/* Optional proposal must never break existing payment review. */}}
-    return json({links,invoice_request,shared_payment_proposal,photo_relationships,suggested_link:suggested_link?{
+    return json({links,invoice_request,shared_payment_proposal,photo_relationships,can_correct_pos_treatment:canReviewIntake(principal),suggested_link:suggested_link?{
       expense_document_id:suggested_link.expense_document_id,
       payment_document_id:suggested_link.payment_document_id,
       currency:suggested_link.proof.currency,
@@ -9167,7 +9216,7 @@ async function listRecords(principal,req) {
   for(const [p,g] of sharedGroups){
     const payment=familyRecords.get(p),tickets=g.expenses.map(id=>familyRecords.get(id));
     const money=assistantMoney(payment||{});
-    if(payment?.state!=="approved"||payment.parent_document_id||financialProfile(payment)!=="payment_slip"||
+    if(payment?.state!=="approved"||payment.parent_document_id||(financialProfile(payment)!=="payment_slip"||(payment.review_metadata?.financial_treatment?.kind==="standalone_expense"))||
        !money||tickets.some(t=>t?.state!=="approved"||t.parent_document_id||financialProfile(t)!=="public_transport_ticket")||
        g.links.some(l=>l.currency!==money.currency||assistantMoney(familyRecords.get(l.expense_document_id))?.minor!==l.amount_minor)||
        g.links.reduce((n,l)=>n+l.amount_minor,0)!==money.minor){sharedGroups.delete(p);continue;}
@@ -9191,7 +9240,7 @@ async function listRecords(principal,req) {
       ...(collectionStates&&invoiceRequestEligible(record)?{invoice_collection_state:collectionStates.get(record.id)||"unassessed"}:{}),
       ...(supportParent?{supporting_parent_id:supportParent}:{}),
       ...(financialParents.has(record.id)?{financial_parent_id:financialParents.get(record.id)}:{}),
-      ...(record.state==="approved"&&financialProfile(record)==="payment_slip"&&!record.parent_document_id&&
+      ...(record.state==="approved"&&financialProfile(record)==="payment_slip"&&!(record.review_metadata?.financial_treatment?.kind==="standalone_expense")&&!record.parent_document_id&&
         checkedPaymentIds.has(record.id)&&!activePaymentIds.has(record.id)&&!duplicateById.get(record.id)?.is_duplicate?
         {payment_matching_state:"unmatched"}:{}),
       ...(sharedParents.has(record.id)?{financial_group_parent_id:sharedParents.get(record.id)}:{}),
@@ -9636,7 +9685,7 @@ function assistantAggregate(rows,filter,partial){
     if(vendor)vendors.add(vendor);
     if(flight)flights.add(flight);
     if(category)categories.add(category);
-    const isExpense=!["fuel_release","payment_slip","supplier_statement","generic_document"].includes(profile);
+    const isExpense=!["fuel_release","payment_slip","supplier_statement","generic_document"].includes(profile)||(profile==="payment_slip"&&rec.review_metadata?.financial_treatment?.kind==="standalone_expense");
     const money=isExpense?assistantMoney(rec):null;
     if(!money){unpriced++;continue;}
     priced++;
@@ -9894,7 +9943,7 @@ function piggyAnalyticsExpenses(records){
   for(const rec of records){
     const profile=financialProfile(rec);
     if(rec.state!=="approved"||rec.parent_document_id||
-      ["fuel_release","payment_slip","supplier_statement","generic_document"].includes(profile))
+      (["fuel_release","payment_slip","supplier_statement","generic_document"].includes(profile)&&!(rec.review_metadata?.financial_treatment?.kind==="standalone_expense")))
       continue;
     const fingerprint=financialFingerprint(rec);
     if(fingerprint&&seen.has(fingerprint)){excluded++;continue;}
@@ -11635,7 +11684,7 @@ async function intakeReviewDetail(principal,id){
     loadCrossCheckAudit(principal,id),
     intakeGroupContext(principal,job,record),
     intakeSupportingEstimates(principal,job,record).catch(()=>[]),
-    flightShadowReview(principal,record)
+    flightShadowReview(principal,financialProfile(record)==="payment_slip"&&!record.parent_document_id?{...record,review_metadata:{...record.review_metadata,financial_treatment:{kind:"standalone_expense"}}}:record)
   ]);
   const receipt_payment_context=await intakeReceiptPhotoContext(principal,job,record).catch(()=>null);
   const receipt_tax_context=record.document_type==="invoice"?receiptTaxContext(record.extracted_data,record.regions_data||[]):null;
@@ -12098,7 +12147,7 @@ function flightShadowEvidence(record){
   return {profile,day,day_source,day_strength,aircraft:reg,aircraft_source:overrideReg?"operator_context":"document",mission:/^[A-Z0-9-]{1,32}$/.test(explicitMission)?explicitMission:null,assignment_conflicts,flight:number("flight_number"),arrival_number:number("arrival_flight_number"),departure_number:number("departure_flight_number"),
     airport:airport.status==="resolved"?airport.icao:null,airport_source:airport.source||null,arrival_origin:route("arrival_airport"),departure_destination:route("departure_destination"),airport_conflict:["conflict","needs_review"].includes(airport.status),handlers,arrival_time,departure_time,
     arrival_pax:pax("arrival_pax"),departure_pax:pax("departure_pax"),
-    blocked:profile==="payment_slip"?"Payment slip: match via its expense, not independently.":m.reprocess_request||m.reprocess_audit_pending?"Reprocessing in progress.":null};
+    blocked:profile==="payment_slip"&&m.financial_treatment?.kind!=="standalone_expense"?"Payment slip: match via its expense, not independently.":m.reprocess_request||m.reprocess_audit_pending?"Reprocessing in progress.":null};
 }
 async function flightAssistReject(req,principal){
   if(!canReviewIntake(principal)||!await intakeEnabled(principal))return error("HQ reviewer access required.",403);
@@ -12175,7 +12224,7 @@ function flightAssistConflict(record,candidate,context){
 function flightAssistEligible(record){
   const m=record.review_metadata||{};
   return record.state==="extracted"&&m.intake_submission_id===record.id&&
-    !["payment_slip","supplier_statement","generic_document","unknown"].includes(m.classification?.profile||"unknown")&&
+    (!["payment_slip","supplier_statement","generic_document","unknown"].includes(m.classification?.profile||"unknown")||(m.classification?.profile==="payment_slip"&&m.financial_treatment?.kind==="standalone_expense"&&!record.parent_document_id))&&
     !m.flight_context&&!m.flight_link&&!m.reprocess_request&&!m.reprocess_audit_pending;
 }
 async function flightAssistProposal(record,legs){
@@ -12299,6 +12348,7 @@ async function handleVisionRequest(req){
       return req.method==="POST"?await uploadOriginal(req,principal):await downloadOriginal(req,principal);
     return await listRecords(principal,req);
   }catch(e){
+    if(e?.message==="POS_RECONCILIATION_REQUIRED")return error("Possible duplicate standalone POS expense. Reconcile the approved receipt before approving the invoice.",409);
     console.error("Billy Vision backend error:",e instanceof Error?e.message:"unknown");
     return error("Billy Vision is temporarily unavailable. Check the server logs.",503);
   }

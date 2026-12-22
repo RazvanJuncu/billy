@@ -325,6 +325,39 @@
           }
           if(overlay!==shade)return;
           financial.replaceChildren();
+          if(record.review_metadata?.classification?.profile==="payment_slip"&&!record.parent_document_id){
+            const row=node("div","billy-preview-financial-row");
+            const copy=node("div","billy-preview-financial-copy");
+            const current=record.review_metadata?.financial_treatment?.kind||"payment_evidence";
+            copy.append(node("strong","","Financial treatment"),node("small","",current==="standalone_expense"?"Standalone expense":"Payment evidence"));
+            row.append(copy);
+            if(payload.can_correct_pos_treatment){
+              const controls=node("div","billy-preview-financial-actions");
+              const select=node("select","billy-preview-financial-action");
+              for(const [key,label] of [["standalone_expense","Standalone expense"],["payment_evidence","Payment evidence"]]){
+                const o=node("option","",label);o.value=key;select.append(o);
+              }
+              select.value=current;
+              const cat=node("select","billy-preview-financial-action");
+              for(const key of ["fuel","handling","taxi","public_transport","city_tax","catering","hotel","pax_gifts","parking","crew_expenses","aircraft_supplies","other"]){
+                const o=node("option","",key.replaceAll("_"," "));o.value=key;cat.append(o);
+              }
+              cat.value=record.review_metadata.classification.expense_category||"other";
+              const save=node("button","billy-preview-financial-action","Correct treatment");
+              save.type="button";save.addEventListener("click",async()=>{
+                const reason=window.prompt("Reason for this financial correction (audit required):");
+                if(!reason||reason.trim().length<5)return;
+                save.disabled=true;
+                try{
+                  const r=await fetch(api+"/api/vision/financial-review",{method:"POST",headers:{"Content-Type":"application/json",...headers},body:JSON.stringify({record_id:record.id,financial_treatment:select.value,category:cat.value,reason})});
+                  const result=await r.json();if(!r.ok||!result.saved)throw Error(result.detail||"Correction failed");
+                  window.dispatchEvent(new CustomEvent("billy:financial-links-changed"));
+                  copy.append(node("small","","Saved. Close and reopen the document to refresh."));
+                }catch(e){copy.append(node("small","",e.message));}finally{save.disabled=false;}
+              });controls.append(select,cat,save);row.append(controls);
+            }
+            financial.append(row);
+          }
           const request=payload.invoice_request;
           if(request&&request.state!=="unavailable"){
             const strip=node("div","billy-preview-financial-row");
