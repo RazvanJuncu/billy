@@ -14,21 +14,33 @@ const leg=(id,mission,from,to,obt,ibt,number="TST101")=>({id,mission_number:miss
  operational_data:{status:"COMPLETED",actual_date:"2026-01-02",actual_obt:obt,actual_ibt:ibt,actual_departure_icao:from,actual_arrival_icao:to}});
 const a=leg("a","M1","LRBS","LOWW","08:00","10:00"),b=leg("b","M1","LOWW","LIRQ","13:00","14:00");
 const principal={role:"reviewer",organization_id:"test-org",user_id:"test-reviewer"};
-function harness(record=fixture(),rows=[a,b]){
+function harness(record=fixture(),rows=[a,b],approval=false){
   const calls=[];
-  const h=vm.createContext({crypto,TextEncoder,TextDecoder,Intl,Date,console,URL,Response,Request,Headers,Deno:{serve(){},env:{get(){return "";}}}});
+  const h=vm.createContext({approvalTest:approval,crypto,TextEncoder,TextDecoder,Intl,Date,console,URL,Response,Request,Headers,Deno:{serve(){},env:{get(){return "";}}}});
   vm.runInContext(airport,h);
   const source=edge.replace('import "./airport-intelligence.js";','');
   vm.runInContext(source+`
     database=async(p,m,t,q,body)=>globalThis.mockDb(p,m,t,q,body);
     intakeEnabled=async()=>true;
     intakeReviewAccess=async(p,id)=>globalThis.mockAccess(p,id);
-    globalThis.api={flightAssistProposal,flightShadowReview,flightAssistDecision,flightAssistReject,flightShadowLegs,flightAssistEdited,flightAssistEligible,flightAssistRevision};
+    if(globalThis.approvalTest){
+      intakeGroupContext=async()=>null;
+      intakeFuelSequenceYearConflict=async()=>null;
+      intakeFamilyResolution=async()=>null;
+      loadCrossCheckAudit=async()=>({evidence:[],report:{checks:[],promotions:[]}});
+      saveCrossCheckAudit=async()=>{};
+      autoRegisterApprovedVendor=async()=>"skipped";
+      reconcileSamePhoto=async()=>"skipped";
+      reconcilePhotoBatch=async()=>null;
+      reconcileIndependentPayment=async()=>"skipped";
+      archiveStagedIntake=async()=>({ok:true});
+    }
+    globalThis.api={approve,assistantValue,airportResolution,flightAssistProposal,flightShadowReview,flightAssistDecision,flightAssistReject,flightShadowLegs,flightAssistEdited,flightAssistEligible,flightAssistRevision};
   `,h);
-  h.mockAccess=(p,id)=>p.organization_id===record.organization_id&&id===record.id?{record}:null;
+  h.mockAccess=(p,id)=>p.organization_id===record.organization_id&&id===record.id?{record,job:{created_by:record.created_by}}:null;
   h.mockDb=async(p,m,t,q,body)=>{
     calls.push({p,m,t,q,body});
-    if(m==="GET"){assert.equal(q.organization_id,"eq."+record.organization_id);return rows;}
+    if(m==="GET"){assert.equal(q.organization_id,"eq."+record.organization_id);return t==="document_records"?[]:rows;}
     assert.equal(t,"document_records");
     assert.equal(q.organization_id,"eq."+record.organization_id);
     assert.equal(q.created_by,"eq."+record.created_by);
@@ -36,7 +48,7 @@ function harness(record=fixture(),rows=[a,b]){
     if(record.state!=="extracted")return [];
     const rev=record.review_metadata.operational_revision;
     if(q["review_metadata->>operational_revision"]!==(rev?"eq."+rev:"is.null"))return [];
-    record.review_metadata=body.review_metadata;
+    Object.assign(record,body);
     return [{id:record.id}];
   };
   return {...h.api,calls,record,rows};
@@ -128,4 +140,49 @@ test("archive groups confirmed turnaround separately from individual leg and pre
  const x=info(record);assert.equal(x.flight.key,"turnaround:a|b");assert.equal(x.flight.scope,"turnaround");
  assert.equal(info({...record,review_metadata:{...record.review_metadata,flight_context:plain(p.candidates[1].context)}}).flight.scope,"leg");
  assert.equal(record.reviewed_data.flight_number,undefined);
+});
+
+test("Approved operational context is used by archive and downstream reporting without rewriting OCR",async()=>{
+ const h=harness(),p=await h.flightShadowReview(principal,h.record);
+ const context=plain(p.candidates[0].context);
+ const record={...h.record,state:"approved",reviewed_data:{...h.record.extracted_data,airport_icao:null},review_metadata:{...h.record.review_metadata,flight_context:context}};
+ assert.equal(h.assistantValue(record,"flight"),"TST101");
+ assert.equal(h.airportResolution(record).source,"hq_confirmed_operational_inference");
+ assert.equal(h.assistantValue(record,"airport"),"LOWW");
+ assert.equal(h.assistantValue({...record,state:"extracted"},"flight"),"");
+ const raw={...record,reviewed_data:{...record.reviewed_data,flight_number:"TST999",airport_icao:"LIRQ"}};
+ assert.equal(h.assistantValue(raw,"flight"),"TST999");assert.equal(h.airportResolution(raw).icao,"LIRQ");
+ assert.equal(record.reviewed_data.flight_number,undefined);
+});
+test("Approved CSV render includes separately labelled confirmed registry fields and preserves multi-mission identity",()=>{
+ const review=fs.readFileSync("site/vision-review.js","utf8");
+ const start=review.indexOf("function escapeCell(value)"),end=review.indexOf("function auditChanges()");
+ const draft={flight_number:null,airport_icao:null,lines:[]};
+ const context={approved:true,draft,documentType:"invoice",fieldKeys:[["flight_number","Flight"],["airport_icao","Airport"]],lineKeys:[],
+   approvalResult:{review_metadata:{flight_context:{source:"hq_confirmed_operational_inference",scope:"turnaround",flight_numbers:["TST101","TST102"],mission_numbers:["M1","M2"],airport_icao:"LOWW",route:[]}}},
+   download(text){this.csv=text;}};
+ vm.runInNewContext(review.slice(start,end)+"\nvar report=getApprovedSpreadsheetData();exportCSV();",context);
+ assert.equal(context.report.details.find(r=>r.key==="registry_flight_number").value,"TST101 / TST102");
+ assert.equal(context.report.details.find(r=>r.key==="registry_mission_number").value,"M1 / M2");
+ assert.equal(context.report.details.find(r=>r.key==="registry_airport_icao").value,"LOWW");
+ assert.equal(draft.flight_number,null);assert.equal(draft.airport_icao,null);
+});
+
+test("Actual approve handler commits a confirmed context atomically while leaving extracted and reviewed flight absent",async()=>{
+ const r=fixture({supplier_name:"Synthetic FBO",invoice_number:"TEST-1",currency:"EUR",grand_total:"10",lines:[],notes:[]});
+ r.id="00000000-0000-4000-8000-000000000001";r.review_metadata.intake_submission_id=r.id;
+ r.regions_data=r.regions_data.filter(x=>!["notes","lines"].includes(x.field_path));
+ const h=harness(r,[a,b],true),p=await h.flightShadowReview(principal,r);
+ const request=document=>({json:async()=>({extraction_id:r.id,document_type:"invoice",document,confirmed:true,manual_confirmations:["aircraft_registration"],operational_decision:claim(p)})});
+ assert.equal(p.prefill,true);
+ assert.equal(h.calls.filter(c=>c.m==="PATCH").length,0);
+ const stale=await h.approve(request({...r.extracted_data,aircraft_registration:"YR-NEW"}),principal);
+ assert.equal(stale.status,409);assert.equal(r.state,"extracted");
+ const res=await h.approve(request(r.extracted_data),principal);
+ assert.equal(res.status,200,JSON.stringify(await res.clone().json()));
+ assert.equal(r.state,"approved");
+ assert.equal(r.review_metadata.flight_context.flight_number,"TST101");
+ assert.equal(r.review_metadata.flight_context.source,"hq_confirmed_operational_inference");
+ assert.equal(r.reviewed_data.flight_number,null);assert.equal(r.extracted_data.flight_number,undefined);
+ assert.equal(h.calls.filter(c=>c.m==="PATCH").length,1);
 });

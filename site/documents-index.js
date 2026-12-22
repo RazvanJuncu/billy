@@ -216,10 +216,11 @@
     const aircraft=registration(text(overrides.aircraft)||value(norm,"aircraft_registration")||value(d,"aircraft_registration")||text(m.flight_context?.aircraft_registration));
     const category=(text(overrides.service)||text(classification.expense_category)).toLowerCase();
     const profile=text(classification.profile);
-    const airport=text(overrides.airport)||value(norm,"airport_icao")||value(d,"airport_icao","airport");
+    const confirmed=record.state==="approved"&&m.flight_context?.source==="hq_confirmed_operational_inference"?m.flight_context:null;
+    const airport=text(overrides.airport)||value(norm,"airport_icao")||value(d,"airport_icao","airport")||text(confirmed?.airport_icao);
     const result=record.airport_resolution;
     const local=airportCatalog()?.record(record);
-    const rawIdentity=result?.status==="resolved"?(result.airport||airportCatalog()?.resolve(result.key||result.icao)?.airport):result?null:local?.airport;
+    const rawIdentity=result?.status==="resolved"?(result.airport||airportCatalog()?.resolve(result.key||result.icao)?.airport):result?null:local?.airport||(local?.status==="missing"?airportCatalog()?.resolve(confirmed?.airport_icao)?.airport:null);
     const identity=rawIdentity?{...rawIdentity,name:cleanAirportName(rawIdentity.name)}:null;
     const airportStatus=result?.status||local?.status||"";
     const airportKey=identity?.key||(airportStatus==="conflict"||airportStatus==="ambiguous"||airportStatus==="needs_review"?"Airport needs review":cleanAirportName(airport).toUpperCase()||"Unassigned");
@@ -235,7 +236,7 @@
     const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight,service});
     const search=[typeLabel,service,value(d,"ticket_reference"),value(d,"invoice_number","release_number","flight_number"),value(d,"service_reference"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
-      flight.number,flight.date,flight.from,flight.to,flight.mission,flight.route,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
+      flight.number,confirmed?.flight_numbers?.join(" "),flight.date,flight.from,flight.to,flight.mission,flight.route,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
       identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
     return {aircraft:aircraft||"Unassigned",service,airport:airportKey,airportIdentity:identity||null,
       vendor:vendor||"Unassigned",title,typeLabel,icon:archiveIcon(record,service),date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),

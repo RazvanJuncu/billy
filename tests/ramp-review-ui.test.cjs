@@ -468,7 +468,7 @@ test("Both consecutive POS date confirmations update the submitted draft even wi
   const ctx={window:{BillyReview:api},doc,type:"invoice",profile:"payment_slip",
     normalizationIssues:[{field_path:"issue_date"},{field_path:"payment_date"}],normalizedData:{fields:{}},
     valueAt:(d,p)=>d[p],substantive:v=>v!==null&&v!==undefined&&String(v).trim()!=="",
-    selected:"issue_date",editMode:true,fieldInput:input,reason,feedback:{},
+    selected:"issue_date",editMode:true,fieldInput:input,reason,feedback:{},inferred:()=>null,
     fleetAssessment:null,humanReviewed,state,localInput:p=>p==="issue_date"?firstHidden:null,
     markChanged:(p,v)=>{doc[p]=v;humanReviewed.delete(p);},nextAttention:p=>{advanced.push(p);},
     fieldConfirm:{addEventListener:(event,fn)=>{ctx.confirm=fn;}},

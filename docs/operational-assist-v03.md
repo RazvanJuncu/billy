@@ -20,3 +20,11 @@ The monthly shadow audit remains read-only. Pending HQ review now returns an ass
 6. Confirm payment slips have no independent assignment and historical approved records remain unchanged.
 
 Manual assignment to an unlisted registry leg is not offered in this version. That is intentionally not an automatic fallback: choose only a server-generated candidate or leave the context unassigned for manual review.
+
+## v0.3.1 — Assisted fields
+
+The regular Jar and Lid show registry-derived aircraft, flight and service-airport values when those source fields are missing and the candidate is eligible. A strong unique proposal can preview these values; a weaker or alternate candidate needs explicit confirmation. Purple tiles and the registry-labelled editor distinguish them from source verification. Clearing or rejecting removes the overlay; editing matching evidence drops the proposal. Editing a registry field as source data first clears the operational choice.
+
+The overlay never changes OCR, normalization, or the submitted document draft. Approval sends the original reviewed values and the existing explicit decision token separately; the server recomputes context and commits it atomically. Approved preview, archive grouping and CSV/JSON reports consume confirmed context, labelled separately from the extracted fields. A multi-mission turnaround retains its mission list, leg identities and individual callsigns. No migration or backfill is required.
+
+The import adapter checks explicit UTC OBT/IBT headers; matcher comparisons convert UTC to the station's configured local timezone. This is not a new inference about printed timestamps.

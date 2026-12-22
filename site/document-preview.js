@@ -538,15 +538,24 @@
       })();
     }
     const brief=node("dl","billy-preview-primary");
-    addField(brief,"Aircraft",norm.aircraft_registration||doc.aircraft_registration);
-    addField(brief,"Airport",
+    const confirmed=record.state==="approved"&&record.review_metadata?.flight_context?.source==="hq_confirmed_operational_inference"?record.review_metadata.flight_context:null;
+    const sourceAircraft=norm.aircraft_registration||doc.aircraft_registration;
+    addField(brief,sourceAircraft?"Aircraft":"Aircraft (registry)",sourceAircraft||confirmed?.aircraft_registration);
+    const sourceAirport=record.review_metadata?.organization_overrides?.airport||norm.airport_icao||doc.airport_icao||doc.airport;
+    addField(brief,confirmed?.airport_icao&&(!sourceAirport||record.airport_resolution?.source==="hq_confirmed_operational_inference")?"Airport (registry)":"Airport",
       record.airport_resolution?.status==="resolved" ? record.airport_resolution.icao :
-      (record.review_metadata?.organization_overrides?.airport||norm.airport_icao||doc.airport_icao||doc.airport));
+      (sourceAirport||confirmed?.airport_icao));
     if(record.airport_resolution?.status==="conflict")
       addField(brief,"Airport check","Conflicting evidence — verify in Attention");
     addField(brief,"Vendor",doc.supplier_name||doc.property_name||doc.operator_name);
     addField(brief,"Document reference",doc.invoice_number||doc.release_number);
-    addField(brief,"Flight",doc.flight_number);
+    addField(brief,doc.flight_number?"Flight":"Flight (registry)",doc.flight_number||confirmed?.flight_number);
+    if(confirmed){
+      addField(brief,"Confirmed operational scope",confirmed.scope);
+      addField(brief,"Mission (registry)",confirmed.mission_numbers?.join(" / "));
+      if(!confirmed.flight_number)addField(brief,"Callsigns (registry)",confirmed.flight_numbers?.join(" / "));
+      addField(brief,"Route (registry)",confirmed.route?.map(leg=>leg.from+" → "+leg.to).join(" / "));
+    }
     const organizedDate=record.review_metadata?.organization_overrides?.document_date;
     addField(brief,organizedDate?"Date (operator supplied)":"Date",organizedDate||norm.service_date||norm.issue_date||norm.delivery_date||doc.service_date||doc.issue_date||doc.delivery_date);
     if(!window.BillyDocumentsIndex?.documentDate?.(record))addField(brief,"Document date status","Missing — organize using operational records");
