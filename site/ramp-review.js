@@ -609,6 +609,8 @@
     }
     const paymentSuggestion=result.payment_suggestion;
     let paymentPairId=null;
+    const treatmentRequired=result.hq_intake===true&&profile==="payment_slip"&&!result.parent_document_id;
+    let financialTreatment="";
     const paymentFields=["supplier_name","grand_total","currency","issue_date","payment_date","card_last4",
       "transaction_reference","pos_transaction_number","transaction_status","transaction_type","authorization_code",
       "aircraft_registration","flight_number","airport_icao","airport","merchant_country","merchant_city"];
@@ -638,7 +640,8 @@
       if(candidate)panel.append(button,create("p","ramp-assist-note","Compare the originals. The payment slip is evidence, not a second expense. The link is saved only after approval."));
       relationships.append(panel);
       attachmentRefresh.push(()=>{
-        const stale=paymentEdited();
+        panel.hidden=treatmentRequired&&financialTreatment!=="payment_evidence";
+        const stale=paymentEdited()||panel.hidden;
         if(stale)paymentPairId=null;
         button.disabled=stale||approvalStarted||busy;
         button.textContent=paymentPairId?"Remove pairing selection":"Confirm pairing on approval";
@@ -659,7 +662,7 @@
 
     const operationalFields=["aircraft_registration","flight_number","mission_number","airport","airport_icao","arrival_airport","departure_destination","service_date","delivery_date","issue_date","payment_date","arrival_datetime","departure_datetime","arrival_flight_number","departure_flight_number","arrival_pax","departure_pax","supplier_name","commercial_brand","invoice_issuer"];
     const operationalEdited=()=>!!documentDateOverride||operationalFields.some(k=>String(doc[k]??"").trim()!==String(source[k]??"").trim());
-    if(result.hq_intake===true&&profile!=="payment_slip"&&operational?.mode==="assisted"&&operational.version==="0.3"){
+    if(result.hq_intake===true&&(profile!=="payment_slip"||treatmentRequired)&&operational?.mode==="assisted"&&operational.version==="0.3"){
       const panel=create("section","ramp-attachment-row ramp-assist");
       panel.setAttribute("aria-label","Operational suggestion");
       const heading=create("strong","","Operational suggestion");
@@ -691,7 +694,8 @@
       candidates.forEach((c,i)=>{const o=create("option","",describe(c));o.value=String(i);o.disabled=!c.selectable;select.append(o);});
       select.addEventListener("change",()=>{if(approvalStarted||busy||operationalSaving||operationalEdited())return;clearRegistryEditor();chosen=select.value===""?null:Number(select.value);operationalDecision=null;notice="";paint();});
       const refresh=()=>{
-        const stale=operationalEdited();
+        panel.hidden=treatmentRequired&&financialTreatment!=="standalone_expense";
+        const stale=operationalEdited()||panel.hidden;
         if(stale){chosen=null;operationalDecision=null;prefillDismissed=true;}
         const active=selectable&&!stale&&!rejected&&!operationalSaving&&!approvalStarted&&!busy;
         const candidate=chosen!==null?candidates[chosen]:["review_candidate","strong_candidate"].includes(operational.status)&&!correcting?candidates[0]:null;
@@ -742,7 +746,7 @@
           }
           if(!correcting&&candidates.length)button("Correct",()=>{clearRegistryEditor();correcting=true;chosen=null;operationalDecision=null;prefillDismissed=true;notice="Choose an alternative, or reject and correct source fields if not listed.";paint();});
           if(operationalDecision||correcting||Object.keys(registryOverlay).length)button("Clear selection",registryClear);
-          if(candidates.length)button("Reject",async()=>{
+          if(candidates.length)if(!treatmentRequired)button("Reject",async()=>{
             clearRegistryEditor();operationalDecision=null;chosen=null;prefillDismissed=true;operationalSaving=true;notice="";paint();
             try{
               const response=await fetch(endpoint+"/api/vision/flight-assist-reject",{method:"POST",
@@ -876,6 +880,17 @@
     const suggestedCategory=profile==="public_transport_ticket"&&result.classification?.expense_category==="other"?"public_transport":categoryOptions.some(([key])=>key===result.classification?.expense_category)?result.classification.expense_category:"unknown";
     let reviewedCategory=categoryAllowed?(profile==="payment_slip"?"":suggestedCategory):null;
     let categorySelect=null;
+    if(treatmentRequired){
+      const wrapper=create("div","ramp-category-row");
+      const label=create("label","ramp-category-label","Financial treatment");label.htmlFor="rampFinancialTreatment";
+      const select=create("select","ramp-category-select");select.id="rampFinancialTreatment";
+      for(const [value,name] of [["","Choose financial treatment"],["standalone_expense","Standalone expense"],["payment_evidence","Payment evidence"]]){
+        const option=create("option","",name);option.value=value;select.append(option);
+      }
+      select.addEventListener("change",()=>{financialTreatment=select.value;paymentPairId=null;operationalDecision=null;paint();});
+      wrapper.append(label,select);compact.append(wrapper);
+      attachmentRefresh.push(()=>{select.disabled=busy||approvalStarted;});
+    }
     if(result.classification){
       const title=profile.replaceAll("_"," ").replace(/\b\w/g,letter=>letter.toUpperCase());
       compact.append(create("p","ramp-profile",categoryAllowed||attachedPayment?title:title+" · "+suggestedCategory.replaceAll("_"," ")));
@@ -1060,12 +1075,13 @@
       return count;
     };
     // Blue means explicitly verified by the operator; no AI recheck is required.
-    const allResolved=()=>paths.length>0&&(!categoryAllowed||!!reviewedCategory)&&paths.every(path=>{const entry=state.get(path);return entry.level==="green"||entry.level==="blue"||
+    const allResolved=()=>paths.length>0&&(!treatmentRequired||!!financialTreatment)&&(!categoryAllowed||!!reviewedCategory)&&paths.every(path=>{const entry=state.get(path);return entry.level==="green"||entry.level==="blue"||
         (operationalDecision&&inferred(path)&&["missing_value","missing_critical"].includes(entry.signal));});
     // Preserve all client confirmations only as metadata. They are not OCR confidence.
     const readyToApprove=()=>!busy&&!operationalSaving&&allResolved()&&!groupBlocked;
     window.BillyReview.canApprove=readyToApprove;
     window.BillyReview.rampAudit=()=>({
+      ...(treatmentRequired?{financial_treatment:financialTreatment}:{}),
       operational_decision:operationalEdited()?null:operationalDecision,
       payment_pair_expense_id:paymentEdited()?null:paymentPairId,
       ai_recheck_count:0, // No post-confirmation AI review; deferred checks have their own backend audit.
@@ -1191,6 +1207,7 @@
       if(categorySelect){categorySelect.disabled=busy||approvalStarted;categorySelect.classList.toggle("ramp-category-pending",!reviewedCategory);}
       if(busy)feedback.textContent="Saving approved document…";
       else if(groupBlocked)feedback.textContent=result.parent_document_id?"Approve and archive the parent first.":"Resolve attachment processing before approval; reopen this review.";
+      else if(treatmentRequired&&!financialTreatment)feedback.textContent="Select financial treatment before approval.";
       else if(categoryAllowed&&!reviewedCategory)feedback.textContent="Select an expense category (or Unassigned) before approval.";
       else if(needsReview.length)
         feedback.textContent="Verify "+needsReview.length+" highlighted field(s), then approve.";

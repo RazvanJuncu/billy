@@ -153,7 +153,7 @@
   }
   function awaitingInvoice(record){
     return record.state==="approved"&&record.payment_matching_state==="unmatched"&&
-      record.review_metadata?.classification?.profile==="payment_slip"&&!attachedPayment(record)&&!record.is_duplicate;
+      record.review_metadata?.classification?.profile==="payment_slip"&&record.review_metadata?.financial_treatment?.kind!=="standalone_expense"&&!attachedPayment(record)&&!record.is_duplicate;
   }
   function collectionLabel(record){
     if(record?.state!=="approved"||record.is_duplicate||record.parent_document_id)return "";
@@ -191,7 +191,7 @@
       const category=paymentService(record,service);
       // A printed merchant may identify a slip without claiming a registered vendor alias.
       const merchant=name||tidy(value(d,"supplier_name","property_name","operator_name"));
-      const label=attached?"Payment":category?[merchant,category+" Payment"].filter(Boolean).join(" · "):name?name+" · Payment":"Payment Slip";
+      const label=m.financial_treatment?.kind==="standalone_expense"?[merchant,category||"Standalone expense"].filter(Boolean).join(" · "):attached?"Payment":category?[merchant,category+" Payment"].filter(Boolean).join(" · "):name?name+" · Payment":"Payment Slip";
       return [label,last4?"•••• "+last4:""].filter(Boolean).join(" · ");
     }
     const brand=tidy(d.commercial_brand);

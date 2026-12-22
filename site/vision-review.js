@@ -121,6 +121,8 @@ function getApprovedSpreadsheetData(){
     .map(([key,label])=>({key,label,value:
       key==="aircraft_registration"?displayRegistration(draft[key],canonical):
       Object.prototype.hasOwnProperty.call(canonicalValues,key)?canonicalValues[key]:draft[key]}));
+  const treatment=typeof approvalResult!=="undefined"?approvalResult?.review_metadata?.financial_treatment?.kind:null;
+  if(treatment)details.push({key:"financial_treatment",label:"Financial treatment (HQ confirmed)",value:treatment.replaceAll("_"," ")});
   const op=typeof approvalResult!=="undefined"?approvalResult?.review_metadata?.flight_context:null;
   if(op?.source==="hq_confirmed_operational_inference"){
     const rows=[["scope","Operational scope",op.scope],["aircraft_registration","Aircraft",op.aircraft_registration],
@@ -195,6 +197,7 @@ function exportJSON(){
   download(JSON.stringify({
     schema_version:"0.7",approved:true,document_type:documentType,
     classification:approvalResult?.review_metadata?.classification||auditMeta?.classification||null,
+    financial_treatment:approvalResult?.review_metadata?.financial_treatment||null,
     category_review:approvalResult?.review_metadata?.category_review||null,document:draft,original_extraction:original,
     normalized_data:approvalResult?.normalized_data||null,
     operational_context:approvalResult?.review_metadata?.flight_context||null,
@@ -349,6 +352,7 @@ function render(result,endpoint,authHeaders,sourceFile=null){
          extraction_id:extractId,document_type:documentType,document:draft,confirmed:true,
          operational_decision:window.BillyReview?.rampAudit?.()?.operational_decision,
          payment_pair_expense_id:window.BillyReview?.rampAudit?.()?.payment_pair_expense_id,
+         financial_treatment:window.BillyReview?.rampAudit?.()?.financial_treatment,
          reviewed_category:window.BillyReview?.rampAudit?.()?.reviewed_category,
           organization_document_date:window.BillyReview?.rampAudit?.()?.organization_document_date,
          not_on_document:window.BillyReview?.rampAudit?.()?.not_on_document||[],

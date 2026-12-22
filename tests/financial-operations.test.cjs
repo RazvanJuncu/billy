@@ -74,7 +74,7 @@ function harness(){
  const helperStart=backend.indexOf("function cardPaymentMethod(");
  const helperEnd=backend.indexOf("function financialProfile(",helperStart);
  assert.ok(helperStart>0&&helperEnd>helperStart);
- vm.runInNewContext(backend.slice(helperStart,helperEnd)+backend.slice(first,last)+
+ vm.runInNewContext(backend.slice(helperStart,helperEnd)+backend.slice(backend.indexOf("function financialTransactionStatus("),backend.indexOf("function financialCardLast4("))+backend.slice(first,last)+
    "\nthis.ledger=financialOperations;this.review=financialReview;",scope);
  return scope;
 }
@@ -171,4 +171,19 @@ test("P1 UI offers real, accessible filters and explicit correction actions",()=
  assert.doesNotMatch(browser,/\.innerHTML\s*=/);
  assert.match(styles,/\.billy-financial-section\{/);
  assert.match(styles,/\.billy-financial-filters\{/);
+});
+test("HQ standalone POS counts once; equal distinct transactions remain separate",()=>{
+ const x=harness();
+ const bill=document("a",{amount:100});
+ const proof=document("b",{profile:"payment_slip",amount:100});
+ const one=document("c",{profile:"payment_slip",amount:15});
+ const two=document("d",{profile:"payment_slip",amount:15});
+ for(const r of [one,two])r.review_metadata.financial_treatment={kind:"standalone_expense",source:"hq_confirmed"};
+ one.reviewed_data.transaction_reference="123456";two.reviewed_data.transaction_reference="123457";
+ const links=[{expense_document_id:bill.id,payment_document_id:proof.id,payment_result:"confirmed"}];
+ const result=x.ledger([bill,proof,one,two],[proof,one,two],links,"2026-11-14","person-a");
+ assert.equal(result.counts.expenses,3);
+ assert.equal(result.counts.unmatched_payments,0);
+ assert.equal(result.ledger.reduce((sum,r)=>sum+r.amount_minor,0),13000);
+ assert.equal(result.ledger.filter(r=>r.profile==="payment_slip").length,2);
 });
