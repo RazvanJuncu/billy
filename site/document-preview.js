@@ -409,7 +409,7 @@
               const op=related.operational_context;
               const own=record.reviewed_data||{};
               const context=[!own.aircraft_registration&&op.aircraft_registration,!own.flight_number&&op.flight_number,
-                !own.airport_icao&&!own.airport&&op.airport].filter(Boolean).join(" · ");
+                !own.airport_icao&&!own.airport&&op.airport,op.mission_numbers?.length?"Mission "+op.mission_numbers.join(" / "):null,op.scope].filter(Boolean).join(" · ");
               if(context)label.append(node("small","","From linked bill: "+context));
             }
             const actions=node("div","billy-preview-financial-actions");
