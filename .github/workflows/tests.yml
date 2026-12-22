@@ -23,4 +23,4 @@ jobs:
 
       - run: node --test tests/fuel-release-context.test.cjs tests/tax-id-intelligence.test.cjs tests/extraction-regression.test.cjs tests/semantic-tax-cooperation.test.cjs
       - run: node --test tests/international-invoice-intelligence.test.cjs tests/payment-and-route-intelligence.test.cjs tests/weekday-and-catering-context.test.cjs
-      - run: node --test tests/flight-import.test.cjs tests/flight-shadow.test.cjs
+      - run: node --test tests/flight-import.test.cjs tests/flight-shadow.test.cjs tests/flight-assist.test.cjs

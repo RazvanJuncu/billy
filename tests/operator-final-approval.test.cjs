@@ -9,7 +9,7 @@ const ramp=read("site/ramp-review.js");
 const review=read("site/vision-review.js");
 
 test("Human approval is final and never requires a second Gemini recheck",()=>{
-  assert.match(ramp,/const readyToApprove=\(\)=>!busy&&allResolved\(\)/);
+  assert.match(ramp,/const readyToApprove=\(\)=>!busy&&!operationalSaving&&allResolved\(\)/);
   assert.match(ramp,/const finish=create\("button","ramp-primary","Approve & continue"\)/);
   assert.match(ramp,/state\.set\(path,\{level:"blue",reason:changed\?/);
   assert.match(ramp,/state\.set\(path,\{level:"blue",reason:"Operator confirmed absent/);

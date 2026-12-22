@@ -6594,8 +6594,22 @@ async function approve(req,principal){
   const stale=(confidenceAudit?.field_reviews||[]).find(row=>row.initial_signal==="mathematical_corroboration"&&
     row.final_level==="green"&&originalPromotions.has(row.field_path)&&!finalPromotions.has(row.field_path)&&!operatorVerified.has(row.field_path));
   if(stale)return error("A previously corroborated field needs verification after changes. Review "+stale.field_path+".",409);
+  let operationalMetadata={};
+  if(data.operational_decision!=null){
+    if(!intakeAccess||!flightAssistEligible(source)||data.operational_decision.action==="reject")
+      return error("Operational assignments require pending HQ review.",409);
+    if(flightAssistEdited(source.extracted_data,checked,organizationDate))
+      return error("Document evidence changed. Remove the suggestion or reopen Review.",409);
+    try{
+      const proposal=await flightAssistProposal(source,await loadFlightShadowLegs(principal));
+      const decision=flightAssistDecision(proposal,data.operational_decision,principal.user_id);
+      const history=source.review_metadata?.operational_decisions||[];
+      if(history.length>=100)throw Error("Operational history limit reached.");
+      operationalMetadata={flight_context:decision.selected,operational_decisions:[...history,decision],operational_revision:decision.id};
+    }catch{return error("Operational suggestion changed or cannot be confirmed. Reopen Review or continue without it.",409);}
+  }
   const reviewMetadata={
-    ...(source.review_metadata||{}),...categoryMetadata,
+    ...(source.review_metadata||{}),...categoryMetadata,...operationalMetadata,
     ...(organizationDate?{
       organization_overrides:{...(source.review_metadata?.organization_overrides||{}),document_date:organizationDate},
       organization_audit:{...(source.review_metadata?.organization_audit||{}),source:"operator_verified",fields:[...new Set([...(source.review_metadata?.organization_audit?.fields||[]),"document_date"])],updated_by:principal.user_id,updated_at:new Date().toISOString()},
@@ -6621,7 +6635,7 @@ async function approve(req,principal){
     "select":"id",
     "id":"eq."+source.id,"organization_id":"eq."+principal.organization_id,
     "created_by":"eq."+(intakeAccess?intakeAccess.job.created_by:principal.user_id),"state":"eq.extracted",
-    ...(intakeAccess?{"review_metadata->>reprocess_request":"is.null","review_metadata->>reprocessed_at":source.review_metadata?.reprocessed_at?"eq."+source.review_metadata.reprocessed_at:"is.null"}:{})
+    ...(intakeAccess?{"review_metadata->>reprocess_request":"is.null","review_metadata->>reprocess_audit_pending":"is.null","review_metadata->>reprocessed_at":source.review_metadata?.reprocessed_at?"eq."+source.review_metadata.reprocessed_at:"is.null",...flightAssistRevision(source)}:{})
   },{
     state:"approved",reviewed_data:checked,validation_warnings:warnings,
     review_metadata:reviewMetadata,
@@ -10697,6 +10711,7 @@ function createIntakeWorker({database,mimeOf,sha256,extract,json,pdfPreflight,ne
                 staged={request,evidence,report};
                 meta={...payload.review_metadata,classification:job.profile_override?payload.review_metadata.classification:{...oldMeta.classification,integrated_payment_sections:payload.review_metadata.classification?.integrated_payment_sections||null},reprocess_request:request,
                   reprocess_history:[...(Array.isArray(history)?history:[]),snapshot],
+                  ...(oldMeta.operational_decisions?{operational_decisions:oldMeta.operational_decisions,operational_revision:oldMeta.operational_revision}:{}),
                   reprocess_audit_pending:staged,reprocessed_at:new Date().toISOString()};
                 const updated=await database(owner,"PATCH","document_records",guard,{
                   extracted_data:payload.extracted_data,regions_data:payload.regions_data,validation_warnings:payload.validation_warnings,
@@ -12034,6 +12049,26 @@ function flightShadowEvidence(record){
     arrival_pax:pax("arrival_pax"),departure_pax:pax("departure_pax"),
     blocked:profile==="payment_slip"?"Payment slip: match via its expense, not independently.":m.reprocess_request||m.reprocess_audit_pending?"Reprocessing in progress.":null};
 }
+async function flightAssistReject(req,principal){
+  if(!canReviewIntake(principal)||!await intakeEnabled(principal))return error("HQ reviewer access required.",403);
+  let claim;try{claim=await req.json();}catch{return error("Invalid operational decision.",400);}
+  if(claim?.action!=="reject")return error("Only rejection is saved before document approval.",400);
+  const access=await intakeReviewAccess(principal,claim.extraction_id,{includeSource:false});
+  if(!access||!flightAssistEligible(access.record))return error("Pending document unavailable.",409);
+  const {record}=access,m=record.review_metadata||{};
+  let decision;
+  try{decision=flightAssistDecision(await flightAssistProposal(record,await loadFlightShadowLegs(principal)),claim,principal.user_id);}
+  catch{return error("Suggestion changed; reopen Review before rejecting.",409);}
+  const history=m.operational_decisions||[];
+  if(history.length>=100)return error("Operational history limit reached; continue manual review.",409);
+  const updated=await database(principal,"PATCH","document_records",{id:"eq."+record.id,organization_id:"eq."+principal.organization_id,
+    created_by:"eq."+record.created_by,state:"eq.extracted",source_sha256:"eq."+record.source_sha256,select:"id",
+    "review_metadata->>reprocess_request":"is.null","review_metadata->>reprocess_audit_pending":"is.null",
+    "review_metadata->>reprocessed_at":m.reprocessed_at?"eq."+m.reprocessed_at:"is.null",...flightAssistRevision(record)},
+    {review_metadata:{...m,operational_decisions:[...history,decision],operational_revision:decision.id}});
+  if(updated.length!==1)return error("Review changed; reopen before rejecting.",409);
+  return json({saved:true,action:"reject"});
+}
 async function loadFlightShadowLegs(principal){
   const flights=await database(principal,"GET","billy_flight_registry",{organization_id:"eq."+principal.organization_id,
     select:"id,mission_number,flight_number,aircraft_registration,departure_icao,arrival_icao,scheduled_date,scheduled_obt,operational_data",
@@ -12041,10 +12076,97 @@ async function loadFlightShadowLegs(principal){
   if(flights.length>=1000)throw Error("Flight registry exceeds shadow limit");
   return flightShadowLegs(flights);
 }
+// The assisted draft is not OCR. Only a confirmed HQ approval writes flight_context.
+const FLIGHT_ASSIST_FIELDS=["aircraft_registration","flight_number","mission_number","airport","airport_icao","arrival_airport","departure_destination","service_date","delivery_date","issue_date","payment_date","arrival_datetime","departure_datetime","arrival_flight_number","departure_flight_number","arrival_pax","departure_pax","supplier_name","commercial_brand","invoice_issuer"];
+function flightAssistValues(doc){
+  return FLIGHT_ASSIST_FIELDS.map(k=>String(doc?.[k]??"").trim());
+}
+function flightAssistEdited(original,edited,organizationDate){
+  return Boolean(organizationDate)||JSON.stringify(flightAssistValues(original))!==JSON.stringify(flightAssistValues(edited));
+}
+function flightAssistStable(value){
+  if(Array.isArray(value))return value.map(flightAssistStable);
+  if(value&&typeof value==="object")return Object.fromEntries(Object.keys(value).sort().map(k=>[k,flightAssistStable(value[k])]));
+  return value;
+}
+async function flightAssistHash(value){
+  return await sha256(new TextEncoder().encode(JSON.stringify(flightAssistStable(value))));
+}
+function flightAssistContext(candidate){
+  const legs=candidate.legs||[],unique=key=>[...new Set(legs.map(l=>l[key]).filter(Boolean))];
+  const missions=unique("mission"),numbers=unique("number"),aircraft=unique("aircraft"),airports=unique("airport");
+  const days=[...new Set(legs.map(l=>l.local?.day).filter(Boolean))];
+  return {source:"hq_confirmed_operational_inference",scope:candidate.scope,
+    mission_number:missions.length===1&&legs.every(l=>l.mission)?missions[0]:null,mission_numbers:missions,
+    flight_number:numbers.length===1&&legs.every(l=>l.number)?numbers[0]:null,flight_numbers:numbers,
+    aircraft_registration:aircraft.length===1?aircraft[0]:null,airport_icao:airports.length===1?airports[0]:null,
+    service_date:days.length===1&&legs.every(l=>l.local?.day)?days[0]:null,
+    flight_id:candidate.scope==="leg"?legs[0]?.id:null,leg_ids:unique("id"),
+    departure_icao:candidate.scope==="leg"?legs[0]?.from:null,arrival_icao:candidate.scope==="leg"?legs[0]?.to:null,
+    route:legs.map(l=>({id:l.id,from:l.from,to:l.to,mission:l.mission,number:l.number,side:l.side,airport:l.airport,local:l.local,utc_day:l.utc_day})),
+    service_date_basis:"registry_local_movement"};
+}
+function flightAssistConflict(record,candidate,context){
+  const d=record.extracted_data||{},m=record.review_metadata||{},o=m.organization_overrides||{};
+  const present=v=>String(v??"").trim()!=="";
+  const disagree=(v,expected,canonical)=>present(v)&&(!expected||canonical(v)!==expected);
+  // Never infer over unresolved or inconsistent existing identity. A printed
+  // inbound callsign may legitimately describe only one leg of a turnaround.
+  const reg=v=>canonicalRegistration(v).value;
+  const number=v=>canonicalFlight(v).value;
+  const airport=v=>{const a=globalThis.BillyAirportIntelligence.resolve(v);return a.status==="resolved"?a.airport.icao:null;};
+  return disagree(d.aircraft_registration,context.aircraft_registration,reg)||disagree(o.aircraft,context.aircraft_registration,reg)||
+    (present(d.flight_number)&&!context.flight_numbers.includes(number(d.flight_number)))||
+    (present(d.mission_number)&&!context.mission_numbers.includes(String(d.mission_number).trim().toUpperCase()))||
+    disagree(d.airport_icao,context.airport_icao,airport)||disagree(d.airport,context.airport_icao,airport)||disagree(o.airport,context.airport_icao,airport)||
+    (candidate.warnings||[]).some(w=>["printed_route_conflicts","movement_time_differs","passenger_count_differs"].includes(w));
+}
+function flightAssistEligible(record){
+  const m=record.review_metadata||{};
+  return record.state==="extracted"&&m.intake_submission_id===record.id&&
+    !["payment_slip","supplier_statement","generic_document","unknown"].includes(m.classification?.profile||"unknown")&&
+    !m.flight_context&&!m.flight_link&&!m.reprocess_request&&!m.reprocess_audit_pending;
+}
+async function flightAssistProposal(record,legs){
+  const match=flightShadowMatch(flightShadowEvidence(record),legs);
+  if(!flightAssistEligible(record))return {...match,mode:"assisted",version:"0.3",status:"insufficient",candidates:[],reason:"No independent operational assignment for this document."};
+  const evidence_key=await flightAssistHash([record.id,record.source_sha256,flightAssistValues(record.extracted_data),match.evidence]);
+  const candidates=match.candidates.map(c=>{
+    const context=flightAssistContext(c);
+    return {...c,context,selectable:!flightAssistConflict(record,c,context)};
+  });
+  const conflicts=match.assignment_conflicts?.length||match.evidence.airport_conflict||candidates.some(c=>!c.selectable);
+  const status=conflicts?"conflicting":match.status;
+  const proposal_token=await flightAssistHash(["0.3",evidence_key,status,candidates,match.candidate_count]);
+  const rejected=(record.review_metadata?.operational_decisions||[]).some(d=>d.action==="reject"&&d.evidence_key===evidence_key);
+  return {...match,mode:"assisted",version:"0.3",status,evidence_key,proposal_token,candidates,rejected,
+    // A strong complete turnaround supersedes its own two component legs.
+    prefill:!rejected&&status==="strong_candidate"&&candidates[0]?.selectable===true&&
+      candidates.slice(1).every(c=>candidates[0].scope==="turnaround"&&c.scope==="leg"&&c.legs.every(l=>candidates[0].legs.some(a=>a.id===l.id&&a.side===l.side)))};
+}
 async function flightShadowReview(principal,record){
   if(!["owner","reviewer"].includes(principal.role))return null;
-  try{return flightShadowMatch(flightShadowEvidence(record),await loadFlightShadowLegs(principal));}
-  catch{return {version:"0.2",mode:"shadow",status:"unavailable",reason:"Operational registry not available; review can continue.",candidates:[]};}
+  if(!flightAssistEligible(record))return {version:"0.3",mode:"assisted",status:"insufficient",reason:"No independent operational assignment for this document.",candidates:[]};
+  try{return await flightAssistProposal(record,await loadFlightShadowLegs(principal));}
+  catch{return {version:"0.3",mode:"assisted",status:"unavailable",reason:"Operational registry not available; review can continue.",candidates:[]};}
+}
+function flightAssistDecision(proposal,claim,actor){
+  if(!proposal||!claim||claim.confirmed!==true||claim.proposal_token!==proposal.proposal_token||
+    !["accept","correct","reject"].includes(claim.action)||!proposal.proposal_token)throw Error("Stale or invalid operational suggestion.");
+  let candidate=null;
+  if(claim.action!=="reject"){
+    if(proposal.rejected||!["strong_candidate","review_candidate","ambiguous"].includes(proposal.status)||
+      !Number.isInteger(claim.candidate_index)||!(candidate=proposal.candidates[claim.candidate_index])?.selectable)
+      throw Error("Select an eligible operational suggestion.");
+  }else if(!proposal.candidates.length||proposal.rejected)throw Error("No new suggestion to reject.");
+  return {id:crypto.randomUUID(),version:"0.3",action:claim.action,actor,recorded_at:new Date().toISOString(),
+    evidence_key:proposal.evidence_key,proposal_token:proposal.proposal_token,status:proposal.status,
+    evidence:proposal.evidence,candidates:proposal.candidates,selected:candidate?.context||null,
+    validation:"operator_decision_not_independent_ground_truth"};
+}
+function flightAssistRevision(record){
+  const revision=record.review_metadata?.operational_revision;
+  return {"review_metadata->>operational_revision":revision?"eq."+revision:"is.null"};
 }
 async function flightShadowAudit(req,principal){
   if(!["owner","reviewer"].includes(principal.role))return error("Flight audit requires HQ permission.",403);
@@ -12066,14 +12188,14 @@ async function handleVisionRequest(req){
   const path=new URL(req.url).pathname;
   // Supabase may present the public path, function-local path, or a slug-prefixed path.
   // Match only known routes regardless of which valid prefix the edge runtime preserves.
-  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/invoice-request","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source","/api/vision/flight-registry","/api/vision/flight-shadow"];
+  const routes=["/api/vision/intake-run","/api/vision/intake","/api/vision/background-run","/api/vision/background","/api/vision/analytics","/api/vision/cards","/api/vision/financial","/api/vision/financial-allocation","/api/vision/financial-allocation-revoke","/api/vision/financial-review","/api/vision/financial-link","/api/vision/financial-unlink","/api/vision/invoice-request","/api/vision/health","/api/vision/extract","/api/vision/review-verification","/api/vision/recheck","/api/vision/approve","/api/vision/records","/api/vision/delete","/api/vision/original","/api/vision/document-map","/api/vision/organization","/api/vision/assistant","/api/vision/assistant-source","/api/vision/flight-registry","/api/vision/flight-shadow","/api/vision/flight-assist-reject"];
   const suffix=routes.find(route=>path===route||path.endsWith("/billy-vision"+route));
   if(!suffix)return error("Not found.",404);
   if(suffix==="/api/vision/background-run"||suffix==="/api/vision/intake-run"){
     if(req.method!=="POST")return error("Method not allowed.",405);
     try{return await backgroundWorker(req,suffix==="/api/vision/intake-run");}catch{return error("Background worker unavailable.",503);}
   }
-  if(req.method!==(suffix==="/api/vision/intake"&&req.method==="POST"||suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/invoice-request"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/flight-registry"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
+  if(req.method!==(suffix==="/api/vision/intake"&&req.method==="POST"||suffix==="/api/vision/background"&&req.method==="POST"||suffix==="/api/vision/cards"&&req.method==="POST"||suffix==="/api/vision/financial-allocation"||suffix==="/api/vision/financial-allocation-revoke"||suffix==="/api/vision/financial-review"||suffix==="/api/vision/financial-link"||suffix==="/api/vision/financial-unlink"||suffix==="/api/vision/invoice-request"||suffix==="/api/vision/document-map"||suffix==="/api/vision/extract"||suffix==="/api/vision/review-verification"||suffix==="/api/vision/recheck"||suffix==="/api/vision/approve"||suffix==="/api/vision/flight-assist-reject"||suffix==="/api/vision/organization"&&req.method==="POST"||suffix==="/api/vision/flight-registry"&&req.method==="POST"||suffix==="/api/vision/analytics"||suffix==="/api/vision/assistant"||suffix==="/api/vision/delete"||suffix==="/api/vision/original"&&req.method==="POST"?"POST":"GET"))return error("Method not allowed.",405);
   try{
     const authStarted=(typeof performance==="undefined"?Date.now():performance.now());
     const principal=await trusted(req);
@@ -12106,6 +12228,7 @@ async function handleVisionRequest(req){
     });
     if(suffix==="/api/vision/flight-registry")return await flightRegistry(req,principal);
     if(suffix==="/api/vision/flight-shadow")return await flightShadowAudit(req,principal);
+    if(suffix==="/api/vision/flight-assist-reject")return await flightAssistReject(req,principal);
     if(suffix==="/api/vision/organization")return req.method==="POST"?await organizeDocument(req,principal):await organizationInbox(principal);
     if(suffix==="/api/vision/analytics")return await piggyAnalyticsAsk(req,principal);
     if(suffix==="/api/vision/assistant")return await assistantAsk(req,principal);

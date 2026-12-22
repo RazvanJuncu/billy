@@ -107,6 +107,15 @@
   };
   const flightContext=(record,d,m,norm,aircraft)=>{
     const ctx=m.flight_context||record.flight_context||{};
+    if(record.state==="approved"&&ctx.source==="hq_confirmed_operational_inference"&&["mission","turnaround","leg"].includes(ctx.scope)){
+      const mission=Array.isArray(ctx.mission_numbers)?ctx.mission_numbers.join(" / "):"";
+      const route=Array.isArray(ctx.route)?ctx.route.map(l=>[l.from,l.to].filter(Boolean).join(" → ")).join(" / "):"";
+      const key=ctx.scope==="leg"&&text(ctx.flight_id)?"id:"+ctx.flight_id:
+        ctx.scope==="mission"&&text(ctx.mission_number)?"mission:"+ctx.mission_number+"|"+aircraft:
+        ctx.scope==="turnaround"&&Array.isArray(ctx.leg_ids)&&ctx.leg_ids.length===2?"turnaround:"+ctx.leg_ids.join("|"):"";
+      if(key)return {key,referenceKey:"",number:text(ctx.flight_number),date:isoFlightDate(ctx.service_date),
+        from:text(ctx.departure_icao),to:text(ctx.arrival_icao),aircraft,scope:ctx.scope,mission,route};
+    }
     const linked=m.flight_link||{};
     const flightId=text(ctx.skylegs_flight_id)||text(ctx.flight_id)||
       text(linked.skylegs_flight_id)||text(linked.flight_id);
@@ -226,7 +235,7 @@
     const title=contextualTitle(record,{d,m,profile,typeLabel,vendor,identity,flight,service});
     const search=[typeLabel,service,value(d,"ticket_reference"),value(d,"invoice_number","release_number","flight_number"),value(d,"service_reference"),value(d,"flight_reference"),value(d,"delivery_station_code"),value(d,"fuel_service_operator"),value(d,"delivery_document_issuer"),
       value(d,"supplier_tax_id","booking_reference"),value(d,"service_date","issue_date","delivery_date"),
-      flight.number,flight.date,flight.from,flight.to,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
+      flight.number,flight.date,flight.from,flight.to,flight.mission,flight.route,readVendor,value(d,"commercial_brand"),value(d,"invoice_issuer"),value(d,"pickup_city"),value(d,"dropoff_city"),airport,value(d,"airport"),value(d,"airport_icao"),
       identity?.icao,identity?.iata,identity?.name,identity?.country].join(" ");
     return {aircraft:aircraft||"Unassigned",service,airport:airportKey,airportIdentity:identity||null,
       vendor:vendor||"Unassigned",title,typeLabel,icon:archiveIcon(record,service),date:Number.isFinite(date)?date:0,archiveDate:archiveDate(record),
@@ -617,11 +626,11 @@
             .find(f=>f?.number||f?.from||f?.to)||groups.get(key)[0].root.__billyDocument.flight;
           const copy=el("span","billy-doc-flight-copy");
           copy.append(el("strong","",key==="__unlinked__"?"Unassigned":
-            flight.number?"Flight "+flight.number:"Linked flight"));
+            flight.scope==="mission"?"Mission "+flight.mission:flight.scope==="turnaround"?"Turnaround"+(flight.mission?" · Mission "+flight.mission:""):flight.number?"Flight "+flight.number:"Linked flight"));
           if(key.startsWith("number:")){
             copy.append(el("small","","Flight number known · Flight link unconfirmed"));
           }else if(key!=="__unlinked__"){
-            const details=[flight.date,flight.from&&flight.to?flight.from+" → "+flight.to:"",
+            const details=[flight.date,flight.route||(flight.from&&flight.to?flight.from+" → "+flight.to:""),
               flight.aircraft!=="Unassigned"?flight.aircraft:""].filter(Boolean);
             if(details.length)copy.append(el("small","",details.join(" · ")));
           }
