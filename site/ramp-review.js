@@ -592,6 +592,32 @@
         row.append(meta);section.append(row);
       }
     }
+    const operational=result.operational_shadow;
+    if(operational?.mode==="shadow"){
+      const row=create("details","ramp-attachment-row ramp-relationship");
+      const header=create("summary","ramp-attachment-header ramp-relationship-header");
+      header.append(create("span","ramp-attachment-title","Operational evidence · read only"));
+      const status=create("span","ramp-attachment-status",String(operational.status||"unknown").replaceAll("_"," "));
+      header.append(status);row.append(header);
+      const content=create("div","ramp-relationship-content");
+      content.append(create("p","ramp-attachment-context",operational.reason||"No automatic assignment."));
+      for(const conflict of operational.assignment_conflicts||[])
+        content.append(create("p","ramp-attachment-context","Existing "+conflict.field+": "+conflict.existing+" · document: "+conflict.document));
+      for(const candidate of operational.candidates||[]){
+        content.append(create("strong","",(candidate.scope||candidate.kind)+" · score "+candidate.score));
+        for(const leg of candidate.legs||[])
+          content.append(create("p","ramp-attachment-context",[leg.number,leg.mission?"Mission "+leg.mission:null,leg.aircraft,leg.from+" → "+leg.to,leg.utc_day].filter(Boolean).join(" · ")));
+        content.append(create("p","ramp-attachment-context","Evidence: "+(candidate.evidence||[]).join(", ")));
+        if(candidate.warnings?.length)content.append(create("p","ramp-attachment-context","Review: "+candidate.warnings.join(", ")));
+      }
+      content.append(create("p","ramp-attachment-context","Based on saved document evidence, not an extracted field or approved assignment."));
+      row.append(content);relationships.append(row);
+      attachmentRefresh.push(()=>{
+        const edited=["aircraft_registration","flight_number","mission_number","airport","airport_icao","arrival_airport","departure_destination","service_date","delivery_date","issue_date","payment_date","arrival_datetime","departure_datetime","arrival_flight_number","departure_flight_number","arrival_pax","departure_pax","supplier_name","commercial_brand","invoice_issuer"].some(k=>String(doc[k]??"")!==String(source[k]??""));
+        content.hidden=edited;
+        status.textContent=edited?"Saved evidence changed · reopen to recalculate":String(operational.status||"unknown").replaceAll("_"," ");
+      });
+    }
     const receiptPayment=result.receipt_payment_context,receiptTax=result.receipt_tax_context;
     if(receiptPayment||receiptTax){
       const ctx=create("details","ramp-attachment-row ramp-relationship");
