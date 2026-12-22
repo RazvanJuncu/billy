@@ -775,7 +775,7 @@ test("Card directory lookup is organization scoped and declines ambiguous matche
 
 test("Review evidence reads overlap and approved intake recovery skips intelligence checks",()=>{
  const detail=block.slice(block.indexOf("async function intakeReviewDetail("),block.indexOf("async function intakeAttention("));
- assert.ok(detail.indexOf('if(record.state==="approved")return json')<detail.indexOf("const [crossAudit,related_group,supporting_estimates]=await Promise.all"));
+ assert.ok(detail.indexOf('if(record.state==="approved")return json')<detail.indexOf("const [crossAudit,related_group,supporting_estimates,operational_shadow]=await Promise.all"));
  assert.match(detail,/loadCrossCheckAudit\(principal,id\),\s*intakeGroupContext\(principal,job,record\),\s*intakeSupportingEstimates\(principal,job,record\)\.catch/);
  assert.match(backend,/intakeReviewAccess\(principal,data.extraction_id,\{includeSource:false\}\)/);
  assert.match(backend,/intakeReviewAccess\(principal,id,\{includeSource:false,allowDone:true\}\)/);

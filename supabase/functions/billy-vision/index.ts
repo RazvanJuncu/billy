@@ -11567,10 +11567,11 @@ async function intakeReviewDetail(principal,id){
     source_b64:job.source_b64,approved:true,result:{extraction_id:id,hq_intake:true,classification:meta.classification}});
   // Independent authorized reads may overlap; proof generation and source
   // validation still finish before returning a review response.
-  const [crossAudit,related_group,supporting_estimates]=await Promise.all([
+  const [crossAudit,related_group,supporting_estimates,operational_shadow]=await Promise.all([
     loadCrossCheckAudit(principal,id),
     intakeGroupContext(principal,job,record),
-    intakeSupportingEstimates(principal,job,record).catch(()=>[])
+    intakeSupportingEstimates(principal,job,record).catch(()=>[]),
+    flightShadowReview(principal,record)
   ]);
   const receipt_payment_context=await intakeReceiptPhotoContext(principal,job,record).catch(()=>null);
   const receipt_tax_context=record.document_type==="invoice"?receiptTaxContext(record.extracted_data,record.regions_data||[]):null;
@@ -11631,7 +11632,7 @@ async function intakeReviewDetail(principal,id){
       if(issue){issue.suggested_value=value;issue.message=reason;}
     }
   }
-  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,supporting_estimates,receipt_payment_context,receipt_tax_context,
+  const result={schema_version:"0.7",engine:"Billy Vision",provider:"gemini",hq_intake:true,related_group,supporting_estimates,receipt_payment_context,receipt_tax_context,operational_shadow,
     document_type:record.document_type,classification:meta.classification,model:record.model_name,
     filename:job.filename,parent_document_id:record.parent_document_id||null,extraction_id:id,source_sha256:record.source_sha256,
     invoice:record.document_type==="invoice"?familyEffectiveDocument(record,familyResolution):null,
@@ -11805,7 +11806,7 @@ async function flightRegistry(req,principal){
   if(result?.status!=="imported")return error("Flight import did not complete.",503);
   return json(result);
 }
-// Billy Operational Intelligence v0.1. Read-only shadow proposals, never
+// Billy Operational Intelligence v0.2. Read-only shadow proposals, never
 // a financial link, OCR correction, flight_context or approval side effect.
 function flightShadowZone(icao){
   // Explicit station mapping for the current network. Unknown stations
@@ -11864,33 +11865,46 @@ function flightShadowLegs(rows){
   return legs;
 }
 function flightShadowMatch(e,legs){
-  const result={version:"0.1",mode:"shadow",status:"insufficient",reason:null,candidates:[],evidence:e};
+  const result={version:"0.2",mode:"shadow",status:"insufficient",reason:null,candidates:[],confidence:"none",assignment_conflicts:e.assignment_conflicts||[],evidence:e};
   if(e.blocked){result.reason=e.blocked;return result;}
-  if(!e.day||(!e.aircraft&&!e.flight&&!e.arrival_number&&!e.departure_number)){
-    result.reason="Need a document date and aircraft or explicit flight number.";return result;
+  if(e.assignment_conflicts?.length){result.reason="Existing operator context conflicts with document evidence; confirm before matching.";return result;}
+  if(!e.day||(!e.aircraft&&!e.flight&&!e.mission&&!e.arrival_number&&!e.departure_number)){
+    result.reason="Need a document date and aircraft or explicit flight/mission identifier.";return result;
   }
   if(e.airport_conflict){result.reason="Conflicting airport evidence.";return result;}
-  const both=Boolean(e.arrival_time&&e.departure_time);
+  const arrivalRole=Boolean(e.arrival_time||e.arrival_number||e.arrival_origin),departureRole=Boolean(e.departure_time||e.departure_number||e.departure_destination);
+  const both=arrivalRole&&departureRole;
   const candidates=[],matched=new Map();
   function evaluate(leg,ev){
-    if(!ev||e.aircraft&&leg.aircraft!==e.aircraft||e.airport&&ev.airport!==e.airport)return null;
+    if(!ev||e.aircraft&&leg.aircraft!==e.aircraft||e.airport&&ev.airport!==e.airport||e.mission&&leg.mission!==e.mission)return null;
+    if(arrivalRole&&!departureRole&&ev.side!=="arrival"||departureRole&&!arrivalRole&&ev.side!=="departure")return null;
     const roleNumber=ev.side==="arrival"?e.arrival_number:e.departure_number;
-    if(roleNumber&&roleNumber!==leg.number||e.flight&&e.flight!==leg.number)return null;
+    // The legacy flight field can duplicate the separately printed inbound identifier.
+    const generic=e.arrival_number&&e.flight===e.arrival_number?null:e.flight;
+    if(roleNumber&&roleNumber!==leg.number||generic&&generic!==leg.number)return null;
     const roleTime=ev.side==="arrival"?e.arrival_time:e.departure_time;
     const target=roleTime?.day||e.day;
     const actualDay=roleTime?.basis==="UTC"?ev.utc_day:ev.local?.day;
     const uncertainDay=!actualDay&&Math.abs(Date.parse(target+"T00:00:00Z")-Date.parse(ev.utc_day+"T00:00:00Z"))<=86400000;
-    if(actualDay!==target&&!uncertainDay)return null;
+    const numberMatch=Boolean(roleNumber||generic||e.mission);
+    const lag=actualDay?(Date.parse(target+"T00:00:00Z")-Date.parse(actualDay+"T00:00:00Z"))/86400000:null;
+    // An invoice/payment date can follow service. A bounded lookback is
+    // advisory only and requires explicit identity plus aircraft.
+    const delayed=!roleTime&&e.day_strength==="weak"&&e.aircraft&&numberMatch&&lag>0&&lag<=30;
+    if(actualDay!==target&&!uncertainDay&&!delayed)return null;
     const hn=flightShadowHandler(ev.handler);
     const handlerMatch=Boolean(hn&&hn.length>=6&&e.handlers.includes(hn));
-    const numberMatch=Boolean(roleNumber||e.flight);
     const evidence=[],warnings=[];let score=0,delta=null;
     if(e.aircraft){score+=3;evidence.push("aircraft");}
     if(actualDay===target){score+=e.day_strength==="service"||roleTime?3:1;evidence.push(roleTime?"movement_date":e.day_source);}
-    else warnings.push("local_timezone_unknown");
+    else warnings.push(delayed?"document_date_after_service":"local_timezone_unknown");
     if(e.airport){score+=3;evidence.push("airport");}
     if(handlerMatch){score+=3;evidence.push("handler");}
-    if(numberMatch){score+=5;evidence.push("printed_flight_number");}
+    if(roleNumber||generic){score+=5;evidence.push("printed_flight_number");}
+    if(e.mission){score+=5;evidence.push("printed_mission_number");}
+    const route=ev.side==="arrival"?e.arrival_origin:e.departure_destination;
+    if(route){if(route===(ev.side==="arrival"?leg.from:leg.to)){score+=3;evidence.push("printed_route");}
+      else warnings.push("printed_route_conflicts");}
     if(roleTime){
       const clock=roleTime.basis==="UTC"?ev.utc_clock:ev.local?.clock;
       const actual=clock?flightShadowStamp(actualDay,clock):null,expected=flightShadowStamp(roleTime.day,roleTime.clock);
@@ -11898,15 +11912,15 @@ function flightShadowMatch(e,legs){
       else warnings.push("movement_time_unverifiable");
     }
     const explicitPax=ev.side==="arrival"?e.arrival_pax:e.departure_pax;
-    if(explicitPax!==null&&ev.pax!==null&&explicitPax!==ev.pax)warnings.push("passenger_count_differs");
-    else if(explicitPax!==null&&ev.pax!==null)evidence.push("passenger_count");
+    if(explicitPax!=null&&ev.pax!==null&&explicitPax!==ev.pax)warnings.push("passenger_count_differs");
+    else if(explicitPax!=null&&ev.pax!==null)evidence.push("passenger_count");
     const location=Boolean(e.airport||handlerMatch);
     if(!location&&!numberMatch)return null;
-    // Invoice/payment dates are not service dates. Explicit flight or actual
-    // movement evidence can corroborate an otherwise weak document date.
+    // Invoice/payment dates are not service dates. A movement timestamp or
+    // separately supported service date is required for a strong proposal.
     const strong=Boolean(actualDay===target&&e.aircraft&&location&&
       (numberMatch||delta!==null&&delta<=15)&&!warnings.length&&
-      (e.day_strength==="service"||roleTime||numberMatch));
+      (e.day_strength==="service"||roleTime));
     return {leg,ev,score,evidence,warnings,delta,strong,handlerMatch,numberMatch};
   }
   const compact=x=>({id:x.leg.id,number:x.leg.number,mission:x.leg.mission,aircraft:x.leg.aircraft,from:x.leg.from,to:x.leg.to,
@@ -11916,7 +11930,7 @@ function flightShadowMatch(e,legs){
     for(const ev of [leg.arrival,leg.departure]){
       const x=evaluate(leg,ev);if(!x)continue;
       matched.set(leg.id+":"+ev.side,x);
-      candidates.push({kind:ev.side,score:x.score,strong:x.strong&&!both,evidence:x.evidence,warnings:x.warnings,legs:[compact(x)]});
+      candidates.push({kind:ev.side,scope:"leg",score:x.score,strong:x.strong&&!both,evidence:x.evidence,warnings:x.warnings,legs:[compact(x)]});
     }
   }
   // The invoice must itself describe both movement roles. Pair only
@@ -11935,16 +11949,38 @@ function flightShadowMatch(e,legs){
         if(!x||!y||!a.departure||!b.arrival||x.ev.airport!==y.ev.airport)continue;
         const gap=(y.ev.stamp-x.ev.stamp)/60000;
         if(gap<0||gap>1440||a.order===b.order)continue;
-        candidates.push({kind:"turnaround",score:x.score+y.score+2,strong:x.strong&&y.strong&&x.delta!==null&&x.delta<=15&&y.delta!==null&&y.delta<=15,
+        candidates.push({kind:"turnaround",scope:"turnaround",score:x.score+y.score+2,strong:x.strong&&y.strong&&x.delta!==null&&x.delta<=15&&y.delta!==null&&y.delta<=15,
           evidence:[...new Set([...x.evidence,...y.evidence,"consecutive_same_airport_legs"])],warnings:[...new Set([...x.warnings,...y.warnings])],
           ground_minutes:gap,legs:[compact(x),compact(y)]});
       }
+    }
+  }
+  // Role-free evidence can refer to either end of the very same leg.
+  // Collapse it by stable leg ID rather than inventing a second candidate.
+  if(!arrivalRole&&!departureRole){
+    const unique=new Map();
+    for(const c of candidates){
+      const id=c.legs[0].id,old=unique.get(id);
+      if(!old||Number(c.strong)>Number(old.strong)||c.strong===old.strong&&c.score>old.score)unique.set(id,c);
+    }
+    candidates.splice(0,candidates.length,...unique.values());
+    const supported=candidates.filter(c=>c.strong),missions=new Set(candidates.map(c=>c.legs[0].mission));
+    // A mission can be established without choosing one of its legs. All
+    // plausible candidates must share that mission and aircraft, and have
+    // independent service evidence; never group weak or conflicting matches.
+    if(supported.length>1&&supported.length===candidates.length&&missions.size===1&&
+       supported[0].legs[0].mission&&new Set(supported.map(c=>c.legs[0].aircraft)).size===1){
+      candidates.splice(0,candidates.length,{kind:"mission",scope:"mission",mission:supported[0].legs[0].mission,
+        score:Math.max(...supported.map(c=>c.score)),strong:true,evidence:[...new Set(supported.flatMap(c=>c.evidence)),"multiple_legs_same_mission"],
+        warnings:[],legs:supported.flatMap(c=>c.legs)});
     }
   }
   candidates.sort((a,b)=>Number(b.strong)-Number(a.strong)||b.score-a.score||a.legs[0].id.localeCompare(b.legs[0].id));
   const strong=candidates.filter(c=>c.strong);
   result.candidate_count=candidates.length;
   result.candidates=candidates.slice(0,5);
+  result.assignment_conflicts=e.assignment_conflicts||[];
+  result.confidence=strong.length===1?"high":strong.length>1||candidates.length>1?"ambiguous":candidates.length?"low":"none";
   if(strong.length===1){result.status="strong_candidate";result.reason="Unique evidence-backed proposal; not linked.";}
   else if(strong.length>1){result.status="ambiguous";result.reason="Multiple evidence-backed proposals.";}
   else if(candidates.length>1){result.status="ambiguous";result.reason="Multiple plausible legs; no confirmed assignment.";}
@@ -11979,14 +12015,36 @@ function flightShadowEvidence(record){
   }
   if(!day&&(arrival_time||departure_time)){day=(arrival_time||departure_time).day;day_source="printed_movement_date";day_strength="service";}
   if(!day){day=organizationIsoDate(m.organization_overrides?.document_date);if(day)day_source="operator_document_date";}
-  const reg=canonicalRegistration(m.organization_overrides?.aircraft||trusted("aircraft_registration")).value||null;
+  const printedReg=canonicalRegistration(trusted("aircraft_registration")).value||null;
+  const overrideReg=canonicalRegistration(m.organization_overrides?.aircraft).value||null;
+  const reg=overrideReg||printedReg;
+  const assignment_conflicts=[];
+  if(overrideReg&&printedReg&&overrideReg!==printedReg)assignment_conflicts.push({field:"aircraft",existing:overrideReg,document:printedReg});
+  const printedAirport=globalThis.BillyAirportIntelligence.combine([trusted("airport_icao"),trusted("airport")].filter(Boolean));
+  const overrideAirport=m.organization_overrides?.airport?globalThis.BillyAirportIntelligence.resolve(m.organization_overrides.airport):null;
+  if(printedAirport.status==="resolved"&&overrideAirport?.status==="resolved"&&printedAirport.airport.icao!==overrideAirport.airport.icao)
+    assignment_conflicts.push({field:"airport",existing:overrideAirport.airport.icao,document:printedAirport.airport.icao});
+  const explicitMission=String(trusted("mission_number")||"").trim().toUpperCase();
+  const route=key=>{const a=globalThis.BillyAirportIntelligence.resolve(trusted(key));return a.status==="resolved"?a.airport.icao:null;};
   const airport=airportResolution(record);
   const handlers=[...new Set(["supplier_name","commercial_brand","invoice_issuer"].map(k=>flightShadowHandler(trusted(k))).filter(Boolean))];
   const pax=key=>{const v=trusted(key);if(v==null||String(v).trim()==="")return null;const p=canonicalNumber(v);return p.status==="ok"&&Number.isInteger(p.value)&&p.value>=0&&p.value<=1000?p.value:null;};
-  return {profile,day,day_source,day_strength,aircraft:reg,flight:number("flight_number"),arrival_number:number("arrival_flight_number"),departure_number:number("departure_flight_number"),
-    airport:airport.status==="resolved"?airport.icao:null,airport_conflict:["conflict","needs_review"].includes(airport.status),handlers,arrival_time,departure_time,
+  return {profile,day,day_source,day_strength,aircraft:reg,aircraft_source:overrideReg?"operator_context":"document",mission:/^[A-Z0-9-]{1,32}$/.test(explicitMission)?explicitMission:null,assignment_conflicts,flight:number("flight_number"),arrival_number:number("arrival_flight_number"),departure_number:number("departure_flight_number"),
+    airport:airport.status==="resolved"?airport.icao:null,airport_source:airport.source||null,arrival_origin:route("arrival_airport"),departure_destination:route("departure_destination"),airport_conflict:["conflict","needs_review"].includes(airport.status),handlers,arrival_time,departure_time,
     arrival_pax:pax("arrival_pax"),departure_pax:pax("departure_pax"),
     blocked:profile==="payment_slip"?"Payment slip: match via its expense, not independently.":m.reprocess_request||m.reprocess_audit_pending?"Reprocessing in progress.":null};
+}
+async function loadFlightShadowLegs(principal){
+  const flights=await database(principal,"GET","billy_flight_registry",{organization_id:"eq."+principal.organization_id,
+    select:"id,mission_number,flight_number,aircraft_registration,departure_icao,arrival_icao,scheduled_date,scheduled_obt,operational_data",
+    order:"scheduled_date.asc,scheduled_obt.asc,id.asc",limit:"1000"});
+  if(flights.length>=1000)throw Error("Flight registry exceeds shadow limit");
+  return flightShadowLegs(flights);
+}
+async function flightShadowReview(principal,record){
+  if(!["owner","reviewer"].includes(principal.role))return null;
+  try{return flightShadowMatch(flightShadowEvidence(record),await loadFlightShadowLegs(principal));}
+  catch{return {version:"0.2",mode:"shadow",status:"unavailable",reason:"Operational registry not available; review can continue.",candidates:[]};}
 }
 async function flightShadowAudit(req,principal){
   if(!["owner","reviewer"].includes(principal.role))return error("Flight audit requires HQ permission.",403);
@@ -11995,13 +12053,13 @@ async function flightShadowAudit(req,principal){
   const start=month+"-01",end=new Date(Date.UTC(+month.slice(0,4),+month.slice(5,7),1)).toISOString().slice(0,10),offset=+offsetRaw;
   const scope={organization_id:"eq."+principal.organization_id};
   const [records,flights]=await Promise.all([
-    database(principal,"GET","document_records",{...scope,select:"id,state,document_type,created_at,extracted_data,reviewed_data,review_metadata,regions_data",parent_document_id:"is.null",state:"in.(approved,extracted)",and:"(created_at.gte."+start+"T00:00:00Z,created_at.lt."+end+"T00:00:00Z)",order:"created_at.asc,id.asc",offset:String(offset),limit:"51"}),
+    database(principal,"GET","document_records",{...scope,select:"id,state,document_type,created_at,parent_document_id,extracted_data,reviewed_data,review_metadata,regions_data",state:"in.(approved,extracted)",and:"(created_at.gte."+start+"T00:00:00Z,created_at.lt."+end+"T00:00:00Z)",order:"created_at.asc,id.asc",offset:String(offset),limit:"51"}),
     database(principal,"GET","billy_flight_registry",{...scope,select:"id,mission_number,flight_number,aircraft_registration,departure_icao,arrival_icao,scheduled_date,scheduled_obt,operational_data",order:"scheduled_date.asc,scheduled_obt.asc,id.asc",limit:"1000"})
   ]);
   if(flights.length>=1000)return error("Flight registry exceeds the initial audit limit. Narrow the registry scope in a future release.",409);
   const legs=flightShadowLegs(flights);
-  return json({version:"0.1",mode:"shadow",month,scope:"root documents created in month (UTC)",registry_legs:flights.length,offset,has_more:records.length>50,
-    rows:records.slice(0,50).map(r=>{const d=r.reviewed_data||r.extracted_data||{};return {id:r.id,state:r.state,reference:String(d.invoice_number||d.release_number||d.transaction_reference||"").slice(0,80),...flightShadowMatch(flightShadowEvidence(r),legs)};})});
+  return json({version:"0.2",mode:"shadow",month,scope:"all approved and extracted records created in month (UTC), including attachments",registry_legs:flights.length,offset,has_more:records.length>50,
+    rows:records.slice(0,50).map(r=>{const d=r.reviewed_data||r.extracted_data||{};return {id:r.id,state:r.state,parent_document_id:r.parent_document_id||null,reference:String(d.invoice_number||d.release_number||d.transaction_reference||"").slice(0,80),...flightShadowMatch(flightShadowEvidence(r),legs)};})});
 }
 async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);

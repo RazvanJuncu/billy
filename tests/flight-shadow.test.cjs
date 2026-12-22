@@ -38,9 +38,11 @@ test("No pairing across intervening completed flights or scheduled-only legs",()
  assert.notEqual(match(e,legs([a,c,b])).status,"strong_candidate");
  assert.notEqual(match(e,legs([a,{...b,operational_data:{...b.operational_data,status:"READY"}}])).status,"strong_candidate");
 });
-test("Repeated flight number and unqualified expense date do not pick a leg",()=>{
+test("Repeated flight number can establish a mission but not a leg, and weak date stays advisory",()=>{
  const r=match({...e,arrival_time:null,departure_time:null,flight:"MYJ802",airport:"LOWW"},legs([a,b]));
- assert.equal(r.status,"ambiguous");
+ assert.equal(r.status,"strong_candidate");
+ assert.equal(r.candidates[0].scope,"mission");
+ assert.equal(r.candidates[0].legs.length,2);
  const w=match({...e,arrival_time:null,departure_time:null,day_source:"issue_date",day_strength:"weak"},legs([a]));
  assert.equal(w.status,"review_candidate");
 });
@@ -54,7 +56,8 @@ test("Audit endpoint reads only scoped HQ records and flight data; never writes 
  const route=edge.slice(edge.indexOf("async function flightShadowAudit("),edge.indexOf("async function handleVisionRequest("));
  assert.match(route,/!\["owner","reviewer"\]\.includes\(principal\.role\)/);
  assert.match(route,/organization_id:"eq\."\+principal\.organization_id/);
- assert.match(route,/parent_document_id:"is.null"/);
+ assert.match(route,/created_at,parent_document_id,extracted_data/);
+ assert.doesNotMatch(route,/parent_document_id:"is.null"/);
  assert.match(route,/mode:"shadow"/);
  assert.doesNotMatch(route,/database\(principal,"(?:POST|PATCH|DELETE)"/);
  assert.match(edge,/suffix==="\/api\/vision\/flight-shadow"\)return await flightShadowAudit/);
@@ -63,4 +66,40 @@ test("Audit endpoint reads only scoped HQ records and flight data; never writes 
  const ui=fs.readFileSync(path.join(__dirname,"../site/flight-shadow.js"),"utf8");
  assert.match(ui,/textContent/);
  assert.doesNotMatch(ui,/innerHTML|localStorage|sessionStorage/);
+});
+
+test("Different missions sharing a callsign remain ambiguous",()=>{
+ const r=match({...e,arrival_time:null,departure_time:null,flight:"MYJ802",airport:"LOWW"},legs([a,{...b,mission_number:"OTHER"}]));
+ assert.equal(r.status,"ambiguous");
+});
+test("Weak issue date may find a delayed leg but never establish a strong match",()=>{
+ const evidence={...e,arrival_time:null,departure_time:null,flight:"MYJ802",airport:"LOWW",day:"2026-12-10",day_strength:"weak",day_source:"issue_date"};
+ const r=match(evidence,legs([a]));
+ assert.equal(r.status,"review_candidate");
+ assert.ok(r.candidates[0].warnings.includes("document_date_after_service"));
+ assert.equal(match({...evidence,flight:null},legs([a])).status,"unmatched");
+});
+test("Explicit route mismatch and conflicting existing operator context prohibit strong proposals",()=>{
+ const r=match({...e,arrival_time:null,departure_time:null,airport:"LOWW",flight:"MYJ802",arrival_origin:"EGLL"},legs([a]));
+ assert.notEqual(r.status,"strong_candidate");
+ assert.ok(r.candidates[0].warnings.includes("printed_route_conflicts"));
+ const c=match({...e,assignment_conflicts:[{field:"aircraft",existing:"TEST-A",document:"TEST-B"}]},legs([a,b]));
+ assert.equal(c.status,"insufficient");
+ assert.equal(c.assignment_conflicts.length,1);
+});
+test("Legacy inbound number does not exclude distinct explicit outbound number",()=>{
+ const outbound={...b,flight_number:"TEST99"};
+ const r=match({...e,flight:"MYJ802",arrival_number:"MYJ802",departure_number:"TEST99"},legs([a,outbound]));
+ assert.equal(r.status,"strong_candidate");
+ assert.equal(r.candidates[0].scope,"turnaround");
+});
+test("Review sidecar is HQ scoped and read-only; client invalidates it on edits",()=>{
+ const route=edge.slice(edge.indexOf("async function loadFlightShadowLegs("),edge.indexOf("async function handleVisionRequest("));
+ assert.match(route,/organization_id:"eq."\+principal.organization_id/);
+ assert.match(route,/!\["owner","reviewer"\].includes\(principal.role\)/);
+ assert.doesNotMatch(route,/database\(principal,"(?:POST|PATCH|DELETE)"/);
+ assert.match(edge,/flightShadowReview\(principal,record\)/);
+ const ui=fs.readFileSync(path.join(__dirname,"../site/ramp-review.js"),"utf8");
+ assert.match(ui,/result.operational_shadow/);
+ assert.match(ui,/Saved evidence changed · reopen to recalculate/);
 });
