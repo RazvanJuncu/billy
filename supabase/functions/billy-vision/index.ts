@@ -4395,6 +4395,7 @@ async function database(principal,method,path,query,body,prefer="return=represen
     body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
   if(!response.ok){
     const failure=await response.json().catch(()=>null);
+    if(failure?.message==="AUDIT_SOURCE_ALREADY_STAGED")throw Error("AUDIT_SOURCE_ALREADY_STAGED");
     if(failure?.message==="POS_RECONCILIATION_REQUIRED"){
       const conflict=Error("POS_RECONCILIATION_REQUIRED");
       try{conflict.pos_candidates=JSON.parse(failure.details);}catch{}
@@ -12169,6 +12170,370 @@ async function flightAssistReject(req,principal){
   if(updated.length!==1)return error("Review changed; reopen before rejecting.",409);
   return json({saved:true,action:"reject"});
 }
+/* AUDIT_BRIDGE_START
+   Read-only HQ preflight. Client-reported source hashes are reconciliation
+   evidence, not proof of original identity or authority to upload/approve. */
+const AUDIT_BRIDGE_SCHEMA="billy-audit-bridge/1";
+const AUDIT_BRIDGE_FIELDS=["id","filename","media_type","vendor","amount","currency","document_date","service_date","invoice_number","category","applied_profile","record_kind","registration","flight_number","airport_icao","airport_iata","card_last4","paid","fiscal_document","pays_document_id","pays_document_ids","pays_state","attached_to","duplicate_of","duplicate_state","overall_confidence","status","review_missing","review_ready"];
+const AUDIT_BRIDGE_ID=/^[A-Za-z0-9_-]{1,128}$/;
+const AUDIT_BRIDGE_HASH=/^[a-f0-9]{64}$/;
+function auditBridgeManifest(input){
+  if(!input||input.schema!==AUDIT_BRIDGE_SCHEMA||!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.month||"")||
+    !Array.isArray(input.records)||input.records.length>500)throw Error("Invalid bridge manifest.");
+  const ids=new Set();
+  return {month:input.month,records:input.records.map(item=>{
+    const raw=item?.record,src=item?.source;
+    if(!raw||typeof raw.id!=="string"||!AUDIT_BRIDGE_ID.test(raw.id)||ids.has(raw.id)||
+       typeof raw.document_date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(raw.document_date)||
+       raw.document_date.slice(0,7)!==input.month)throw Error("Invalid or repeated record ID/date.");
+    ids.add(raw.id);
+    const record={};
+    for(const key of AUDIT_BRIDGE_FIELDS){
+      const v=raw[key];
+      if(v==null)record[key]=null;
+      else if(typeof v==="string"&&v.length<=1000)record[key]=v;
+      else if(typeof v==="boolean"||typeof v==="number"&&Number.isFinite(v))record[key]=v;
+      else if(Array.isArray(v)&&v.length<=100&&v.every(s=>typeof s==="string"&&s.length<=128))record[key]=v.slice();
+      else throw Error("Invalid bridge field.");
+    }
+    for(const k of ["vendor","currency","invoice_number","service_date","registration","flight_number","airport_icao","card_last4","status","record_kind","pays_document_id","pays_state","attached_to","duplicate_of","duplicate_state"])
+      if(record[k]!==null&&typeof record[k]!=="string")throw Error("Invalid bridge field type.");
+    if(record.amount!==null&&typeof record.amount!=="number"&&typeof record.amount!=="string")throw Error("Invalid amount.");
+    if(record.pays_document_ids!==null&&!Array.isArray(record.pays_document_ids))throw Error("Invalid payment relationship.");
+    if(!src||!["retrieved","pending","failed"].includes(src.state))throw Error("Invalid source state.");
+    let source={state:src.state};
+    if(src.state==="retrieved"){
+      if(typeof src.sha256!=="string"||!AUDIT_BRIDGE_HASH.test(src.sha256)||!Number.isInteger(src.bytes)||src.bytes<1||src.bytes>10485760||
+         !["application/pdf","image/jpeg","image/png","image/webp"].includes(src.mime))throw Error("Invalid source fingerprint.");
+      source={state:"retrieved",sha256:src.sha256,bytes:src.bytes,mime:src.mime};
+    }
+    return {record,source};
+  })};
+}
+function auditBridgeNorm(value){
+  return typeof value==="string"?value.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,""):"";
+}
+function auditBridgeDate(value){
+  if(typeof value!=="string")return null;
+  let m=value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  let y,mo,d;
+  if(m){[,y,mo,d]=m;}else{
+    m=value.trim().match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/);
+    if(!m)return null;
+    [,d,mo,y]=m;if(y.length===2)y="20"+y;
+  }
+  const normalized=y+"-"+mo.padStart(2,"0")+"-"+d.padStart(2,"0");
+  const parsed=new Date(normalized+"T00:00:00Z");
+  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===normalized?normalized:null;
+}
+function auditBridgeAmount(value){
+  // Integer minor units. Abstain on ambiguous single separators and precision.
+  if(typeof value==="number")return Number.isFinite(value)&&Math.abs(value)<1e10&&Math.abs(value*100-Math.round(value*100))<1e-5?Math.round(value*100):null;
+  if(typeof value!=="string")return null;
+  let s=value.trim().replace(/[\s\u00a0]/g,"");
+  if(/^[-+]?\d+$/.test(s))return auditBridgeAmount(Number(s));
+  if(/^[-+]?\d+[.,]\d{1,2}$/.test(s))return auditBridgeAmount(Number(s.replace(",",".")));
+  if(/^[-+]?\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(s))return auditBridgeAmount(Number(s.replace(/\./g,"").replace(",",".")));
+  if(/^[-+]?\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(s))return auditBridgeAmount(Number(s.replace(/,/g,"")));
+  return null;
+}
+function auditBridgeCurrency(value){
+  const n=auditBridgeNorm(value);
+  if(typeof value!=="string")return "";
+  const aliases={eur:"eur",euro:"eur",euros:"eur",czk:"czk",kc:"czk",ron:"ron",lei:"ron",leu:"ron",gbp:"gbp",usd:"usd",chf:"chf"};
+  return value.trim()==="€"?"eur":aliases[n]||n;
+}
+const auditBridgeSet=(arr,fn)=>new Set(arr.map(fn).filter(x=>x!==null&&x!==""));
+function auditBridgeFields(data){
+  const d=data&&typeof data==="object"?data:{};
+  return {
+    vendor:auditBridgeSet([d.supplier_name,d.delivery_document_issuer,d.commercial_brand,d.invoice_issuer,d.property_name],auditBridgeNorm),
+    reference:auditBridgeSet([d.invoice_number,d.release_number,d.transaction_reference,d.pos_transaction_number,d.service_reference,d.ticket_reference],auditBridgeNorm),
+    document_date:auditBridgeSet([d.issue_date,d.delivery_date,d.payment_date],auditBridgeDate),
+    service_date:auditBridgeSet([d.service_date,d.delivery_date],auditBridgeDate),
+    amount:auditBridgeSet([d.grand_total,d.payment_amount],auditBridgeAmount),
+    currency:auditBridgeSet([d.currency],auditBridgeCurrency),
+    registration:auditBridgeSet([d.aircraft_registration],auditBridgeNorm),
+    flight_number:auditBridgeSet([d.flight_number,d.flight_reference],auditBridgeNorm),
+    airport_icao:auditBridgeSet([d.airport_icao,d.airport],auditBridgeNorm),
+    card_last4:auditBridgeSet([d.card_last4],auditBridgeNorm)
+  };
+}
+function auditBridgeEvidence(record,data){
+  const d=auditBridgeFields(data),ref=auditBridgeNorm(record.invoice_number),vendor=auditBridgeNorm(record.vendor);
+  const reference=ref.length>=4&&d.reference.has(ref);
+  const vendorMatch=vendor.length>=5&&[...d.vendor].some(v=>v.length>=5&&(v===vendor||v.includes(vendor)||vendor.includes(v)));
+  const dates=[auditBridgeDate(record.document_date),auditBridgeDate(record.service_date)].filter(Boolean);
+  const date=dates.some(v=>d.document_date.has(v)||d.service_date.has(v));
+  const amount=auditBridgeAmount(record.amount),currency=auditBridgeCurrency(record.currency);
+  const money=amount!==null&&currency&&d.amount.has(amount)&&d.currency.has(currency);
+  const signals=[reference&&"reference",vendorMatch&&"vendor",date&&"date",money&&"amount_currency"].filter(Boolean);
+  return reference&&(date||vendorMatch||money)||vendorMatch&&date&&money?signals:[];
+}
+function auditBridgeCompare(record,data){
+  const d=auditBridgeFields(data);
+  const values={vendor:auditBridgeNorm(record.vendor),reference:auditBridgeNorm(record.invoice_number),
+    document_date:auditBridgeDate(record.document_date),service_date:auditBridgeDate(record.service_date),
+    amount:auditBridgeAmount(record.amount),currency:auditBridgeCurrency(record.currency),
+    registration:auditBridgeNorm(record.registration),flight_number:auditBridgeNorm(record.flight_number),
+    airport_icao:auditBridgeNorm(record.airport_icao),card_last4:auditBridgeNorm(record.card_last4)};
+  return Object.fromEntries(Object.entries(values).map(([field,value])=>{
+    const actual=d[field],missing=value===null||value==="";
+    return [field,missing?(actual.size?"billy_only":"not_compared"):!actual.size?"billy_missing":actual.has(value)?"agreement":"difference"];
+  }));
+}
+function auditBridgeReconcile(manifest,records,jobs,background){
+  const byHash=new Map(),sourceCounts=new Map(),byId=new Map(records.map(r=>[r.id,r]));
+  const addHash=(hash,x)=>{
+    if(!AUDIT_BRIDGE_HASH.test(hash||""))return;
+    if(!byHash.has(hash))byHash.set(hash,[]);
+    const rows=byHash.get(hash);
+    if(!rows.some(y=>y.id===x.id&&y.kind===x.kind))rows.push(x);
+  };
+  for(const r of records)addHash(r.source_sha256,{id:r.id,kind:"record",state:r.state,parent:r.parent_document_id||null});
+  for(const j of jobs){
+    if(byId.has(j.id)&&byId.get(j.id).source_sha256===j.source_sha256)continue;
+    addHash(j.source_sha256,{id:j.id,kind:"intake",state:j.status,parent:j.nested_parent_id||j.batch_id||null});
+  }
+  for(const j of background)addHash(j.source_sha256,{id:j.id,kind:"attachment_job",state:j.status,parent:j.parent_id||null});
+  for(const item of manifest.records)if(item.source.state==="retrieved")
+    sourceCounts.set(item.source.sha256,(sourceCounts.get(item.source.sha256)||0)+1);
+  const results=manifest.records.map(({record,source})=>{
+    const row={source_id:record.id,source_state:source.state,jetread_status:record.status,kind:record.record_kind,candidates:[],disposition:"unresolved"};
+    const candidates=records.flatMap(r=>{
+      const native=auditBridgeEvidence(record,r.extracted_data),reviewed=auditBridgeEvidence(record,r.reviewed_data);
+      const evidence=[...new Set([...native,...reviewed])];
+      return evidence.length?[{id:r.id,kind:"record",state:r.state,evidence}]:[];
+    });
+    if(source.state!=="retrieved"){row.disposition="source_unavailable";row.candidates=candidates;return row;}
+    const exact=byHash.get(source.sha256)||[];
+    row.candidates=exact.length?exact:candidates;
+    if(sourceCounts.get(source.sha256)>1||record.attached_to||record.duplicate_of||record.duplicate_state==="confirmed"||
+       exact.length>1||exact.some(x=>x.parent||x.state==="split"||x.kind==="attachment_job")){
+      row.disposition="source_family_attention";return row;
+    }
+    if(exact.length===1){
+      row.disposition="exact_source_candidate";
+      // Hash match alone is physical-file identity, not proof that the correct
+      // paper/page or financial interpretation was recognized.
+      const match=byId.get(exact[0].id);
+      if(match){
+        row.native_comparison=auditBridgeCompare(record,match.extracted_data);
+        if(match.reviewed_data)row.reviewed_comparison=auditBridgeCompare(record,match.reviewed_data);
+      }
+      return row;
+    }
+    row.disposition=candidates.length===1?"metadata_candidate":candidates.length>1?"multiple_candidates":"unresolved";
+    return row;
+  });
+  const exactReverse=new Map(),candidateReverse=new Map();
+  for(const row of results){
+    if(row.disposition==="exact_source_candidate"&&row.candidates.length===1){
+      const key=row.candidates[0].kind+":"+row.candidates[0].id;
+      if(!exactReverse.has(key))exactReverse.set(key,[]);
+      exactReverse.get(key).push(row);
+    }
+    if(row.disposition==="metadata_candidate"&&row.candidates.length===1){
+      const key=row.candidates[0].id;
+      if(!candidateReverse.has(key))candidateReverse.set(key,[]);
+      candidateReverse.get(key).push(row);
+    }
+  }
+  for(const rows of exactReverse.values())if(rows.length>1)for(const row of rows){row.disposition="source_family_attention";delete row.native_comparison;delete row.reviewed_comparison;}
+  for(const [id,rows] of candidateReverse)if(rows.length>1||exactReverse.has("record:"+id))for(const row of rows)row.disposition="multiple_candidates";
+  const counts={},fields={native:{},reviewed:{}};
+  for(const row of results){
+    counts[row.disposition]=(counts[row.disposition]||0)+1;
+    for(const [stage,key] of [["native","native_comparison"],["reviewed","reviewed_comparison"]]){
+      for(const [field,status] of Object.entries(row[key]||{})){
+        const stats=fields[stage][field]||(fields[stage][field]={});
+        stats[status]=(stats[status]||0)+1;
+      }
+    }
+  }
+  const covered=new Set(results.filter(r=>r.disposition==="exact_source_candidate"&&r.candidates[0]?.kind==="record").map(r=>r.candidates[0].id));
+  return {schema:AUDIT_BRIDGE_SCHEMA,month:manifest.month,source_records:manifest.records.length,
+    billy_records:records.length,billy_approved:records.filter(r=>r.state==="approved").length,
+    billy_intake_jobs:jobs.length,billy_attachment_jobs:background.length,
+    records_without_exact_source:records.length-covered.size,counts,fields,results,
+    mode:"read_only",uploads_authorized:false};
+}
+async function auditBridgeReadAll(principal,table,select,key="id"){
+  const all=[],pageSize=250;
+  for(let offset=0;offset<5000;offset+=pageSize){
+    const rows=await database(principal,"GET",table,{select,organization_id:"eq."+principal.organization_id,order:key+".asc",offset:String(offset),limit:String(pageSize)});
+    if(!Array.isArray(rows))throw Error("Incomplete audit inventory.");
+    all.push(...rows);
+    if(rows.length<pageSize){
+      if(new Set(all.map(r=>r[key])).size!==all.length)throw Error("Audit inventory changed during scan. Retry.");
+      return all;
+    }
+  }
+  throw Error("Audit inventory exceeds safe scan limit.");
+}
+async function auditBridgePreflight(req,principal){
+  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
+  if(!(req.headers.get("content-type")||"").toLowerCase().startsWith("application/json"))return error("JSON manifest required.",415);
+  const limit=2*1024*1024;
+  if(Number(req.headers.get("content-length")||0)>limit)return error("Manifest exceeds size limit.",413);
+  let manifest;
+  try{
+    const reader=req.body?.getReader();if(!reader)throw Error("Missing body.");
+    let n=0,text="";const decoder=new TextDecoder();
+    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>limit)return error("Manifest exceeds size limit.",413);text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}
+    finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+    manifest=auditBridgeManifest(JSON.parse(text));
+  }catch{return error("Invalid bridge manifest.",400);}
+  const [records,jobs,background]=await Promise.all([
+    auditBridgeReadAll(principal,"document_records","id,state,source_sha256,parent_document_id,extracted_data,reviewed_data"),
+    auditBridgeReadAll(principal,"billy_intake_jobs","id,status,source_sha256,batch_id,nested_parent_id"),
+    auditBridgeReadAll(principal,"billy_background_jobs","id,status,source_sha256,parent_id")
+  ]);
+  return json(auditBridgeReconcile(manifest,records,jobs,background));
+}
+
+/* A0.2 adds source-level planning, not automatic logical assignments. */
+function auditBridgeGroups(manifest){
+  const groups=new Map();
+  for(const item of manifest.records){
+    const key=item.source.state==="retrieved"?item.source.sha256:"unavailable:"+item.record.id;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(item);
+  }
+  return groups;
+}
+function auditBridgeFamilyIds(hash,records,jobs,background){
+  const ids=new Set();
+  for(const r of records)if(r.source_sha256===hash)ids.add(r.id);
+  for(const j of [...jobs,...background])if(j.source_sha256===hash)ids.add(j.id);
+  // Parent -> children only. A matching crop does not prove unrelated siblings.
+  for(let i=0;i<jobs.length+records.length;i++){
+    const before=ids.size;
+    for(const j of jobs)if(ids.has(j.batch_id)||ids.has(j.nested_parent_id))ids.add(j.id);
+    for(const j of background)if(ids.has(j.parent_id))ids.add(j.id);
+    for(const r of records)if(ids.has(r.parent_document_id))ids.add(r.id);
+    if(before===ids.size)break;
+  }
+  return ids;
+}
+function auditBridgePotential(r,data){
+  const d=auditBridgeFields(data),ref=auditBridgeNorm(r.invoice_number),vendor=auditBridgeNorm(r.vendor);
+  const reference=ref.length>=5&&d.reference.has(ref);
+  const vendorMatch=vendor.length>=5&&[...d.vendor].some(v=>v.length>=5&&(v===vendor||v.includes(vendor)||vendor.includes(v)));
+  const date=[auditBridgeDate(r.document_date),auditBridgeDate(r.service_date)].some(v=>v&&(d.document_date.has(v)||d.service_date.has(v)));
+  const amount=auditBridgeAmount(r.amount),currency=auditBridgeCurrency(r.currency);
+  const money=amount!==null&&d.amount.has(amount)&&(!currency||!d.currency.size||d.currency.has(currency));
+  return reference||date&&(vendorMatch||money);
+}
+function auditBridgeBatchPlan(manifest,records,jobs,background,ledger,cutoff,onlyHash=null){
+  if(!auditBridgeDate(cutoff)||auditBridgeDate(cutoff)!==cutoff||cutoff.slice(0,7)!==manifest.month)throw Error("Choose a valid last-manual-upload date in the audit month.");
+  const groups=auditBridgeGroups(manifest),complete=manifest.records.length>0&&manifest.records.every(x=>x.source.state==="retrieved");
+  const results=[];
+  for(const [hash,items] of groups){
+    if(onlyHash&&onlyHash!==hash)continue;
+    const source=items[0].source,ids=items.map(x=>x.record.id).sort(),sourceRecords=items.map(x=>x.record);
+    const current=ledger.find(x=>x.source_sha256===hash);
+    const overlaps=ledger.filter(x=>x.source_ids?.some(id=>ids.includes(id)));
+    const family=auditBridgeFamilyIds(hash,records,jobs,background);
+    const mappings=sourceRecords.map(r=>{
+      const candidates=records.flatMap(b=>{
+        const signals=[...new Set([...auditBridgeEvidence(r,b.extracted_data),...auditBridgeEvidence(r,b.reviewed_data)])];
+        if(!signals.length&&!family.has(b.id))return [];
+        return [{id:b.id,state:b.state,exact_family:family.has(b.id),evidence:signals,
+          native_comparison:auditBridgeCompare(r,b.extracted_data),
+          reviewed_comparison:b.reviewed_data?auditBridgeCompare(r,b.reviewed_data):null}];
+      });
+      // Unique printed reference, preferring actual source-family membership.
+      const refs=candidates.filter(c=>c.evidence.includes("reference"));
+      const pool=refs.some(c=>c.exact_family)?refs.filter(c=>c.exact_family):refs;
+      return {source_id:r.id,reference_candidate:pool.length===1?pool[0].id:null,candidates};
+    });
+    const reverse=new Map();
+    for(const m of mappings)if(m.reference_candidate)reverse.set(m.reference_candidate,(reverse.get(m.reference_candidate)||0)+1);
+    for(const m of mappings)if(reverse.get(m.reference_candidate)>1)m.reference_candidate=null;
+    const potential=records.filter(b=>sourceRecords.some(r=>auditBridgePotential(r,b.extracted_data)||auditBridgePotential(r,b.reviewed_data))).map(b=>b.id);
+    const problems=[];
+    if(!complete)problems.push("incomplete_scan");
+    if(source.state!=="retrieved")problems.push("source_unavailable");
+    if(items.some(x=>x.source.bytes!==source.bytes||x.source.mime!==source.mime))problems.push("inconsistent_fingerprint");
+    if(ids.length>10)problems.push("family_too_large");
+    if(sourceRecords.some(r=>r.status!=="reviewed"))problems.push("not_reviewed");
+    if(sourceRecords.some(r=>r.attached_to||r.duplicate_of||r.duplicate_state==="confirmed"))problems.push("attachment_or_duplicate");
+    if(sourceRecords.some(r=>!["line_item","payment"].includes(r.record_kind)))problems.push("non_expense_document");
+    if(sourceRecords.some(r=>!auditBridgeDate(r.document_date)||r.document_date<=cutoff))problems.push("manual_upload_overlap_period");
+    // Related payment edges are preserved, not mistaken for physical identity.
+    if(sourceRecords.some(r=>!auditBridgeNorm(r.vendor)||auditBridgeAmount(r.amount)===null||!auditBridgeCurrency(r.currency)))problems.push("weak_identity");
+    let disposition;
+    if(current)disposition=current.job_id&&JSON.stringify([...current.source_ids].sort())===JSON.stringify(ids)?"already_staged":"identity_conflict";
+    else if(overlaps.length)disposition="identity_conflict";
+    else if(family.size)disposition="existing_source";
+    else if(mappings.some(m=>m.candidates.length)||potential.length)disposition="possible_existing";
+    else disposition=problems.length?"hold":"new_candidate";
+    results.push({sha256:source.state==="retrieved"?hash:null,source_ids:ids,bytes:source.bytes||0,mime:source.mime||null,
+      disposition,reasons:problems,existing_family_ids:[...family],potential_record_ids:potential,
+      job_id:current?.job_id||null,job_status:current?.job_id?jobs.find(j=>j.id===current.job_id)?.status||null:null,
+      job_attempts:current?.job_id?jobs.find(j=>j.id===current.job_id)?.attempts??null:null,
+      job_attention:current?.job_id?jobs.find(j=>j.id===current.job_id)?.attention_reason||null:null,mappings});
+  }
+  const counts={};
+  for(const g of results)counts[g.disposition]=(counts[g.disposition]||0)+1;
+  return {cutoff,complete,physical_sources:groups.size,counts,groups:results};
+}
+async function auditBridgeBatchInventory(principal){
+  return await Promise.all([
+    auditBridgeReadAll(principal,"document_records","id,state,source_sha256,parent_document_id,extracted_data,reviewed_data"),
+    auditBridgeReadAll(principal,"billy_intake_jobs","id,status,source_sha256,batch_id,nested_parent_id,attempts,attention_reason"),
+    auditBridgeReadAll(principal,"billy_background_jobs","id,status,source_sha256,parent_id"),
+    auditBridgeReadAll(principal,"billy_audit_sources","source_sha256,source_ids,job_id","source_sha256")
+  ]);
+}
+async function auditBridgeBatch(req,principal,mode){
+  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
+  const limit=2*1024*1024,maxBytes=10485760;
+  let manifest,cutoff,file,hash,bytes;
+  try{
+    if(mode==="plan"){
+      if(!(req.headers.get("content-type")||"").startsWith("application/json")||Number(req.headers.get("content-length")||0)>limit)return error("Invalid batch plan body.",413);
+      // Enforce actual length even when Content-Length is missing.
+      const reader=req.body.getReader(),decoder=new TextDecoder();let size=0,raw="";
+      try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit)return error("Manifest too large.",413);raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}
+      finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+      const data=JSON.parse(raw);manifest=auditBridgeManifest(data.manifest);cutoff=data.cutoff;
+    }else{
+      if(!await intakeEnabled(principal))return error("HQ intake is not enabled.",503);
+      if(!(req.headers.get("content-type")||"").startsWith("multipart/form-data")||Number(req.headers.get("content-length")||0)>maxBytes+limit+65536)return error("Invalid batch upload body.",413);
+      // Bound streamed multipart before parsing, including chunked requests.
+      const reader=req.body.getReader(),chunks=[];let size=0;
+      try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes+limit+65536)return error("Batch body too large.",413);chunks.push(value);}}
+      finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+      const form=await new Response(new Blob(chunks),{headers:{"Content-Type":req.headers.get("content-type")}}).formData();
+      const raw=form.get("manifest");cutoff=form.get("cutoff");hash=form.get("sha256");file=form.get("file");
+      if(typeof raw!=="string"||new TextEncoder().encode(raw).byteLength>limit||typeof hash!=="string"||!AUDIT_BRIDGE_HASH.test(hash)||!(file instanceof File)||!file.size||file.size>maxBytes)return error("Invalid source payload.",400);
+      manifest=auditBridgeManifest(JSON.parse(raw));bytes=new Uint8Array(await file.arrayBuffer());
+      if(await sha256(bytes)!==hash)return error("Source changed since preflight. Rescan.",409);
+    }
+    if(typeof cutoff!=="string"||auditBridgeDate(cutoff)!==cutoff||cutoff.slice(0,7)!==manifest.month)return error("Invalid manual upload cutoff.",400);
+  }catch{return error("Invalid batch request.",400);}
+  const [records,jobs,background,ledger]=await auditBridgeBatchInventory(principal);
+  const plan=auditBridgeBatchPlan(manifest,records,jobs,background,ledger,cutoff,mode==="stage"?hash:null);
+  if(mode==="plan")return json({schema:AUDIT_BRIDGE_SCHEMA,month:manifest.month,mode:"read_only",uploads_authorized:false,batch_plan:plan,
+    ...auditBridgeReconcile(manifest,records,jobs,background)});
+  const group=plan.groups[0];
+  if(!group||group.sha256!==hash||group.bytes!==file.size)return error("Source is not in this verified manifest.",409);
+  let mime;try{mime=mimeOf(file.name,bytes);}catch{return error("Invalid source signature.",400);}
+  if(mime!==group.mime)return error("Source type changed since preflight.",409);
+  if(group.disposition==="already_staged")return json({accepted:true,state:"already_staged",job_id:group.job_id},200);
+  if(group.disposition!=="new_candidate")return json({accepted:false,state:"held",disposition:group.disposition,reasons:group.reasons},409);
+  const rows=auditBridgeGroups(manifest).get(hash).map(x=>x.record);
+  const result=await database(principal,"POST","rpc/billy_audit_stage_source",{},{
+    p_org:principal.organization_id,p_user:principal.user_id,p_hash:hash,p_mime:mime,p_bytes:bytes.byteLength,p_b64:b64(bytes),
+    p_filename:safeFileName(file.name),p_month:manifest.month,p_records:rows
+  });
+  if(!["queued","already_staged"].includes(result?.state)||!INTAKE_UUID.test(result.job_id||""))
+    return json({accepted:false,state:"held",disposition:result?.state||"unconfirmed"},409);
+  return json({accepted:true,state:result.state,job_id:result.job_id},result.state==="queued"?202:200);
+}
+/* AUDIT_BRIDGE_END */
 async function loadFlightShadowLegs(principal){
   const flights=await database(principal,"GET","billy_flight_registry",{organization_id:"eq."+principal.organization_id,
     select:"id,mission_number,flight_number,aircraft_registration,departure_icao,arrival_icao,scheduled_date,scheduled_obt,operational_data",
@@ -12283,222 +12648,7 @@ async function flightShadowAudit(req,principal){
   return json({version:"0.2",mode:"shadow",month,scope:"all approved and extracted records created in month (UTC), including attachments",registry_legs:flights.length,offset,has_more:records.length>50,
     rows:records.slice(0,50).map(r=>{const d=r.reviewed_data||r.extracted_data||{};return {id:r.id,state:r.state,parent_document_id:r.parent_document_id||null,reference:String(d.invoice_number||d.release_number||d.transaction_reference||"").slice(0,80),...flightShadowMatch(flightShadowEvidence(r),legs)};})});
 }
-/* AUDIT_BRIDGE_START
-   Read-only HQ preflight. Client-reported source hashes are reconciliation
-   evidence, not proof of original identity or authority to upload/approve. */
-const AUDIT_BRIDGE_SCHEMA="billy-audit-bridge/1";
-const AUDIT_BRIDGE_FIELDS=["id","filename","media_type","vendor","amount","currency","document_date","service_date","invoice_number","category","applied_profile","record_kind","registration","flight_number","airport_icao","airport_iata","card_last4","paid","fiscal_document","pays_document_id","pays_document_ids","pays_state","attached_to","duplicate_of","duplicate_state","overall_confidence","status","review_missing","review_ready"];
-const AUDIT_BRIDGE_ID=/^[A-Za-z0-9_-]{1,128}$/;
-const AUDIT_BRIDGE_HASH=/^[a-f0-9]{64}$/;
-function auditBridgeManifest(input){
-  if(!input||input.schema!==AUDIT_BRIDGE_SCHEMA||!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.month||"")||
-    !Array.isArray(input.records)||input.records.length>500)throw Error("Invalid bridge manifest.");
-  const ids=new Set();
-  return {month:input.month,records:input.records.map(item=>{
-    const raw=item?.record,src=item?.source;
-    if(!raw||typeof raw.id!=="string"||!AUDIT_BRIDGE_ID.test(raw.id)||ids.has(raw.id)||
-       typeof raw.document_date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(raw.document_date)||
-       raw.document_date.slice(0,7)!==input.month)throw Error("Invalid or repeated record ID/date.");
-    ids.add(raw.id);
-    const record={};
-    for(const key of AUDIT_BRIDGE_FIELDS){
-      const v=raw[key];
-      if(v==null)record[key]=null;
-      else if(typeof v==="string"&&v.length<=1000)record[key]=v;
-      else if(typeof v==="boolean"||typeof v==="number"&&Number.isFinite(v))record[key]=v;
-      else if(Array.isArray(v)&&v.length<=100&&v.every(s=>typeof s==="string"&&s.length<=128))record[key]=v.slice();
-      else throw Error("Invalid bridge field.");
-    }
-    for(const k of ["vendor","currency","invoice_number","service_date","registration","flight_number","airport_icao","card_last4","status","record_kind","pays_document_id","pays_state","attached_to","duplicate_of","duplicate_state"])
-      if(record[k]!==null&&typeof record[k]!=="string")throw Error("Invalid bridge field type.");
-    if(record.amount!==null&&typeof record.amount!=="number"&&typeof record.amount!=="string")throw Error("Invalid amount.");
-    if(record.pays_document_ids!==null&&!Array.isArray(record.pays_document_ids))throw Error("Invalid payment relationship.");
-    if(!src||!["retrieved","pending","failed"].includes(src.state))throw Error("Invalid source state.");
-    let source={state:src.state};
-    if(src.state==="retrieved"){
-      if(typeof src.sha256!=="string"||!AUDIT_BRIDGE_HASH.test(src.sha256)||!Number.isInteger(src.bytes)||src.bytes<1||src.bytes>10485760||
-         !["application/pdf","image/jpeg","image/png","image/webp"].includes(src.mime))throw Error("Invalid source fingerprint.");
-      source={state:"retrieved",sha256:src.sha256,bytes:src.bytes,mime:src.mime};
-    }
-    return {record,source};
-  })};
-}
-function auditBridgeNorm(value){
-  return typeof value==="string"?value.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,""):"";
-}
-function auditBridgeDate(value){
-  if(typeof value!=="string")return null;
-  let m=value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  let y,mo,d;
-  if(m){[,y,mo,d]=m;}else{
-    m=value.trim().match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/);
-    if(!m)return null;
-    [,d,mo,y]=m;if(y.length===2)y="20"+y;
-  }
-  const normalized=y+"-"+mo.padStart(2,"0")+"-"+d.padStart(2,"0");
-  const parsed=new Date(normalized+"T00:00:00Z");
-  return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===normalized?normalized:null;
-}
-function auditBridgeAmount(value){
-  // Integer minor units. Abstain on ambiguous single separators and precision.
-  if(typeof value==="number")return Number.isFinite(value)&&Math.abs(value)<1e10&&Math.abs(value*100-Math.round(value*100))<1e-5?Math.round(value*100):null;
-  if(typeof value!=="string")return null;
-  let s=value.trim().replace(/[\s\u00a0]/g,"");
-  if(/^[-+]?\d+$/.test(s))return auditBridgeAmount(Number(s));
-  if(/^[-+]?\d+[.,]\d{1,2}$/.test(s))return auditBridgeAmount(Number(s.replace(",",".")));
-  if(/^[-+]?\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(s))return auditBridgeAmount(Number(s.replace(/\./g,"").replace(",",".")));
-  if(/^[-+]?\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(s))return auditBridgeAmount(Number(s.replace(/,/g,"")));
-  return null;
-}
-const auditBridgeSet=(arr,fn)=>new Set(arr.map(fn).filter(x=>x!==null&&x!==""));
-function auditBridgeFields(data){
-  const d=data&&typeof data==="object"?data:{};
-  return {
-    vendor:auditBridgeSet([d.supplier_name,d.delivery_document_issuer,d.commercial_brand,d.invoice_issuer,d.property_name],auditBridgeNorm),
-    reference:auditBridgeSet([d.invoice_number,d.release_number,d.transaction_reference,d.pos_transaction_number,d.service_reference,d.ticket_reference],auditBridgeNorm),
-    document_date:auditBridgeSet([d.issue_date,d.delivery_date,d.payment_date],auditBridgeDate),
-    service_date:auditBridgeSet([d.service_date,d.delivery_date],auditBridgeDate),
-    amount:auditBridgeSet([d.grand_total,d.payment_amount],auditBridgeAmount),
-    currency:auditBridgeSet([d.currency],auditBridgeNorm),
-    registration:auditBridgeSet([d.aircraft_registration],auditBridgeNorm),
-    flight_number:auditBridgeSet([d.flight_number,d.flight_reference],auditBridgeNorm),
-    airport_icao:auditBridgeSet([d.airport_icao,d.airport],auditBridgeNorm),
-    card_last4:auditBridgeSet([d.card_last4],auditBridgeNorm)
-  };
-}
-function auditBridgeEvidence(record,data){
-  const d=auditBridgeFields(data),ref=auditBridgeNorm(record.invoice_number),vendor=auditBridgeNorm(record.vendor);
-  const reference=ref.length>=4&&d.reference.has(ref);
-  const vendorMatch=vendor.length>=5&&[...d.vendor].some(v=>v.length>=5&&(v===vendor||v.includes(vendor)||vendor.includes(v)));
-  const dates=[auditBridgeDate(record.document_date),auditBridgeDate(record.service_date)].filter(Boolean);
-  const date=dates.some(v=>d.document_date.has(v)||d.service_date.has(v));
-  const amount=auditBridgeAmount(record.amount),currency=auditBridgeNorm(record.currency);
-  const money=amount!==null&&currency&&d.amount.has(amount)&&d.currency.has(currency);
-  const signals=[reference&&"reference",vendorMatch&&"vendor",date&&"date",money&&"amount_currency"].filter(Boolean);
-  return reference&&(date||vendorMatch||money)||vendorMatch&&date&&money?signals:[];
-}
-function auditBridgeCompare(record,data){
-  const d=auditBridgeFields(data);
-  const values={vendor:auditBridgeNorm(record.vendor),reference:auditBridgeNorm(record.invoice_number),
-    document_date:auditBridgeDate(record.document_date),service_date:auditBridgeDate(record.service_date),
-    amount:auditBridgeAmount(record.amount),currency:auditBridgeNorm(record.currency),
-    registration:auditBridgeNorm(record.registration),flight_number:auditBridgeNorm(record.flight_number),
-    airport_icao:auditBridgeNorm(record.airport_icao),card_last4:auditBridgeNorm(record.card_last4)};
-  return Object.fromEntries(Object.entries(values).map(([field,value])=>{
-    const actual=d[field],missing=value===null||value==="";
-    return [field,missing?(actual.size?"billy_only":"not_compared"):!actual.size?"billy_missing":actual.has(value)?"agreement":"difference"];
-  }));
-}
-function auditBridgeReconcile(manifest,records,jobs,background){
-  const byHash=new Map(),sourceCounts=new Map(),byId=new Map(records.map(r=>[r.id,r]));
-  const addHash=(hash,x)=>{
-    if(!AUDIT_BRIDGE_HASH.test(hash||""))return;
-    if(!byHash.has(hash))byHash.set(hash,[]);
-    const rows=byHash.get(hash);
-    if(!rows.some(y=>y.id===x.id&&y.kind===x.kind))rows.push(x);
-  };
-  for(const r of records)addHash(r.source_sha256,{id:r.id,kind:"record",state:r.state,parent:r.parent_document_id||null});
-  for(const j of jobs){
-    if(byId.has(j.id)&&byId.get(j.id).source_sha256===j.source_sha256)continue;
-    addHash(j.source_sha256,{id:j.id,kind:"intake",state:j.status,parent:j.nested_parent_id||j.batch_id||null});
-  }
-  for(const j of background)addHash(j.source_sha256,{id:j.id,kind:"attachment_job",state:j.status,parent:j.parent_id||null});
-  for(const item of manifest.records)if(item.source.state==="retrieved")
-    sourceCounts.set(item.source.sha256,(sourceCounts.get(item.source.sha256)||0)+1);
-  const results=manifest.records.map(({record,source})=>{
-    const row={source_id:record.id,source_state:source.state,jetread_status:record.status,kind:record.record_kind,candidates:[],disposition:"unresolved"};
-    const candidates=records.flatMap(r=>{
-      const native=auditBridgeEvidence(record,r.extracted_data),reviewed=auditBridgeEvidence(record,r.reviewed_data);
-      const evidence=[...new Set([...native,...reviewed])];
-      return evidence.length?[{id:r.id,kind:"record",state:r.state,evidence}]:[];
-    });
-    if(source.state!=="retrieved"){row.disposition="source_unavailable";row.candidates=candidates;return row;}
-    const exact=byHash.get(source.sha256)||[];
-    row.candidates=exact.length?exact:candidates;
-    if(sourceCounts.get(source.sha256)>1||record.attached_to||record.duplicate_of||record.duplicate_state==="confirmed"||
-       exact.length>1||exact.some(x=>x.parent||x.state==="split"||x.kind==="attachment_job")){
-      row.disposition="source_family_attention";return row;
-    }
-    if(exact.length===1){
-      row.disposition="exact_source_candidate";
-      // Hash match alone is physical-file identity, not proof that the correct
-      // paper/page or financial interpretation was recognized.
-      const match=byId.get(exact[0].id);
-      if(match){
-        row.native_comparison=auditBridgeCompare(record,match.extracted_data);
-        if(match.reviewed_data)row.reviewed_comparison=auditBridgeCompare(record,match.reviewed_data);
-      }
-      return row;
-    }
-    row.disposition=candidates.length===1?"metadata_candidate":candidates.length>1?"multiple_candidates":"unresolved";
-    return row;
-  });
-  const exactReverse=new Map(),candidateReverse=new Map();
-  for(const row of results){
-    if(row.disposition==="exact_source_candidate"&&row.candidates.length===1){
-      const key=row.candidates[0].kind+":"+row.candidates[0].id;
-      if(!exactReverse.has(key))exactReverse.set(key,[]);
-      exactReverse.get(key).push(row);
-    }
-    if(row.disposition==="metadata_candidate"&&row.candidates.length===1){
-      const key=row.candidates[0].id;
-      if(!candidateReverse.has(key))candidateReverse.set(key,[]);
-      candidateReverse.get(key).push(row);
-    }
-  }
-  for(const rows of exactReverse.values())if(rows.length>1)for(const row of rows){row.disposition="source_family_attention";delete row.native_comparison;delete row.reviewed_comparison;}
-  for(const [id,rows] of candidateReverse)if(rows.length>1||exactReverse.has("record:"+id))for(const row of rows)row.disposition="multiple_candidates";
-  const counts={},fields={native:{},reviewed:{}};
-  for(const row of results){
-    counts[row.disposition]=(counts[row.disposition]||0)+1;
-    for(const [stage,key] of [["native","native_comparison"],["reviewed","reviewed_comparison"]]){
-      for(const [field,status] of Object.entries(row[key]||{})){
-        const stats=fields[stage][field]||(fields[stage][field]={});
-        stats[status]=(stats[status]||0)+1;
-      }
-    }
-  }
-  const covered=new Set(results.filter(r=>r.disposition==="exact_source_candidate"&&r.candidates[0]?.kind==="record").map(r=>r.candidates[0].id));
-  return {schema:AUDIT_BRIDGE_SCHEMA,month:manifest.month,source_records:manifest.records.length,
-    billy_records:records.length,billy_approved:records.filter(r=>r.state==="approved").length,
-    billy_intake_jobs:jobs.length,billy_attachment_jobs:background.length,
-    records_without_exact_source:records.length-covered.size,counts,fields,results,
-    mode:"read_only",uploads_authorized:false};
-}
-async function auditBridgeReadAll(principal,table,select){
-  const all=[],pageSize=250;
-  for(let offset=0;offset<5000;offset+=pageSize){
-    const rows=await database(principal,"GET",table,{select,organization_id:"eq."+principal.organization_id,order:"id.asc",offset:String(offset),limit:String(pageSize)});
-    if(!Array.isArray(rows))throw Error("Incomplete audit inventory.");
-    all.push(...rows);
-    if(rows.length<pageSize){
-      if(new Set(all.map(r=>r.id)).size!==all.length)throw Error("Audit inventory changed during scan. Retry.");
-      return all;
-    }
-  }
-  throw Error("Audit inventory exceeds safe scan limit.");
-}
-async function auditBridgePreflight(req,principal){
-  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
-  if(!(req.headers.get("content-type")||"").toLowerCase().startsWith("application/json"))return error("JSON manifest required.",415);
-  const limit=2*1024*1024;
-  if(Number(req.headers.get("content-length")||0)>limit)return error("Manifest exceeds size limit.",413);
-  let manifest;
-  try{
-    const reader=req.body?.getReader();if(!reader)throw Error("Missing body.");
-    let n=0,text="";const decoder=new TextDecoder();
-    try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>limit)return error("Manifest exceeds size limit.",413);text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}
-    finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
-    manifest=auditBridgeManifest(JSON.parse(text));
-  }catch{return error("Invalid bridge manifest.",400);}
-  const [records,jobs,background]=await Promise.all([
-    auditBridgeReadAll(principal,"document_records","id,state,source_sha256,parent_document_id,extracted_data,reviewed_data"),
-    auditBridgeReadAll(principal,"billy_intake_jobs","id,status,source_sha256,batch_id,nested_parent_id"),
-    auditBridgeReadAll(principal,"billy_background_jobs","id,status,source_sha256,parent_id")
-  ]);
-  return json(auditBridgeReconcile(manifest,records,jobs,background));
-}
-/* AUDIT_BRIDGE_END */
+
 
 async function handleVisionRequest(req){
   if(req.method==="OPTIONS")return cors(req);
@@ -12518,13 +12668,18 @@ async function handleVisionRequest(req){
     const principal=await trusted(req);
     const authenticationMs=(typeof performance==="undefined"?Date.now():performance.now())-authStarted;
     if(!principal)return error("Sign in to an approved Billy team first.",401);
-    if(suffix==="/api/vision/audit-bridge")return await auditBridgePreflight(req,principal);
+    if(suffix==="/api/vision/audit-bridge"){
+      const mode=new URL(req.url).searchParams.get("mode");
+      if(mode==="plan"||mode==="stage")return await auditBridgeBatch(req,principal,mode);
+      if(mode!==null)return error("Unknown audit mode.",400);
+      return await auditBridgePreflight(req,principal);
+    }
     if(suffix==="/api/vision/intake"){
       if(!await intakeEnabled(principal))return error("HQ intake is not enabled for this account.",503);
       const jobId=new URL(req.url).searchParams.get("job_id");
       if(jobId!==null&&new URL(req.url).searchParams.get("attention")==="1")return await intakeAttention(principal,jobId,req);
       if(jobId!==null&&req.method==="GET")return await intakeReviewDetail(principal,jobId);
-      return await intake(req,principal);
+      try{return await intake(req,principal);}catch(e){if(e?.message==="AUDIT_SOURCE_ALREADY_STAGED")return error("This exact document is already staged by the audit bridge.",409);throw e;}
     }
     if(suffix==="/api/vision/background")return await backgroundJobs(req,principal);
     if(suffix==="/api/vision/cards")
