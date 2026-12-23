@@ -1,0 +1,41 @@
+name: Audit bridge source ledger database checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  isolated-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: billy_audit_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: psql -h localhost -U postgres -d billy_audit_test -f tests/sql/audit-bridge.sql
+        env:
+          PGPASSWORD: local-test-only
+      - name: Concurrent retries converge on one intake job
+        env:
+          PGPASSWORD: local-test-only
+        run: |
+          SQL=$(cat <<'EOF'
+          set role service_role; select public.test_audit_stage('20000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','%PDF-concurrent','[{"id":"concurrent","status":"reviewed","document_date":"2026-12-20","record_kind":"line_item"}]'::jsonb);
+          EOF
+          )
+          psql -X -qAt -v ON_ERROR_STOP=1 -h localhost -U postgres -d billy_audit_test -c "$SQL" >/tmp/audit-a & A=$!
+          psql -X -qAt -v ON_ERROR_STOP=1 -h localhost -U postgres -d billy_audit_test -c "$SQL" >/tmp/audit-b & B=$!
+          wait "$A"; wait "$B"
+          python -c 'import json; a,b=[json.load(open("/tmp/audit-"+x)) for x in ("a","b")]; assert {a["state"],b["state"]}=={"queued","already_staged"}; assert a["job_id"]==b["job_id"]'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/audit-bridge.test.cjs tests/audit-batch.test.cjs
