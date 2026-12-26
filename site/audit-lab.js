@@ -35,6 +35,8 @@
     unlock=button("Unlock bulk after canary review",()=>void unlockBatch()),
     cleanup=button("Preview batch cleanup",()=>void cleanupBatch());
   const pipelineSummary=e("p","No persistent work list loaded.");
+  const attentionSummary=e("p","No attention snapshot loaded."),attentionList=e("div");
+  const acknowledge=button("Acknowledge current exceptions",()=>void acknowledgeAttention());
   const retryFailed=button("Retry failed transfers once",()=>void retryPipeline());
   const auditButton=button("Refresh engineering audit",()=>void engineeringAudit());
   const verifyButton=button("Verify disputed fields with AI",()=>void verifyDisputes());
@@ -45,7 +47,8 @@
   const engineBody=e("div");
   safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup,
     e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,
-    e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 processing families needing attention pause admission. The token threshold counts stored native extraction tokens only, not total provider billing."));
+    e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
+    e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
   actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,status,actions,safety,
     e("h2","Engineering audit"),auditButton,verifyButton,exportIssues,engineBody,body);document.body.append(dialog);
   const style=e("style");style.textContent=".billy-audit-dialog{box-sizing:border-box;width:min(960px,95vw);max-height:88vh;overflow:auto;background:var(--surface,#121719);color:var(--text,#edf1f3);border:1px solid #48545a;border-radius:14px;padding:20px;text-align:left}.billy-audit-dialog::backdrop{background:#0009}.billy-audit-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.billy-audit-dialog h1{font-size:23px;margin:0}.billy-audit-dialog h2{font-size:16px;margin:18px 0 8px}.billy-audit-dialog p{font-size:13px;line-height:1.55}.billy-audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.billy-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.billy-audit-tile{border:1px solid #48545a;padding:10px;border-radius:8px;font-size:12px;overflow-wrap:anywhere}.billy-audit-tile strong{display:block;font-size:22px}.billy-audit-dialog table{width:100%;border-collapse:collapse;font-size:12px}.billy-audit-dialog th,.billy-audit-dialog td{text-align:left;padding:7px;vertical-align:top;border-bottom:1px solid #48545a;overflow-wrap:anywhere}.billy-audit-scroll{overflow:auto;max-height:45vh}.billy-audit-dialog select{max-width:100%;font:inherit;margin:8px 0;padding:5px}.billy-audit-dialog details{margin:12px 0}.billy-audit-status{min-height:1.5em;color:#a6bbc9}";document.head.append(style);
@@ -79,6 +82,16 @@
     pipelineSummary.textContent=configured?Object.entries(pipelineState.counts||{}).map(([k,v])=>v+" "+k).join(" · ")+" · persisted on server":"No persistent work list loaded.";
     tokenBudget.disabled=locked;raiseBudget.disabled=!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit;
     retryFailed.disabled=!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
+    const exceptions=pipelineState?.attention||[],unack=exceptions.filter(x=>!x.acknowledged_at);
+    const newRoots=new Set(unack.map(x=>x.root_id)),heldRoots=new Set(exceptions.filter(x=>x.acknowledged_at&&!newRoots.has(x.root_id)).map(x=>x.root_id));
+    attentionSummary.textContent=configured?newRoots.size+" new/changed attention families · "+heldRoots.size+" acknowledged unresolved families":"No attention snapshot loaded.";
+    acknowledge.disabled=!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||!unack.length||!pipelineState.attention_snapshot;
+    attentionList.replaceChildren();
+    if(exceptions.length){
+      const details=e("details");details.append(e("summary","View "+exceptions.length+" attention job(s)"));
+      for(const x of exceptions)details.append(e("p",(x.acknowledged_at?"Acknowledged · ":"Needs acknowledgement · ")+(x.evidence?.filename||x.job_id)+" · "+(x.evidence?.kind||x.evidence?.status||"")+" · "+(x.evidence?.reason||"Inspect in HQ")));
+      attentionList.append(details);
+    }
     auditButton.disabled=!savedScope||locked||(!configured&&!report?.engineering);
     verifyButton.disabled=!configured||locked||batchState?.paused;
     exportIssues.disabled=!engineeringReport||locked;
@@ -281,6 +294,20 @@
     if(data.state==="configured"){const previous=pipelineState;pipelineState=data;if(action==="status"&&!batchBusy&&document.activeElement!==tokenBudget&&(!previous||Number(tokenBudget.value)<data.token_limit))tokenBudget.value=String(data.token_limit);refresh();}
     else if(action==="status"&&data.state==="not_configured"){pipelineState=null;refresh();}
     return data;
+  }
+  async function acknowledgeAttention(){
+    const snapshot=pipelineState?.attention_snapshot,rows=(pipelineState?.attention||[]).filter(x=>!x.acknowledged_at);
+    if(!snapshot||!rows.length||!batchState?.paused||!batchState?.bulk_enabled||controlBusy||batchBusy)return;
+    const roots=new Set(rows.map(x=>x.root_id)).size;
+    const descriptions=rows.map(x=>(x.evidence?.filename||x.job_id)+": "+(x.evidence?.reason||x.evidence?.status)).join("\n");
+    if(!window.confirm("Acknowledge "+roots+" unresolved source families so they no longer count against admission? No documents are approved, deleted or retried. New or changed exceptions still count toward the breaker.\n\n"+descriptions))return;
+    controlBusy=true;refresh();
+    try{
+      const data=await pipelineRequest("acknowledge_attention",{reason:snapshot});
+      if(data.state!=="configured")throw Error("Acknowledgement not applied: "+data.state+". Refresh and review the current exceptions.");
+      status.textContent="Exceptions acknowledged and retained for review. Resume migration admission, then run bulk.";
+    }catch(err){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}
+    finally{controlBusy=false;refresh();}
   }
   async function retryPipeline(){
     if(!window.confirm("Retry exhausted transfers once? Previously staged files remain deduplicated."))return;
