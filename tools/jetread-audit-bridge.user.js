@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Billy Audit Bridge
 // @namespace    billy.audit.bridge
-// @version      0.2.0
+// @version      0.3.0
 // @description  JetRead inventory and authorized one-file-at-a-time HQ transfer.
 // @match        https://myjet.jetread.io/*
 // @match        https://billy-dpi.pages.dev/*
@@ -105,13 +105,13 @@
   if(typeof module!=="undefined"&&module.exports){module.exports={normalizeRecord,signature,boundedBytes,createManifest,inventory,sourceInfo};return;}
   // Tampermonkey-owned, challenge-scoped mailbox avoids window.opener/COOP.
   // Never transmit an authenticated Billy header or JetRead cookie.
-  const WIRE="billy-audit-mailbox/2", PREFIX="billy-audit-v2:", LIFE=60*60*1000;
+  const WIRE="billy-audit-mailbox/3", PREFIX="billy-audit-v3:", LIFE=60*60*1000;
   const validNonce=x=>typeof x==="string"&&/^[a-f0-9-]{36}$/i.test(x);
   const key=(channel,kind)=>PREFIX+channel+":"+kind;
   const getValue=(channel,kind)=>GM_getValue(key(channel,kind),null);
   const put=(channel,kind,value)=>GM_setValue(key(channel,kind),value);
   const del=(channel,kind)=>GM_deleteValue(key(channel,kind));
-  function clearChannel(channel){for(const k of ["manifest","request","reply"])del(channel,k);}
+  function clearChannel(channel){for(const k of ["manifest","request","reply","heartbeat"])del(channel,k);}
   function cleanup(){
     for(const k of GM_listValues()){
       if(!k.startsWith(PREFIX))continue;
@@ -129,13 +129,27 @@
     const channel=new URLSearchParams(location.search).get("audit_bridge");
     if(!validNonce(channel))return;
     let active=false;
-    const post=(payload,transfer=[])=>window.postMessage({protocol:WIRE,channel,...payload},HQ,transfer);
-    window.addEventListener("message",async ev=>{
-      const d=ev.data;
-      if(ev.source!==window||ev.origin!==HQ||d?.protocol!==WIRE||d.channel!==channel||!validNonce(d.request_id))return;
+    // Shared DOM transport works across userscript isolated worlds without
+    // window-proxy identity checks. Only the exact HQ origin can reach it.
+    const bus=document.createElement("div");
+    bus.hidden=true;bus.id="billy-audit-bridge-v3";bus.dataset.channel=channel;
+    const respond=document.createElement("textarea");respond.hidden=true;bus.append(respond);
+    const request=document.createElement("textarea");request.hidden=true;bus.append(request);
+    document.documentElement.append(bus);
+    const post=payload=>{
+      respond.value=JSON.stringify({protocol:WIRE,channel,...payload});
+      bus.dispatchEvent(new Event("billy-audit-reply-v3"));
+      respond.value="";
+    };
+    bus.addEventListener("billy-audit-request-v3",async()=>{
+      let d;try{d=JSON.parse(request.value);}catch{return;}
+      request.value="";
+      if(location.origin!==HQ||d?.protocol!==WIRE||d.channel!==channel||!validNonce(d.request_id))return;
       if(d.kind!=="get-manifest"&&d.kind!=="get-source")return;
       const env=getValue(channel,"manifest");
       if(!env||env.expires<Date.now()){post({kind:"error",request_id:d.request_id,message:"Bridge invitation expired. Open HQ again from JetRead."});return;}
+      const heartbeat=getValue(channel,"heartbeat");
+      if(!heartbeat||heartbeat.expires<Date.now()){post({kind:"error",request_id:d.request_id,message:"JetRead source tab is not responding. Keep it open and reconnect."});return;}
       if(d.kind==="get-manifest"){
         post({kind:"manifest",request_id:d.request_id,manifest:env.manifest});return;
       }
@@ -156,7 +170,7 @@
           if(typeof reply.data!=="string"||reply.data.length>Math.ceil(MAX_BYTES/3)*4)throw Error("Invalid source payload.");
           const bytes=Uint8Array.from(atob(reply.data),c=>c.charCodeAt(0));
           if(bytes.length!==item.source.bytes||reply.mime!==item.source.mime)throw Error("Source changed.");
-          post({kind:"source",request_id:d.request_id,bytes:bytes.buffer,mime:reply.mime},[bytes.buffer]);return;
+          post({kind:"source",request_id:d.request_id,data:reply.data,mime:reply.mime});return;
         }
         throw Error("Source transfer timed out. Keep the JetRead tab open and retry.");
       }catch(err){post({kind:"error",request_id:d.request_id,message:String(err.message||"Transfer failed").slice(0,200)});}
@@ -207,6 +221,21 @@
     }catch(e){paint(c.signal.aborted?"Paused.":String(e.message||"Scan unavailable"));}
     finally{controller=null;paint();}
   }
+  const backup=el("input");backup.type="file";backup.accept=".json,application/json";backup.hidden=true;
+  const load=btn("Load saved manifest",()=>backup.click());box.append(load,backup);
+  backup.addEventListener("change",async()=>{
+    try{
+      if(controller||sourceBusy)throw Error("Pause the scan first.");
+      const f=backup.files?.[0];if(!f||f.size>2*1024*1024)throw Error("Invalid manifest size.");
+      const m=JSON.parse(await f.text());
+      if(m.schema!==PROTOCOL||!/^\d{4}-(0[1-9]|1[0-2])$/.test(m.month)||!Array.isArray(m.records)||!m.records.length||m.records.length>MAX_RECORDS||
+         new Set(m.records.map(x=>x.record?.id)).size!==m.records.length||
+         m.records.some(x=>!x.record||!/^[A-Za-z0-9_-]{1,128}$/.test(x.record.id)||x.record.document_date?.slice(0,7)!==m.month||
+           x.source?.state!=="retrieved"||!/^[a-f0-9]{64}$/.test(x.source.sha256)||!Number.isInteger(x.source.bytes)||x.source.bytes<1||x.source.bytes>MAX_BYTES||
+           !["image/jpeg","image/png","image/webp","application/pdf"].includes(x.source.mime)))throw Error("Invalid or incomplete manifest; rescan.");
+      if(invitation)clearChannel(invitation);invitation=null;manifest=m;month.value=m.month;paint("Backup loaded. Source bytes will be verified again before transfer.");
+    }catch(err){paint(err.message);}finally{backup.value="";}
+  });
   function download(){
     if(!manifest||controller)return;
     const blob=new Blob([JSON.stringify(manifest,null,2)],{type:"application/json"}),url=URL.createObjectURL(blob);
@@ -218,20 +247,15 @@
     if(invitation)clearChannel(invitation);
     cleanup();challenge=crypto.randomUUID();invitation=challenge;
     put(invitation,"manifest",{expires:Date.now()+LIFE,manifest});
+    put(invitation,"heartbeat",{expires:Date.now()+120000});
     peer=window.open(HQ+"/?audit_bridge="+encodeURIComponent(challenge), "_blank");
     paint(peer?"HQ opened. Authorize the manifest, then select the batch in Billy. Keep this tab open.":"Popup blocked. Allow popups or save the local manifest.");
   }
-  window.addEventListener("message",e=>{
-    if(!peer||e.source!==peer||e.origin!==HQ||e.data?.protocol!==PROTOCOL||e.data?.challenge!==challenge)return;
-    if(e.data.kind==="request-manifest" && manifest && !controller){
-      peer.postMessage({protocol:PROTOCOL,kind:"manifest",challenge,manifest},HQ);
-      peer=null;challenge=null;
-      paint("Manifest sent to Billy HQ. No source files or credentials transferred.");
-    }
-  });
   setInterval(async()=>{
     cleanup();
-    if(!invitation||sourceBusy||controller)return;
+    if(!invitation||controller)return;
+    put(invitation,"heartbeat",{expires:Date.now()+120000});
+    if(sourceBusy)return;
     const channel=invitation,env=getValue(channel,"manifest"),request=getValue(channel,"request");
     if(!env||env.expires<Date.now()){clearChannel(channel);invitation=null;return;}
     if(!request||request.expires<Date.now()||!validNonce(request.request_id))return;

@@ -127,14 +127,12 @@ test("new route remains behind trusted principal and exact allowed-origin wrappe
   assert.ok(backend.includes('suffix==="/api/vision/audit-bridge"||suffix==="/api/vision/intake"'));
   assert.ok(backend.includes('const ALLOWED_ORIGINS = new Set([ORIGIN, "https://billy-dpi.pages.dev"])'));
 });
-test("browser handoff validates origin, window and one-time challenge; no session credentials travel to JetRead",()=>{
-  const jetread=fs.readFileSync(path.join(__dirname,"../tools/jetread-audit-bridge.user.js"),"utf8");
-  const hq=fs.readFileSync(path.join(__dirname,"../site/audit-lab.js"),"utf8");
-  assert.ok(jetread.includes('e.source!==peer||e.origin!==HQ'));
-  assert.ok(hq.includes('ev.source!==opener||ev.origin!==SOURCE'));
-  assert.ok(jetread.includes('peer=null;challenge=null;\n      paint'));
-  assert.ok(hq.includes('kind:"request-manifest",challenge},SOURCE'));
-  assert.ok(!jetread.includes('sessionHeaders'));
-  assert.ok(hq.includes('uploads_authorized!==false'));
-  assert.ok(!hq.includes('/api/vision/intake'));
+test("browser handoff uses exact HQ origin and shared DOM channel; no session credentials travel to JetRead",()=>{
+ const jetread=fs.readFileSync(path.join(__dirname,"../tools/jetread-audit-bridge.user.js"),"utf8");
+ const hq=fs.readFileSync(path.join(__dirname,"../site/audit-lab.js"),"utf8");
+ assert.ok(jetread.includes('location.origin!==HQ||d?.protocol!==WIRE||d.channel!==channel'));
+ assert.ok(hq.includes('bus.dataset.channel!==challenge'));
+ assert.ok(jetread.includes('billy-audit-request-v3'));assert.ok(hq.includes('billy-audit-reply-v3'));
+ assert.ok(!jetread.includes('sessionHeaders'));assert.ok(hq.includes('uploads_authorized!==false'));
+ assert.ok(!hq.includes('/api/vision/intake'));
 });

@@ -12487,10 +12487,29 @@ async function auditBridgeBatchInventory(principal){
     auditBridgeReadAll(principal,"billy_audit_sources","source_sha256,source_ids,job_id","source_sha256")
   ]);
 }
+async function auditBridgeControl(req,principal){
+  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
+  let d;
+  try{
+    if(!(req.headers.get("content-type")||"").startsWith("application/json")||Number(req.headers.get("content-length")||0)>4096)return error("Invalid batch control body.",400);
+    const raw=await req.text();if(raw.length>4096)throw Error("Too large");d=JSON.parse(raw);
+    if(!["status","start","pause","resume","unlock","preview","rollback"].includes(d?.action)||
+       typeof d.cutoff!=="string"||auditBridgeDate(d.cutoff)!==d.cutoff||
+       d.month!==d.cutoff.slice(0,7)||
+       (!["status","start"].includes(d.action)&&!INTAKE_UUID.test(d.batch_id||""))||
+       (d.action==="rollback"&&!AUDIT_BRIDGE_HASH.test(d.preview_token||"")))throw Error("Invalid");
+  }catch{return error("Invalid batch control request.",400);}
+  if(["start","resume","unlock"].includes(d.action)&&!await intakeEnabled(principal))return error("HQ intake is not enabled.",503);
+  const r=await database(principal,"POST","rpc/billy_audit_batch_control",{},{
+    p_org:principal.organization_id,p_user:principal.user_id,p_month:d.month,p_cutoff:d.cutoff,p_action:d.action,
+    p_batch:d.batch_id||null,p_token:d.preview_token||null
+  });
+  return json(r,["active","no_active_batch","rolled_back"].includes(r?.state)?200:r?.state==="forbidden"?403:409);
+}
 async function auditBridgeBatch(req,principal,mode){
   if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
   const limit=2*1024*1024,maxBytes=10485760;
-  let manifest,cutoff,file,hash,bytes;
+  let manifest,cutoff,file,hash,bytes,batchId;
   try{
     if(mode==="plan"){
       if(!(req.headers.get("content-type")||"").startsWith("application/json")||Number(req.headers.get("content-length")||0)>limit)return error("Invalid batch plan body.",413);
@@ -12507,8 +12526,8 @@ async function auditBridgeBatch(req,principal,mode){
       try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes+limit+65536)return error("Batch body too large.",413);chunks.push(value);}}
       finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
       const form=await new Response(new Blob(chunks),{headers:{"Content-Type":req.headers.get("content-type")}}).formData();
-      const raw=form.get("manifest");cutoff=form.get("cutoff");hash=form.get("sha256");file=form.get("file");
-      if(typeof raw!=="string"||new TextEncoder().encode(raw).byteLength>limit||typeof hash!=="string"||!AUDIT_BRIDGE_HASH.test(hash)||!(file instanceof File)||!file.size||file.size>maxBytes)return error("Invalid source payload.",400);
+      const raw=form.get("manifest");cutoff=form.get("cutoff");hash=form.get("sha256");file=form.get("file");batchId=form.get("batch_id");
+      if(!INTAKE_UUID.test(batchId||"")||typeof raw!=="string"||new TextEncoder().encode(raw).byteLength>limit||typeof hash!=="string"||!AUDIT_BRIDGE_HASH.test(hash)||!(file instanceof File)||!file.size||file.size>maxBytes)return error("Invalid source payload.",400);
       manifest=auditBridgeManifest(JSON.parse(raw));bytes=new Uint8Array(await file.arrayBuffer());
       if(await sha256(bytes)!==hash)return error("Source changed since preflight. Rescan.",409);
     }
@@ -12525,8 +12544,8 @@ async function auditBridgeBatch(req,principal,mode){
   if(group.disposition==="already_staged")return json({accepted:true,state:"already_staged",job_id:group.job_id},200);
   if(group.disposition!=="new_candidate")return json({accepted:false,state:"held",disposition:group.disposition,reasons:group.reasons},409);
   const rows=auditBridgeGroups(manifest).get(hash).map(x=>x.record);
-  const result=await database(principal,"POST","rpc/billy_audit_stage_source",{},{
-    p_org:principal.organization_id,p_user:principal.user_id,p_hash:hash,p_mime:mime,p_bytes:bytes.byteLength,p_b64:b64(bytes),
+  const result=await database(principal,"POST","rpc/billy_audit_batch_stage",{},{
+    p_org:principal.organization_id,p_user:principal.user_id,p_batch:batchId,p_cutoff:cutoff,p_hash:hash,p_mime:mime,p_bytes:bytes.byteLength,p_b64:b64(bytes),
     p_filename:safeFileName(file.name),p_month:manifest.month,p_records:rows
   });
   if(!["queued","already_staged"].includes(result?.state)||!INTAKE_UUID.test(result.job_id||""))
@@ -12671,6 +12690,7 @@ async function handleVisionRequest(req){
     if(suffix==="/api/vision/audit-bridge"){
       const mode=new URL(req.url).searchParams.get("mode");
       if(mode==="plan"||mode==="stage")return await auditBridgeBatch(req,principal,mode);
+      if(mode==="control")return await auditBridgeControl(req,principal);
       if(mode!==null)return error("Unknown audit mode.",400);
       return await auditBridgePreflight(req,principal);
     }

@@ -1,18 +1,18 @@
-/* HQ Audit Lab v0.2. Source-specific staging after explicit reviewer consent.
+/* HQ Audit Lab v0.3. Source-specific staging after explicit reviewer consent.
    JetRead never receives Billy session headers or permission to approve documents. */
 (()=>{
   "use strict";
   const SOURCE="https://myjet.jetread.io",PROTOCOL="billy-audit-bridge/1",LIMIT=2*1024*1024;
   const challenge=new URLSearchParams(location.search).get("audit_bridge");
   const validChallenge=/^[a-f0-9-]{36}$/i.test(challenge||"");
-  const opener=validChallenge?window.opener:null;
-  const WIRE="billy-audit-mailbox/2";
+
+  const WIRE="billy-audit-mailbox/3";
   const scope=()=>window.BillyAccounts?.active?.()&&window.BillyApp?.supportsHQReview?.()===true?
     [window.BillyAccounts.organizationId?.(),window.BillyAccounts.userId?.()].join(":"):null;
   const e=(tag,txt,cls)=>{const n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n};
   const button=(txt,fn)=>{const n=e("button",txt,"simple-secondary-action");n.type="button";n.addEventListener("click",fn);return n};
   const names={exact_source_candidate:"Exact source candidate",source_family_attention:"Source family needs review",metadata_candidate:"Metadata candidate",multiple_candidates:"Multiple candidates",unresolved:"Unresolved identity",source_unavailable:"Source unavailable"};
-  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false;
+  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false;
   const launch=document.getElementById("billyAuditLabLaunch");
   const dialog=e("dialog",null,"billy-audit-dialog");dialog.setAttribute("aria-label","Billy Audit Lab");
   const header=e("header"),heading=e("h1","Audit Lab"),close=button("Close",()=>{if(batchBusy){pauseRequested=true;status.textContent="Pausing after current source…";return;}dialog.close();});
@@ -25,53 +25,82 @@
   const cutoff=e("input");cutoff.type="date";cutoff.setAttribute("aria-label","Last manual upload date");
   cutoff.value="2026-12-09";
   const cutoffLabel=e("label","Last manual upload date (hold this date and earlier) ");cutoffLabel.append(cutoff);
-  cutoff.addEventListener("change",()=>{report=null;body.replaceChildren();refresh();});
+  cutoff.addEventListener("change",()=>{batchState=null;report=null;body.replaceChildren();refresh();});
   const canary=button("Stage first 3 sources",()=>void batch(3)),
     stage=button("Stage eligible sources",()=>void batch(100)),pause=button("Pause after current source",()=>{pauseRequested=true;status.textContent="Pausing after the current source response…";refresh();});
   const body=e("div",null,"billy-audit-body");
-  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,status,actions,body);document.body.append(dialog);
+  const safety=e("div",null,"billy-audit-safety"),summary=e("p","No migration batch loaded.");
+  const loadBatch=button("Refresh batch status",()=>void control("status")),
+    admission=button("Pause migration admission",()=>void control(batchState?.paused?"resume":"pause")),
+    unlock=button("Unlock bulk after canary review",()=>void unlockBatch()),
+    cleanup=button("Preview batch cleanup",()=>void cleanupBatch());
+  safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup);
+  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,status,actions,safety,body);document.body.append(dialog);
   const style=e("style");style.textContent=".billy-audit-dialog{box-sizing:border-box;width:min(960px,95vw);max-height:88vh;overflow:auto;background:var(--surface,#121719);color:var(--text,#edf1f3);border:1px solid #48545a;border-radius:14px;padding:20px;text-align:left}.billy-audit-dialog::backdrop{background:#0009}.billy-audit-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.billy-audit-dialog h1{font-size:23px;margin:0}.billy-audit-dialog h2{font-size:16px;margin:18px 0 8px}.billy-audit-dialog p{font-size:13px;line-height:1.55}.billy-audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.billy-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.billy-audit-tile{border:1px solid #48545a;padding:10px;border-radius:8px;font-size:12px;overflow-wrap:anywhere}.billy-audit-tile strong{display:block;font-size:22px}.billy-audit-dialog table{width:100%;border-collapse:collapse;font-size:12px}.billy-audit-dialog th,.billy-audit-dialog td{text-align:left;padding:7px;vertical-align:top;border-bottom:1px solid #48545a;overflow-wrap:anywhere}.billy-audit-scroll{overflow:auto;max-height:45vh}.billy-audit-dialog select{max-width:100%;font:inherit;margin:8px 0;padding:5px}.billy-audit-dialog details{margin:12px 0}.billy-audit-status{min-height:1.5em;color:#a6bbc9}";document.head.append(style);
   function invalidate(){
     if(savedScope===scope())return;
-    controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;clearTimeout(waitingTimer);body.replaceChildren();
+    controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();
     status.textContent=savedScope?"Ready. Authorize the JetRead manifest or open a local backup.":"Sign in to an HQ reviewer account.";
   }
   function refresh(){
     invalidate();
     if(launch)launch.hidden=!savedScope;
     connect.hidden=!validChallenge;
-    connect.disabled=!savedScope||busy||waiting||batchBusy;
-    importButton.disabled=!savedScope||busy||waiting||batchBusy;
+    connect.disabled=!savedScope||busy||waiting||batchBusy||controlBusy;
+    importButton.disabled=!savedScope||busy||waiting||batchBusy||controlBusy;
     run.disabled=!savedScope||!manifest||busy||waiting||batchBusy;
     save.disabled=!savedScope||!report||busy||batchBusy;
-    cutoff.disabled=busy||waiting||batchBusy;
+    cutoff.disabled=busy||waiting||batchBusy||controlBusy;
     const available=!!report?.batch_plan?.counts?.new_candidate;
-    canary.disabled=!savedScope||!bridgeActive||!available||busy||waiting||batchBusy;
-    const canaryReady=report?.batch_plan?.groups?.filter(g=>g.disposition==="already_staged"&&["ready","done","split"].includes(g.job_status)).length||0;
-    stage.disabled=canary.disabled||canaryReady<3;
+    const locked=busy||waiting||batchBusy||controlBusy;
+    const active=batchState?.state==="active", matches=!active||batchState.cutoff===cutoff.value;
+    canary.disabled=!savedScope||!bridgeActive||!available||locked||!matches||!!batchState?.paused||(active&&batchState.sources>=3);
+    stage.disabled=!savedScope||!bridgeActive||!available||locked||!matches||!active||batchState.paused||!batchState.bulk_enabled;
+    loadBatch.disabled=!savedScope||locked||!cutoff.value;
+    admission.disabled=!savedScope||locked||!active;
+    admission.textContent=batchState?.paused?"Resume migration admission":"Pause migration admission";
+    unlock.disabled=!savedScope||locked||!active||!batchState.canary_ready||batchState.paused||batchState.bulk_enabled||!matches;
+    cleanup.disabled=!savedScope||locked||!active;
+    summary.textContent=active?batchState.sources+" source(s) · "+batchState.jobs+" intake jobs · "+batchState.records+"/"+batchState.expected_records+" expected logical records · "+(batchState.paused?"Admission paused":batchState.bulk_enabled?"Bulk unlocked":"Canary limited to 3")+
+      (matches?"":" · Batch uses cutoff "+batchState.cutoff)+". "+Object.entries(batchState.job_statuses||{}).map(([k,v])=>v+" "+k).join(" · ")+". Recorded extraction tokens: "+(batchState.recorded_extraction_tokens??0)+" (not total provider usage). Pausing stops new admission; existing AI jobs may finish.":"No active migration batch loaded. Existing documents are not part of cleanup.";
     pause.hidden=!batchBusy;pause.disabled=pauseRequested;
     if(savedScope&&validChallenge&&!autoOpened){autoOpened=true;open()}
     if(!savedScope&&dialog.open)dialog.close();
   }
-  function open(){if(!scope())return;invalidate();if(!dialog.open)dialog.showModal();refresh()}
+  function open(){if(!scope())return;invalidate();if(!dialog.open)dialog.showModal();refresh();void control("status")}
   launch?.addEventListener("click",open);
   dialog.addEventListener("cancel",ev=>{if(batchBusy){ev.preventDefault();pauseRequested=true;refresh();}});
   function wire(kind,fields={},timeout=95000){
     if(wirePending)return Promise.reject(Error("Bridge request already active."));
+    const bus=document.getElementById("billy-audit-bridge-v3");
+    if(!bus||bus.dataset.channel!==challenge)return Promise.reject(Error("Tampermonkey HQ agent is missing or outdated. Update the script and refresh HQ."));
+    const [response,request]=bus.querySelectorAll("textarea");
+    if(!response||!request)return Promise.reject(Error("Bridge agent is incomplete. Refresh HQ."));
     const request_id=crypto.randomUUID();
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{if(wirePending?.id===request_id){wirePending=null;reject(Error("Bridge request timed out. Check the JetRead tab."));}},timeout);
-      wirePending={id:request_id,kind,resolve:x=>{clearTimeout(timer);resolve(x);},reject:x=>{clearTimeout(timer);reject(x);}};
-      window.postMessage({protocol:WIRE,channel:challenge,kind,request_id,...fields},location.origin);
+      const cleanup=()=>{clearTimeout(timer);bus.removeEventListener("billy-audit-reply-v3",receive);if(wirePending?.id===request_id)wirePending=null;};
+      const fail=err=>{cleanup();reject(err);};
+      const receive=()=>{
+        let d;try{d=JSON.parse(response.value);}catch{return;}
+        if(d?.protocol!==WIRE||d.channel!==challenge||d.request_id!==request_id)return;
+        if(d.kind==="error")return fail(Error(d.message||"Transfer failed."));
+        if(d.kind!==(kind==="get-source"?"source":"manifest"))return;
+        try{
+          if(kind==="get-source"){
+            if(typeof d.data!=="string"||d.data.length>13981016)throw Error("Invalid source payload.");
+            d.bytes=Uint8Array.from(atob(d.data),c=>c.charCodeAt(0)).buffer;delete d.data;
+          }
+          cleanup();resolve(d);
+        }catch(err){fail(err);}
+      };
+      const timer=setTimeout(()=>fail(Error("Bridge request timed out. Check that the JetRead tab is open.")),timeout);
+      wirePending={id:request_id,reject:fail};
+      bus.addEventListener("billy-audit-reply-v3",receive);
+      request.value=JSON.stringify({protocol:WIRE,channel:challenge,kind,request_id,...fields});
+      bus.dispatchEvent(new Event("billy-audit-request-v3"));
+      request.value="";
     });
   }
-  window.addEventListener("message",ev=>{
-    const d=ev.data,p=wirePending;
-    if(!p||ev.source!==window||ev.origin!==location.origin||d?.protocol!==WIRE||d.channel!==challenge||d.request_id!==p.id)return;
-    if(d.kind!=="error"&&d.kind!==(p.kind==="get-source"?"source":"manifest"))return;
-    wirePending=null;
-    if(d.kind==="error")p.reject(Error(d.message||"Transfer failed."));else p.resolve(d);
-  });
   async function requestManifest(){
     if(!savedScope||!validChallenge||waiting||busy||batchBusy)return;
     if(!window.confirm("Allow this JetRead invitation to provide metadata and fingerprints to this Billy HQ account? Source uploads require a separate confirmation."))return;
@@ -82,10 +111,7 @@
       waiting=false;bridgeActive=true;accept(data.manifest);void reconcile();
     }catch(err){
       if(!waiting||currentScope!==scope())return;
-      if(opener){
-        opener.postMessage({protocol:PROTOCOL,kind:"request-manifest",challenge},SOURCE);
-        waitingTimer=setTimeout(()=>{if(waiting){waiting=false;status.textContent="No response. Update the Bridge or open a local manifest.";refresh();}},12000);
-      }else{waiting=false;status.textContent=err.message+" Update the Tampermonkey bridge or open a local manifest.";refresh();}
+      waiting=false;bridgeActive=false;status.textContent=err.message+" Open HQ again from JetRead or use a local manifest for read-only review.";refresh();
     }
   }
   function accept(value){
@@ -97,11 +123,6 @@
     status.textContent="Received "+value.records.length+" source records for "+value.month+". Ready for read-only reconciliation.";
     body.replaceChildren();refresh();
   }
-  window.addEventListener("message",ev=>{
-    if(!waiting||!savedScope||savedScope!==scope()||!opener||ev.source!==opener||ev.origin!==SOURCE||ev.data?.protocol!==PROTOCOL||ev.data?.challenge!==challenge||ev.data?.kind!=="manifest")return;
-    waiting=false;clearTimeout(waitingTimer);
-    try{accept(ev.data.manifest);void reconcile();}catch(e){status.textContent=e.message;refresh();}
-  });
   file.addEventListener("change",async()=>{
     const currentScope=savedScope;
     try{
@@ -188,15 +209,55 @@
     }
     filter.addEventListener("change",show);body.append(filter,list);show();
   }
+  async function control(action,token=null){
+    if(!savedScope||controlBusy||savedScope!==scope()||!cutoff.value)return null;
+    const account=savedScope,day=cutoff.value,id=batchState?.batch_id;
+    controlBusy=true;refresh();
+    try{
+      const headers=await window.BillyAccounts.sessionHeaders();
+      if(account!==scope())throw Error("Account changed.");
+      const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/audit-bridge?mode=control",{
+        method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({action,month:day.slice(0,7),cutoff:day,batch_id:action==="start"?null:id,preview_token:token}),
+        cache:"no-store",signal:AbortSignal.timeout(30000)});
+      const result=await res.json();
+      if(account!==scope()||day!==cutoff.value)return null;
+      if(!res.ok)throw Error((result.state||result.detail||"Batch control failed.")+(result.blockers?.length?": "+result.blockers.join(", "):""));
+      batchState=result.state==="active"?result:null;
+      if(action==="rollback")status.textContent="Cleanup complete: "+result.sources+" sources, "+result.jobs+" jobs and "+result.records+" unapproved records removed. Earlier records untouched. Source receipt retained.";
+      else if(action!=="status")status.textContent=action==="pause"?"New admission paused. Existing AI jobs may finish.":action==="unlock"?"Bulk admission unlocked. Approval remains manual.":"Batch "+action+" confirmed.";
+      return result;
+    }catch(err){status.textContent=err.message;return null;}
+    finally{if(account===scope()){controlBusy=false;refresh();}}
+  }
+  async function unlockBatch(){
+    if(!window.confirm("I have inspected the three completed canary source families, including all split and nested documents. Unlock bulk staging? No approvals will be automated."))return;
+    await control("unlock");
+  }
+  async function cleanupBatch(){
+    if(!batchState?.paused){
+      if(!window.confirm("Pause admission before inspecting cleanup? Already queued AI processing can finish."))return;
+      if(!await control("pause"))return;
+    }
+    const p=await control("preview");if(!p)return;
+    const counts=p.sources+" sources, "+p.jobs+" jobs, "+p.records+" records";
+    if(p.blockers?.length){status.textContent="Cleanup blocked ("+counts+"): "+p.blockers.join(", ")+". No data changed.";return;}
+    status.textContent="Cleanup preview: "+counts+". Only unapproved, batch-owned records qualify.";
+    if(!window.confirm("Permanently remove this migration batch: "+counts+"? Approved records and all earlier uploads are protected. AI charges already incurred cannot be reversed. Source identities and cleanup receipt are retained."))return;
+    const result=await control("rollback",p.preview_token);
+    if(result?.state==="rolled_back"){const message=status.textContent;report=null;body.replaceChildren();if(manifest)await reconcile();status.textContent=message;}
+  }
   async function batch(max){
     if(batchBusy||busy||waiting||!savedScope||savedScope!==scope()||!bridgeActive||!report?.batch_plan)return;
     const eligible=report.batch_plan.groups.filter(g=>g.disposition==="new_candidate");
-    const ready=report.batch_plan.groups.filter(g=>g.disposition==="already_staged"&&["ready","done","split"].includes(g.job_status)).length;
-    if(max>3&&ready<3)return;
+    if(max>3&&!batchState?.bulk_enabled)return;
+    if(batchState?.paused)return;
     const selected=max===3?[...new Set([eligible.find(g=>g.source_ids.length===1&&g.mime!=="application/pdf"),
-      eligible.find(g=>g.source_ids.length>1),eligible.find(g=>g.mime==="application/pdf"),...eligible].filter(Boolean))].slice(0,3):eligible.slice(0,max);
+      eligible.find(g=>g.source_ids.length>1),eligible.find(g=>g.mime==="application/pdf"),...eligible].filter(Boolean))].slice(0,Math.max(0,3-(batchState?.sources||0))):eligible.slice(0,max);
     if(!selected.length)return;
     if(!window.confirm("Stage "+selected.length+" source file(s) for AI processing (may incur provider usage charges)? Each source will be rechecked against current Billy records; possible duplicates are held. No documents will be approved. Keep both tabs open."))return;
+    if(!batchState){const started=await control("start");if(!started||started.state!=="active")return;}
+    if(batchState.paused||batchState.cutoff!==cutoff.value)return;
+    const migrationBatch=batchState.batch_id;
     const currentScope=savedScope,c=new AbortController(),batchManifest=manifest,day=cutoff.value;
     controller=c;batchBusy=true;pauseRequested=false;let accepted=0,held=0,problem="";
     refresh();
@@ -215,13 +276,13 @@
         if(!ext)throw Error("Unsupported source media.");
         const headers=await window.BillyAccounts.sessionHeaders();
         if(c.signal.aborted||currentScope!==scope()||pauseRequested)break;
-        const form=new FormData();form.set("manifest",JSON.stringify(batchManifest));form.set("cutoff",day);form.set("sha256",group.sha256);
+        const form=new FormData();form.set("manifest",JSON.stringify(batchManifest));form.set("cutoff",day);form.set("sha256",group.sha256);form.set("batch_id",migrationBatch);
         form.set("file",new Blob([payload.bytes],{type:group.mime}),"jetread-"+item.record.id+"."+ext);
         const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/audit-bridge?mode=stage",{
           method:"POST",headers,body:form,cache:"no-store",signal:AbortSignal.any([c.signal,AbortSignal.timeout(90000)])});
         const data=await res.json();
         if(res.ok&&data.accepted===true&&typeof data.job_id==="string"){accepted++;continue;}
-        if(res.status===409&&data.state==="held"){held++;continue;}
+        if(res.status===409&&data.state==="held"&&!["batch_unavailable","canary_limit"].includes(data.disposition)){held++;continue;}
         throw Error(data.detail||"Receipt unconfirmed. Reconcile and retry; the ledger prevents repeat staging.");
       }
     }catch(err){problem=String(err.message||"Transfer stopped.");}
@@ -229,6 +290,8 @@
       if(currentScope===scope()&&!c.signal.aborted){
         batchBusy=false;controller=null;refresh();
         await reconcile();
+        await control("status");
+        if(pauseRequested)await control("pause");
         if(currentScope===scope())status.textContent=accepted+" source(s) staged/confirmed · "+held+" held. "+(problem|| (pauseRequested?"Paused.":"Batch transfer finished."))+(report?" Processing continues in the existing HQ queue.":" Reconciliation refresh failed; run it again before retrying.");
       }
     }
