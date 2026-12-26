@@ -17,7 +17,7 @@ create table public.billy_financial_review_events(document_id uuid references pu
 create table public.billy_invoice_request_events(document_id uuid references public.document_records(id) on delete cascade);
 create table public.billy_intelligence_examples(source_record_id uuid references public.document_records(id) on delete cascade);
 create table public.billy_intake_jobs(id uuid primary key default gen_random_uuid(),organization_id uuid not null,created_by uuid not null,
- filename text,source_mime text,source_sha256 text,source_bytes integer,source_b64 text,status text default 'queued',batch_id uuid references public.billy_intake_jobs(id),nested_parent_id uuid references public.billy_intake_jobs(id),lease_token uuid,updated_at timestamptz default now());
+ filename text,source_mime text,source_sha256 text,source_bytes integer,source_b64 text,status text default 'queued',batch_id uuid references public.billy_intake_jobs(id),nested_parent_id uuid references public.billy_intake_jobs(id),lease_token uuid,updated_at timestamptz default now(), attempts integer default 0,attention_reason text,attention_kind text);
 grant usage on schema public,auth to service_role;
 grant select on public.organizations,auth.users,public.organization_memberships,public.document_records,public.billy_background_jobs to service_role;
 grant select,insert,delete,update on public.billy_intake_jobs to service_role;
@@ -141,6 +141,7 @@ do $$ begin
 end $$;
 
 \ir ../../supabase/migrations/20261226140656_audit_autonomous_pipeline.sql
+\ir ../../supabase/migrations/20261226155020_audit_attention_quarantine.sql
 set role service_role;
 do $$
 declare org uuid:='20000000-0000-0000-0000-000000000001'; org2 uuid:='20000000-0000-0000-0000-000000000002';
@@ -227,6 +228,31 @@ begin
    if result->>'state'<>'queued' then raise exception 'bulk admission failed %',result;end if;
  end loop;
  if public.billy_audit_pipeline(org,usr,b,'claim')->>'state'<>'backpressure' then raise exception 'five-family backpressure bypass';end if;
+ -- Five attention families are held, not resolved. Their blocked nested children do not occupy worker slots.
+ update public.billy_intake_jobs set status='needs_type',attention_reason='layout test',attention_kind='layout'
+   where id in(select job_id from public.billy_audit_sources where migration_batch_id=b);
+ insert into public.billy_intake_jobs(organization_id,created_by,status,nested_parent_id)
+   select org,usr,'queued',job_id from public.billy_audit_sources where migration_batch_id=b;
+ result:=public.billy_audit_pipeline(org,usr,b,'claim');
+ if result->>'state'<>'circuit_breaker' then raise exception 'unacknowledged attention must pause %',result;end if;
+ result:=public.billy_audit_pipeline(org,usr,b,'status');token:=result->>'attention_snapshot';
+ if jsonb_array_length(result->'attention')<>5 then raise exception 'attention snapshot missing %',result;end if;
+ if public.billy_audit_pipeline(org2,usr,b,'acknowledge_attention',p_reason=>token)->>'state'<>'batch_unavailable' then raise exception 'cross tenant acknowledgement';end if;
+ if public.billy_audit_pipeline(org,usr,b,'acknowledge_attention',p_reason=>repeat('0',64))->>'state'<>'attention_changed' then raise exception 'stale acknowledgement accepted';end if;
+ result:=public.billy_audit_pipeline(org,usr,b,'acknowledge_attention',p_reason=>token);
+ if result->>'state'<>'configured' or exists(select 1 from jsonb_array_elements(result->'attention') a where a->>'acknowledged_at' is null) then raise exception 'acknowledgement missing %',result;end if;
+ if not (select paused from public.billy_audit_batches where id=b) then raise exception 'acknowledgement auto-resumed';end if;
+ if (select count(*) from public.billy_intake_jobs where id in(select job_id from public.billy_audit_sources where migration_batch_id=b) and status='needs_type')<>5 then raise exception 'acknowledgement changed job states';end if;
+ perform public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','resume',b);
+ result:=public.billy_audit_pipeline(org,usr,b,'claim');
+ if result->>'state'<>'claimed' or result->'work'->>'source_id'<>'pipe5' then raise exception 'acknowledged families stopped migration %',result;end if;
+ work:=result->'work'; h:=work->>'source_sha256'; lease:=(work->>'lease_id')::uuid; raw:='%PDF-pipe5';
+ result:=public.billy_audit_pipeline_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'test.pdf');
+ if result->>'state'<>'queued' then raise exception 'remaining source not staged %',result;end if;
+ update public.billy_intake_jobs set attention_reason='changed evidence',attempts=attempts+1 where id in(select job_id from public.billy_audit_sources where migration_batch_id=b limit 3);
+ result:=public.billy_audit_pipeline(org,usr,b,'claim');
+ if result->>'state'<>'circuit_breaker' then raise exception 'changed attention did not trip breaker %',result;end if;
+ if (select count(*) from public.billy_audit_attention_receipts where batch_id=b)<>5 then raise exception 'receipt history missing';end if;
  perform public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','pause',b);
  result:=public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','preview',b);token:=result->>'preview_token';
  if jsonb_array_length(result->'blockers')<>0 then raise exception 'pipeline rollback unexpectedly blocked %',result;end if;
@@ -238,7 +264,7 @@ begin
 end $$;
 reset role;
 do $$ begin
- if has_table_privilege('authenticated','public.billy_audit_pipelines','SELECT') or has_function_privilege('authenticated','public.billy_audit_pipeline(uuid,uuid,uuid,text,jsonb,jsonb,text,uuid,text,integer)','EXECUTE') then raise exception 'pipeline public access';end if;
+ if has_table_privilege('authenticated','public.billy_audit_pipelines','SELECT') or has_table_privilege('authenticated','public.billy_audit_attention_receipts','SELECT') or has_function_privilege('authenticated','public.billy_audit_attention(uuid,uuid)','EXECUTE') or has_function_privilege('authenticated','public.billy_audit_pipeline(uuid,uuid,uuid,text,jsonb,jsonb,text,uuid,text,integer)','EXECUTE') then raise exception 'pipeline public access';end if;
 end $$;
 
 -- Dedicated isolated pipeline for concurrent CI claims (no real data).

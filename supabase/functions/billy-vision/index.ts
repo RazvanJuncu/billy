@@ -12859,7 +12859,7 @@ async function auditPipelineLoad(principal,id){
 async function auditPipelineControl(req,principal){
  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
  let d;
- try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify"].includes(d.action))throw Error("Invalid action.");}
+ try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention"].includes(d.action))throw Error("Invalid action.");}
  catch{return error("Invalid pipeline request.",400);}
  if(["configure","claim"].includes(d.action)&&!await intakeEnabled(principal))return error("HQ intake is not enabled.",503);
  if(d.action==="report"||d.action==="verify")return await auditPipelineReport(principal,d);
@@ -12874,6 +12874,7 @@ async function auditPipelineControl(req,principal){
    groups=auditPipelineOrder(plan);
  }
  if(["fail","hold"].includes(d.action)&&(!AUDIT_BRIDGE_HASH.test(d.sha256||"")||!INTAKE_UUID.test(d.lease_id||"")))return error("Invalid lease.",400);
+ if(d.action==="acknowledge_attention"&&!AUDIT_BRIDGE_HASH.test(d.reason||""))return error("Invalid attention snapshot.",400);
  const result=await database(principal,"POST","rpc/billy_audit_pipeline",{},{p_org:principal.organization_id,p_user:principal.user_id,p_batch:d.batch_id,p_action:d.action,
    p_manifest:manifest,p_groups:groups,p_hash:d.sha256||null,p_lease:d.lease_id||null,p_reason:d.reason||null,p_budget:d.token_limit??null});
  return json(result,result?.state==="forbidden"?403:200);
