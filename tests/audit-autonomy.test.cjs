@@ -11,7 +11,7 @@ function api(over={}){
  MODEL:"test-model",providerKey:()=>"test-key",b64:bytes=>Buffer.from(bytes).toString("base64"),
  sha256:async bytes=>crypto.createHash("sha256").update(bytes).digest("hex"),
  json:(v,status=200)=>Response.json(v,{status}),error:(detail,status)=>Response.json({detail},{status}),database:async()=>[],...over});
- vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead};",ctx);return ctx.api;
+ vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts};",ctx);return ctx.api;
 }
 const plan=(a,m,rs,js=[],bg=[],ledger=[])=>a.auditBridgeBatchPlan(a.auditBridgeManifest(m),rs,js,bg,ledger,"2026-12-09");
 function eng(m,rs,js=[],bg=[],l=[]){const a=api();return a.auditEngineering(a.auditBridgeManifest(m),plan(a,m,rs,js,bg,l),rs,js,bg,l);}
@@ -102,4 +102,75 @@ test("complete one-to-one metadata support triages but never authorizes transfor
  const multi=manifest([src("one"),src("two",{},"c".repeat(64))]),p2=plan(a,multi,[b]);
  const r2=a.auditEngineering(a.auditBridgeManifest(multi),p2,[b],[],[],[]);
  assert.ok(!r2.issues.some(x=>x.code==="identity:strong_metadata_candidate"));
+});
+
+function linkedCanary(paymentOver={},billOver={},posOver={}){
+ const m=manifest([src("bill",{invoice_number:"BILL-001",amount:301.50}),
+   src("payment",{record_kind:"payment",invoice_number:"POS-001",amount:301.50,card_last4:"1234",
+     pays_state:"confirmed",pays_document_id:"bill",pays_document_ids:["bill"],...paymentOver})]);
+ const bill=record(J,{invoice_number:null,grand_total:"301,50",...billOver});
+ bill.review_metadata.classification.profile="catering_bill";
+ const pos=record(J2,{invoice_number:null,grand_total:"301,50",card_last4:"5678",...posOver},H2);
+ pos.review_metadata.classification.profile="payment_slip";
+ const jobs=[{id:J,source_sha256:H,status:"ready"},{id:J2,source_sha256:H2,nested_parent_id:J,status:"ready"}];
+ const ledger=[{source_sha256:H,source_ids:["bill","payment"],job_id:J,migration_batch_id:J2}];
+ return {m,bill,pos,jobs,ledger};
+}
+test("confirmed nested linked pair with identical vendor, date and amount resolves by role without using disputed fields",()=>{
+ const {m,bill,pos,jobs,ledger}=linkedCanary();
+ for(const records of [[bill,pos],[pos,bill]]){
+   const r=eng(m,records,jobs,[],ledger);
+   assert.equal(r.matches.length,2);
+   assert.ok(!r.issues.some(x=>x.code==="family:ambiguous_mapping"));
+   const e=r.matches.find(x=>x.source_id==="bill"),p=r.matches.find(x=>x.source_id==="payment");
+   assert.equal(e.record_id,J);assert.equal(p.record_id,J2);
+   assert.equal(e.basis,"linked_expense_payment_roles");assert.equal(p.basis,e.basis);
+   assert.equal(e.blind_document_role,"expense_document");assert.equal(p.blind_document_role,"payment_slip");
+   assert.ok(e.targets.includes("reference")&&p.targets.includes("card_last4"));
+   assert.ok(e.verification_eligible&&p.verification_eligible);
+ }
+});
+test("role fallback abstains for unconfirmed, missing, or multiple payment relations",()=>{
+ for(const mod of [{pays_state:"possible"},{pays_document_id:null,pays_document_ids:[]},
+   {pays_document_ids:["bill","unknown"]}]){
+   const {m,bill,pos,jobs,ledger}=linkedCanary(mod);
+   assert.ok(eng(m,[bill,pos],jobs,[],ledger).issues.some(x=>x.code==="family:ambiguous_mapping"));
+ }
+});
+test("role fallback requires full supporting evidence on both papers",()=>{
+ for(const delta of [{supplier_name:"Unrelated vendor"},{grand_total:"301,51"},{issue_date:"2026-12-19"},{currency:"USD"}]){
+   const {m,bill,pos,jobs,ledger}=linkedCanary({},delta);
+   assert.ok(!eng(m,[bill,pos],jobs,[],ledger).matches.some(x=>x.basis==="linked_expense_payment_roles"));
+ }
+});
+test("role fallback cannot override a rival printed reference",()=>{
+ const {m,bill,pos,jobs,ledger}=linkedCanary({}, {}, {transaction_reference:"BILL-001"});
+ assert.ok(!eng(m,[bill,pos],jobs,[],ledger).matches.some(x=>x.basis==="linked_expense_payment_roles"));
+});
+test("standalone POS, unknown profile, and extra papers remain protected",()=>{
+ for(const type of ["standalone","unknown","extra"]){
+   const {m,bill,pos,jobs,ledger}=linkedCanary(),records=[bill,pos];
+   if(type==="standalone")pos.review_metadata.financial_treatment={kind:"standalone_expense"};
+   if(type==="unknown")bill.review_metadata.classification.profile="unknown";
+   if(type==="extra"){
+     const id="12345678-1234-1234-1234-123456789abe",hash="c".repeat(64);
+     records.push(record(id,{invoice_number:null,grand_total:"301,50"},hash));
+     jobs.push({id,source_sha256:hash,nested_parent_id:J,status:"ready"});
+   }
+   assert.ok(!eng(m,records,jobs,[],ledger).matches.some(x=>x.basis==="linked_expense_payment_roles"));
+ }
+});
+test("blind read role directs attention without sharing native or benchmark values; old cache identity is unchanged",async()=>{
+ let prompt;
+ const a=api({fetch:async(_url,opts)=>{
+   prompt=JSON.parse(opts.body).contents[0].parts[0].text;
+   return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({readings:[]})}]}}]});
+ }});
+ const row={source_sha256:H,extracted_data:{card_last4:"5678"}},jet={card_last4:"1234"},match={targets:["card_last4"]};
+ assert.equal(JSON.stringify(a.auditBlindEvidenceParts(row,jet,match)),JSON.stringify(["0.4.0",H,row.extracted_data,jet,match.targets]));
+ assert.notEqual(JSON.stringify(a.auditBlindEvidenceParts(row,jet,{...match,blind_document_role:"payment_slip"})),JSON.stringify(a.auditBlindEvidenceParts(row,jet,match)));
+ await a.auditBlindRead(new Uint8Array([1]),"image/jpeg",match.targets,jet,row.extracted_data,"payment_slip");
+ assert.ok(prompt.includes("card payment slip only"));assert.ok(!prompt.includes("5678")&&!prompt.includes("1234"));
+ await a.auditBlindRead(new Uint8Array([1]),"image/jpeg",["reference"],{invoice_number:"JET-REF"},{invoice_number:"BILLY-REF"},"expense_document");
+ assert.ok(prompt.includes("ignore any separate card payment slip"));assert.ok(!prompt.includes("JET-REF")&&!prompt.includes("BILLY-REF"));
 });
