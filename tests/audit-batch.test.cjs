@@ -16,7 +16,7 @@ function api(db=async()=>[]){
   mimeOf:(_name,bytes)=>{if(Buffer.from(bytes).subarray(0,5).toString()!=="%PDF-")throw Error("bad signature");return "application/pdf";},
   safeFileName:s=>s, database:async(...a)=>{calls.push(a);return db(...a);},
   json:(v,status=200)=>Response.json(v,{status}),error:(detail,status)=>Response.json({detail},{status})});
- vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditBridgeBatch,auditBridgeCurrency,auditBridgeCompare};",context);
+ vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditBridgeBatch,auditBridgeControl,auditBridgeCurrency,auditBridgeCompare};",context);
  return {...context.api,calls};
 }
 function plan(items,records=[],jobs=[],bg=[],ledger=[],cutoff="2026-12-09"){
@@ -69,15 +69,15 @@ function requestFixture(over={}){
  const bytes=Buffer.from("%PDF-1.7"),hash=crypto.createHash("sha256").update(bytes).digest("hex");
  const f=new FormData();f.set("file",new Blob([bytes],{type:"application/pdf"}),"source.pdf");
  f.set("manifest",JSON.stringify(manifest([item("jr1",over,{...src(hash),bytes:bytes.length})])));
- f.set("cutoff","2026-12-09");f.set("sha256",hash);
+ f.set("batch_id",J);f.set("cutoff","2026-12-09");f.set("sha256",hash);
  return {req:new Request("https://test.invalid?mode=stage",{method:"POST",body:f}),hash};
 }
 test("stage verifies bytes and writes only through atomic RPC, metadata remains evidence",async()=>{
- const a=api(async(_p,method,table)=>method==="POST"&&table==="rpc/billy_audit_stage_source"?{state:"queued",job_id:J}:[]);
+ const a=api(async(_p,method,table)=>method==="POST"&&table==="rpc/billy_audit_batch_stage"?{state:"queued",job_id:J}:[]);
  const {req,hash}=requestFixture();
  const res=await a.auditBridgeBatch(req,org,"stage");
  assert.equal(res.status,202);assert.equal((await res.json()).job_id,J);
- const write=a.calls.filter(c=>c[1]==="POST");assert.equal(write.length,1);assert.equal(write[0][2],"rpc/billy_audit_stage_source");assert.equal(write[0][4].p_hash,hash);
+ const write=a.calls.filter(c=>c[1]==="POST");assert.equal(write.length,1);assert.equal(write[0][2],"rpc/billy_audit_batch_stage");assert.equal(write[0][4].p_hash,hash);
  assert.equal(write[0][4].p_records[0].invoice_number,"INV123");
  for(const c of a.calls.filter(c=>c[1]==="GET"))assert.equal(c[3].organization_id,"eq.org1");
 });
@@ -109,27 +109,42 @@ test("plan is strictly read-only and tenant scoped, never authorizes approval",a
  assert.equal(res.status,200);assert.equal(body.batch_plan.counts.new_candidate,1);assert.equal(body.uploads_authorized,false);
  assert.equal(a.calls.length,4);assert.ok(a.calls.every(c=>c[1]==="GET"&&c[3].organization_id==="eq.org1"));
 });
-test("mailbox bypasses missing opener and checks origin, challenge and authorized source",async()=>{
+test("DOM bridge handles separate browser worlds, challenge, heartbeat and authorized source",async()=>{
  const code=fs.readFileSync(require("node:path").join(__dirname,"../tools/jetread-audit-bridge.user.js"),"utf8");
  const channel=J,request="abcdef12-1234-1234-1234-123456789abc",origin="https://billy-dpi.pages.dev";
- const key="billy-audit-v2:"+channel+":",memory=new Map(),posts=[],handlers={};
+ const key="billy-audit-v3:"+channel+":",memory=new Map(),posts=[];
+ class Node{
+   constructor(){this.dataset={};this.children=[];this.handlers={};this.value="";}
+   append(...children){this.children.push(...children);}
+   addEventListener(type,fn){this.handlers[type]=fn;}
+   dispatchEvent(ev){return this.handlers[ev.type]?.(ev);}
+ }
+ const document={documentElement:new Node(),createElement:()=>new Node()};
+ const window={};window.top=window.self=window;
  memory.set(key+"manifest",{expires:Date.now()+60000,manifest:manifest()});
- const window={opener:null,addEventListener:(type,fn)=>handlers[type]=fn,postMessage:(data,target)=>posts.push({data,target})};
- window.top=window.self=window;
- const context=vm.createContext({window,location:{origin,search:"?audit_bridge="+channel},URLSearchParams,Date,setTimeout,Uint8Array,atob,btoa,
+ memory.set(key+"heartbeat",{expires:Date.now()+60000});
+ const context=vm.createContext({window,document,Event,location:{origin,search:"?audit_bridge="+channel},URLSearchParams,Date,setTimeout,Uint8Array,atob,btoa,
  GM_getValue:(k,d)=>memory.get(k)??d,GM_deleteValue:k=>memory.delete(k),GM_listValues:()=>[...memory.keys()],
  GM_setValue:(k,v)=>{memory.set(k,v);if(k.endsWith(":request"))memory.set(key+"reply",{request_id:v.request_id,expires:Date.now()+10000,mime:"application/pdf",data:btoa("%PDF-1.7")});}});
  vm.runInContext(code,context);
- const base={protocol:"billy-audit-mailbox/2",channel,request_id:request};
- await handlers.message({source:window,origin:"https://evil.invalid",data:{...base,kind:"get-manifest"}});
- assert.equal(posts.length,0);
- await handlers.message({source:window,origin,data:{...base,channel:"wrong",kind:"get-manifest"}});
- assert.equal(posts.length,0);
- await handlers.message({source:window,origin,data:{...base,kind:"get-manifest"}});
- assert.equal(posts[0].data.kind,"manifest");assert.equal(posts[0].target,origin);
- await handlers.message({source:window,origin,data:{...base,kind:"get-source",source_id:"foreign",sha256:H}});
- assert.equal(posts[1].data.kind,"error");assert.equal(memory.has(key+"request"),false);
- await handlers.message({source:window,origin,data:{...base,kind:"get-source",source_id:"jr1",sha256:H}});
- assert.equal(posts[2].data.kind,"source");assert.equal(Buffer.from(posts[2].data.bytes).toString(),"%PDF-1.7");
+ const bus=document.documentElement.children[0], [response,input]=bus.children;
+ bus.addEventListener("billy-audit-reply-v3",()=>posts.push(JSON.parse(response.value)));
+ const base={protocol:"billy-audit-mailbox/3",channel,request_id:request};
+ const send=async data=>{input.value=JSON.stringify(data);await bus.dispatchEvent(new Event("billy-audit-request-v3"));};
+ await send({...base,channel:"wrong",kind:"get-manifest"});assert.equal(posts.length,0);
+ await send({...base,kind:"get-manifest"});assert.equal(posts[0].kind,"manifest");
+ await send({...base,kind:"get-source",source_id:"foreign",sha256:H});assert.equal(posts[1].kind,"error");
+ await send({...base,kind:"get-source",source_id:"jr1",sha256:H});assert.equal(posts[2].kind,"source");assert.equal(Buffer.from(posts[2].data,"base64").toString(),"%PDF-1.7");
  assert.equal(memory.has(key+"reply"),false);assert.equal(memory.has(key+"request"),false);
+ memory.delete(key+"heartbeat");await send({...base,kind:"get-manifest"});assert.match(posts[3].message,/not responding/);
+});
+test("batch control checks authorization, batch identity and explicit cleanup token",async()=>{
+ const a=api(async()=>({state:"active",batch_id:J}));
+ const req=(data)=>new Request("https://test.invalid?mode=control",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({month:"2026-12",cutoff:"2026-12-09",...data})});
+ assert.equal((await a.auditBridgeControl(req({action:"rollback",batch_id:J}),org)).status,400);
+ assert.equal((await a.auditBridgeControl(req({action:"pause",batch_id:J}),{...org,role:"operator"})).status,403);
+ assert.equal(a.calls.length,0);
+ assert.equal((await a.auditBridgeControl(req({action:"rollback",batch_id:J,preview_token:H}),org)).status,200);
+ assert.equal(a.calls[0][2],"rpc/billy_audit_batch_control");assert.equal(a.calls[0][4].p_org,"org1");
+ assert.equal(a.calls[0][4].p_token,H);
 });
