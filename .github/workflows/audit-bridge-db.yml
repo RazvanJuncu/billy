@@ -35,7 +35,19 @@ jobs:
           psql -X -qAt -v ON_ERROR_STOP=1 -h localhost -U postgres -d billy_audit_test -c "$SQL" >/tmp/audit-b & B=$!
           wait "$A"; wait "$B"
           python -c 'import json; a,b=[json.load(open("/tmp/audit-"+x)) for x in ("a","b")]; assert {a["state"],b["state"]}=={"queued","already_staged"}; assert a["job_id"]==b["job_id"]'
+      - name: Concurrent pipeline claims have a single lease
+        env:
+          PGPASSWORD: local-test-only
+        run: |
+          SQL=$(cat <<'EOF'
+          set role service_role; select public.billy_audit_pipeline('20000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001',(select batch_id from public.billy_audit_pipelines where organization_id='20000000-0000-0000-0000-000000000002'),'claim');
+          EOF
+          )
+          psql -X -qAt -v ON_ERROR_STOP=1 -h localhost -U postgres -d billy_audit_test -c "$SQL" >/tmp/claim-a & A=$!
+          psql -X -qAt -v ON_ERROR_STOP=1 -h localhost -U postgres -d billy_audit_test -c "$SQL" >/tmp/claim-b & B=$!
+          wait "$A"; wait "$B"
+          python -c 'import json; a,b=[json.load(open("/tmp/claim-"+x)) for x in ("a","b")]; assert {a["state"],b["state"]}=={"claimed","transfer_busy"}'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test tests/audit-bridge.test.cjs tests/audit-batch.test.cjs
+      - run: node --test tests/audit-bridge.test.cjs tests/audit-batch.test.cjs tests/audit-autonomy.test.cjs

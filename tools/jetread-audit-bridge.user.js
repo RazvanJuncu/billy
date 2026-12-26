@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Billy Audit Bridge
 // @namespace    billy.audit.bridge
-// @version      0.3.0
+// @version      0.4.0
 // @description  JetRead inventory and authorized one-file-at-a-time HQ transfer.
 // @match        https://myjet.jetread.io/*
 // @match        https://billy-dpi.pages.dev/*
@@ -105,7 +105,7 @@
   if(typeof module!=="undefined"&&module.exports){module.exports={normalizeRecord,signature,boundedBytes,createManifest,inventory,sourceInfo};return;}
   // Tampermonkey-owned, challenge-scoped mailbox avoids window.opener/COOP.
   // Never transmit an authenticated Billy header or JetRead cookie.
-  const WIRE="billy-audit-mailbox/3", PREFIX="billy-audit-v3:", LIFE=60*60*1000;
+  const WIRE="billy-audit-mailbox/3", PREFIX="billy-audit-v3:", LIFE=4*60*60*1000;
   const validNonce=x=>typeof x==="string"&&/^[a-f0-9-]{36}$/i.test(x);
   const key=(channel,kind)=>PREFIX+channel+":"+kind;
   const getValue=(channel,kind)=>GM_getValue(key(channel,kind),null);
@@ -180,29 +180,40 @@
   }
   if(location.origin!==SOURCE || window.top!==window.self) return;
   let manifest=null, controller=null, peer=null, challenge=null, sourceBusy=false, invitation=null;
+  const SESSION_INVITE="billy-audit-source-invitation-v3";
+  // Recover the previously authorized invitation in this same JetRead tab
+  // after a refresh; no credentials or document data in sessionStorage.
+  try{
+    const previous=sessionStorage.getItem(SESSION_INVITE);
+    const env=validNonce(previous)?getValue(previous,"manifest"):null;
+    if(env&&env.expires>Date.now()){invitation=previous;manifest=env.manifest;put(invitation,"heartbeat",{expires:Date.now()+120000});}
+    else sessionStorage.removeItem(SESSION_INVITE);
+  }catch{}
+  function revokeInvitation(){if(invitation)clearChannel(invitation);invitation=null;try{sessionStorage.removeItem(SESSION_INVITE);}catch{}}
   const wrap=document.createElement("section");
   wrap.style.cssText="position:fixed;bottom:18px;left:18px;z-index:2147483646;width:min(330px,90vw);font:13px/1.5 system-ui;color:#17283b";
   const root=wrap.attachShadow({mode:"closed"});
   const css=document.createElement("style");css.textContent="section{background:#fff;border:1px solid #d5dce3;border-radius:12px;padding:14px;box-shadow:0 6px 24px #0002}h3{margin:0 0 8px}p{margin:6px 0;color:#526174;overflow-wrap:anywhere}button,input{font:inherit}button{border:1px solid #c8d1df;border-radius:6px;background:#f4f7fb;padding:6px 10px;cursor:pointer;margin:3px}button:disabled{opacity:.45;cursor:default}input{width:125px}progress{width:100%;height:9px}";root.append(css);
   const el=(tag,label)=>{const n=document.createElement(tag);if(label)n.textContent=label;return n};
   const box=el("section"),title=el("h3","Billy Audit Bridge"),status=el("p","Read-only inventory and source verification. No uploads.");
-  const month=el("input");month.type="month";month.value="2026-12";month.setAttribute("aria-label","Audit month");
+  const month=el("input");month.type="month";month.value=manifest?.month||"2026-12";month.setAttribute("aria-label","Audit month");
   const bar=el("progress");bar.max=1;bar.value=0;
   const btn=(label,fn)=>{const n=el("button",label);n.type="button";n.addEventListener("click",fn);return n};
   const scan=btn("Scan & hash",()=>void run(false)), resume=btn("Resume",()=>void run(true)), stop=btn("Pause",()=>controller?.abort()), save=btn("Save manifest",download), handoff=btn("Open Billy HQ",connect);
   const details=el("p"); details.setAttribute("aria-live","polite"); 
-  box.append(title,month,status,bar,details,scan,resume,stop,save,handoff);root.append(box);document.body.append(wrap);
+  const revoke=btn("Disconnect HQ",()=>{revokeInvitation();paint("Invitation revoked. No more source transfers.");});
+  box.append(title,month,status,bar,details,scan,resume,stop,save,handoff,revoke);root.append(box);document.body.append(wrap);
   function paint(message){
     if(message) status.textContent=message;
     const records=manifest?.records||[], done=records.filter(x=>x.source.state==="retrieved").length, failed=records.filter(x=>x.source.state==="failed").length;
     bar.max=Math.max(1,records.length);bar.value=done+failed;
     details.textContent=manifest?done+" verified · "+failed+" failed · "+(records.length-done-failed)+" pending · "+records.length+" records":"";
     month.disabled=!!controller||sourceBusy;scan.disabled=!!controller||sourceBusy;resume.disabled=!!controller||sourceBusy||!manifest||done===records.length;
-    stop.disabled=!controller;save.disabled=!manifest||!!controller;handoff.disabled=!manifest||!!controller||sourceBusy;
+    stop.disabled=!controller;save.disabled=!manifest||!!controller;handoff.disabled=!manifest||!!controller||sourceBusy;revoke.disabled=!invitation;
   }
   async function run(reuse){
     if(controller||sourceBusy)return;
-    const c=new AbortController();controller=c;if(invitation)clearChannel(invitation);invitation=null;peer=null;challenge=null;paint("Scanning inventory…");
+    const c=new AbortController();controller=c;revokeInvitation();peer=null;challenge=null;paint("Scanning inventory…");
     try{
       if(!reuse)manifest=createManifest(month.value,await inventory(month.value,c.signal));
       for(const row of manifest.records){
@@ -233,7 +244,7 @@
          m.records.some(x=>!x.record||!/^[A-Za-z0-9_-]{1,128}$/.test(x.record.id)||x.record.document_date?.slice(0,7)!==m.month||
            x.source?.state!=="retrieved"||!/^[a-f0-9]{64}$/.test(x.source.sha256)||!Number.isInteger(x.source.bytes)||x.source.bytes<1||x.source.bytes>MAX_BYTES||
            !["image/jpeg","image/png","image/webp","application/pdf"].includes(x.source.mime)))throw Error("Invalid or incomplete manifest; rescan.");
-      if(invitation)clearChannel(invitation);invitation=null;manifest=m;month.value=m.month;paint("Backup loaded. Source bytes will be verified again before transfer.");
+      revokeInvitation();manifest=m;month.value=m.month;paint("Backup loaded. Source bytes will be verified again before transfer.");
     }catch(err){paint(err.message);}finally{backup.value="";}
   });
   function download(){
@@ -243,10 +254,11 @@
   }
   function connect(){
     if(!manifest||controller||sourceBusy)return;
-    if(!window.confirm("Allow this Billy HQ invitation to request the verified manifest and source files for one hour? Billy will require separate batch authorization. Keep this JetRead tab open."))return;
-    if(invitation)clearChannel(invitation);
+    if(!window.confirm("Allow this Billy HQ invitation to request the verified manifest and source files for up to four hours? Billy will require separate batch authorization. Keep this JetRead tab open."))return;
+    revokeInvitation();
     cleanup();challenge=crypto.randomUUID();invitation=challenge;
     put(invitation,"manifest",{expires:Date.now()+LIFE,manifest});
+    try{sessionStorage.setItem(SESSION_INVITE,invitation);}catch{}
     put(invitation,"heartbeat",{expires:Date.now()+120000});
     peer=window.open(HQ+"/?audit_bridge="+encodeURIComponent(challenge), "_blank");
     paint(peer?"HQ opened. Authorize the manifest, then select the batch in Billy. Keep this tab open.":"Popup blocked. Allow popups or save the local manifest.");
@@ -257,7 +269,7 @@
     put(invitation,"heartbeat",{expires:Date.now()+120000});
     if(sourceBusy)return;
     const channel=invitation,env=getValue(channel,"manifest"),request=getValue(channel,"request");
-    if(!env||env.expires<Date.now()){clearChannel(channel);invitation=null;return;}
+    if(!env||env.expires<Date.now()){revokeInvitation();paint("Invitation expired. Open Billy HQ again.");return;}
     if(!request||request.expires<Date.now()||!validNonce(request.request_id))return;
     del(channel,"request");sourceBusy=true;
     const row=manifest?.records.find(x=>x.record.id===request.source_id&&x.source.state==="retrieved"&&x.source.sha256===request.sha256);
@@ -276,5 +288,5 @@
       paint("Source transfer failed. Check Billy.");
     }finally{sourceBusy=false;paint();}
   },750);
-  paint();
+  paint(invitation?"Authorized invitation restored. Keep this tab open.":undefined);
 })();

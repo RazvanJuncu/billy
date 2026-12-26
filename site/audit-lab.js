@@ -1,4 +1,4 @@
-/* HQ Audit Lab v0.3. Source-specific staging after explicit reviewer consent.
+/* HQ Audit Lab v0.4. Source-specific staging after explicit reviewer consent.
    JetRead never receives Billy session headers or permission to approve documents. */
 (()=>{
   "use strict";
@@ -12,10 +12,10 @@
   const e=(tag,txt,cls)=>{const n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n};
   const button=(txt,fn)=>{const n=e("button",txt,"simple-secondary-action");n.type="button";n.addEventListener("click",fn);return n};
   const names={exact_source_candidate:"Exact source candidate",source_family_attention:"Source family needs review",metadata_candidate:"Metadata candidate",multiple_candidates:"Multiple candidates",unresolved:"Unresolved identity",source_unavailable:"Source unavailable"};
-  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false;
+  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false,pipelineState=null,verificationBusy=false,engineeringReport=null,verificationHistory=[];
   const launch=document.getElementById("billyAuditLabLaunch");
   const dialog=e("dialog",null,"billy-audit-dialog");dialog.setAttribute("aria-label","Billy Audit Lab");
-  const header=e("header"),heading=e("h1","Audit Lab"),close=button("Close",()=>{if(batchBusy){pauseRequested=true;status.textContent="Pausing after current source…";return;}dialog.close();});
+  const header=e("header"),heading=e("h1","Audit Lab"),close=button("Close",()=>{if(batchBusy||verificationBusy){pauseRequested=true;status.textContent="Pausing after current source…";return;}dialog.close();});
   header.append(heading,close);
   const intro=e("p","Reconcile sources, detect possible duplicates and stage new files for independent Billy processing. Approval remains manual.");
   const status=e("p",null,"billy-audit-status");status.setAttribute("aria-live","polite");
@@ -25,34 +25,46 @@
   const cutoff=e("input");cutoff.type="date";cutoff.setAttribute("aria-label","Last manual upload date");
   cutoff.value="2026-12-09";
   const cutoffLabel=e("label","Last manual upload date (hold this date and earlier) ");cutoffLabel.append(cutoff);
-  cutoff.addEventListener("change",()=>{batchState=null;report=null;body.replaceChildren();refresh();});
-  const canary=button("Stage first 3 sources",()=>void batch(3)),
-    stage=button("Stage eligible sources",()=>void batch(100)),pause=button("Pause after current source",()=>{pauseRequested=true;status.textContent="Pausing after the current source response…";refresh();});
+  cutoff.addEventListener("change",()=>{batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];report=null;body.replaceChildren();refresh();});
+  const canary=button("Run / resume three-source canary",()=>void batch(3)),
+    stage=button("Run / resume bulk pipeline",()=>void batch(100)),pause=button("Pause after current source",()=>{pauseRequested=true;status.textContent="Pausing after the current source response…";refresh();});
   const body=e("div",null,"billy-audit-body");
   const safety=e("div",null,"billy-audit-safety"),summary=e("p","No migration batch loaded.");
   const loadBatch=button("Refresh batch status",()=>void control("status")),
     admission=button("Pause migration admission",()=>void control(batchState?.paused?"resume":"pause")),
     unlock=button("Unlock bulk after canary review",()=>void unlockBatch()),
     cleanup=button("Preview batch cleanup",()=>void cleanupBatch());
-  safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup);
-  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,status,actions,safety,body);document.body.append(dialog);
+  const pipelineSummary=e("p","No persistent work list loaded.");
+  const retryFailed=button("Retry failed transfers once",()=>void retryPipeline());
+  const auditButton=button("Refresh engineering audit",()=>void engineeringAudit());
+  const verifyButton=button("Verify disputed fields with AI",()=>void verifyDisputes());
+  const exportIssues=button("Export regression candidates",exportEngineering);
+  const tokenBudget=e("input");tokenBudget.type="number";tokenBudget.min="100000";tokenBudget.max="2000000";tokenBudget.step="100000";tokenBudget.value="500000";tokenBudget.setAttribute("aria-label","Recorded native extraction token threshold");
+  const budgetLabel=e("label","Recorded extraction-token stop threshold ");budgetLabel.append(tokenBudget);
+  const raiseBudget=button("Raise threshold",()=>void raisePipelineBudget());
+  const engineBody=e("div");
+  safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup,
+    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,
+    e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 processing families needing attention pause admission. The token threshold counts stored native extraction tokens only, not total provider billing."));
+  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,status,actions,safety,
+    e("h2","Engineering audit"),auditButton,verifyButton,exportIssues,engineBody,body);document.body.append(dialog);
   const style=e("style");style.textContent=".billy-audit-dialog{box-sizing:border-box;width:min(960px,95vw);max-height:88vh;overflow:auto;background:var(--surface,#121719);color:var(--text,#edf1f3);border:1px solid #48545a;border-radius:14px;padding:20px;text-align:left}.billy-audit-dialog::backdrop{background:#0009}.billy-audit-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.billy-audit-dialog h1{font-size:23px;margin:0}.billy-audit-dialog h2{font-size:16px;margin:18px 0 8px}.billy-audit-dialog p{font-size:13px;line-height:1.55}.billy-audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.billy-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.billy-audit-tile{border:1px solid #48545a;padding:10px;border-radius:8px;font-size:12px;overflow-wrap:anywhere}.billy-audit-tile strong{display:block;font-size:22px}.billy-audit-dialog table{width:100%;border-collapse:collapse;font-size:12px}.billy-audit-dialog th,.billy-audit-dialog td{text-align:left;padding:7px;vertical-align:top;border-bottom:1px solid #48545a;overflow-wrap:anywhere}.billy-audit-scroll{overflow:auto;max-height:45vh}.billy-audit-dialog select{max-width:100%;font:inherit;margin:8px 0;padding:5px}.billy-audit-dialog details{margin:12px 0}.billy-audit-status{min-height:1.5em;color:#a6bbc9}";document.head.append(style);
   function invalidate(){
     if(savedScope===scope())return;
-    controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();
+    controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();
     status.textContent=savedScope?"Ready. Authorize the JetRead manifest or open a local backup.":"Sign in to an HQ reviewer account.";
   }
   function refresh(){
     invalidate();
     if(launch)launch.hidden=!savedScope;
     connect.hidden=!validChallenge;
-    connect.disabled=!savedScope||busy||waiting||batchBusy||controlBusy;
-    importButton.disabled=!savedScope||busy||waiting||batchBusy||controlBusy;
-    run.disabled=!savedScope||!manifest||busy||waiting||batchBusy;
+    connect.disabled=!savedScope||busy||waiting||batchBusy||controlBusy||verificationBusy;
+    importButton.disabled=!savedScope||busy||waiting||batchBusy||controlBusy||verificationBusy;
+    run.disabled=!savedScope||!manifest||busy||waiting||batchBusy||verificationBusy;
     save.disabled=!savedScope||!report||busy||batchBusy;
-    cutoff.disabled=busy||waiting||batchBusy||controlBusy;
-    const available=!!report?.batch_plan?.counts?.new_candidate;
-    const locked=busy||waiting||batchBusy||controlBusy;
+    cutoff.disabled=busy||waiting||batchBusy||controlBusy||verificationBusy;
+    const available=!!report?.batch_plan?.counts?.new_candidate||!!pipelineState?.counts?.pending||!!pipelineState?.counts?.leased;
+    const locked=busy||waiting||batchBusy||controlBusy||verificationBusy;
     const active=batchState?.state==="active", matches=!active||batchState.cutoff===cutoff.value;
     canary.disabled=!savedScope||!bridgeActive||!available||locked||!matches||!!batchState?.paused||(active&&batchState.sources>=3);
     stage.disabled=!savedScope||!bridgeActive||!available||locked||!matches||!active||batchState.paused||!batchState.bulk_enabled;
@@ -63,13 +75,20 @@
     cleanup.disabled=!savedScope||locked||!active;
     summary.textContent=active?batchState.sources+" source(s) · "+batchState.jobs+" intake jobs · "+batchState.records+"/"+batchState.expected_records+" expected logical records · "+(batchState.paused?"Admission paused":batchState.bulk_enabled?"Bulk unlocked":"Canary limited to 3")+
       (matches?"":" · Batch uses cutoff "+batchState.cutoff)+". "+Object.entries(batchState.job_statuses||{}).map(([k,v])=>v+" "+k).join(" · ")+". Recorded extraction tokens: "+(batchState.recorded_extraction_tokens??0)+" (not total provider usage). Pausing stops new admission; existing AI jobs may finish.":"No active migration batch loaded. Existing documents are not part of cleanup.";
-    pause.hidden=!batchBusy;pause.disabled=pauseRequested;
+    const configured=pipelineState?.state==="configured";
+    pipelineSummary.textContent=configured?Object.entries(pipelineState.counts||{}).map(([k,v])=>v+" "+k).join(" · ")+" · persisted on server":"No persistent work list loaded.";
+    tokenBudget.disabled=locked;raiseBudget.disabled=!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit;
+    retryFailed.disabled=!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
+    auditButton.disabled=!savedScope||locked||(!configured&&!report?.engineering);
+    verifyButton.disabled=!configured||locked||batchState?.paused;
+    exportIssues.disabled=!engineeringReport||locked;
+    pause.hidden=!batchBusy&&!verificationBusy;pause.disabled=pauseRequested;
     if(savedScope&&validChallenge&&!autoOpened){autoOpened=true;open()}
     if(!savedScope&&dialog.open)dialog.close();
   }
   function open(){if(!scope())return;invalidate();if(!dialog.open)dialog.showModal();refresh();void control("status")}
   launch?.addEventListener("click",open);
-  dialog.addEventListener("cancel",ev=>{if(batchBusy){ev.preventDefault();pauseRequested=true;refresh();}});
+  dialog.addEventListener("cancel",ev=>{if(batchBusy||verificationBusy){ev.preventDefault();pauseRequested=true;refresh();}});
   function wire(kind,fields={},timeout=95000){
     if(wirePending)return Promise.reject(Error("Bridge request already active."));
     const bus=document.getElementById("billy-audit-bridge-v3");
@@ -134,7 +153,7 @@
     finally{file.value="";refresh();}
   });
   async function reconcile(){
-    if(busy||batchBusy||!savedScope||!manifest||savedScope!==scope())return;
+    if(busy||batchBusy||verificationBusy||!savedScope||!manifest||savedScope!==scope())return;
     const runId=++generation,runScope=savedScope,c=new AbortController();controller=c;busy=true;report=null;body.replaceChildren();
     status.textContent="Checking Billy records and intake jobs…";refresh();
     try{
@@ -147,7 +166,7 @@
       const result=await response.json();
       if(!response.ok||result.mode!=="read_only"||result.uploads_authorized!==false)throw Error(result.detail||"Bridge backend unavailable.");
       if(runId!==generation||runScope!==scope())return;
-      report=result;status.textContent="Dry-run complete. No uploads or approvals performed by reconciliation.";
+      report=result;engineeringReport=result.engineering||null;renderEngineering();status.textContent="Dry-run complete. No uploads or approvals performed by reconciliation.";
       render();
     }catch(err){if(runId===generation&&runScope===scope())status.textContent=err.message||"Reconciliation failed.";}
     finally{if(runId===generation){busy=false;controller=null;refresh();}}
@@ -223,6 +242,8 @@
       if(account!==scope()||day!==cutoff.value)return null;
       if(!res.ok)throw Error((result.state||result.detail||"Batch control failed.")+(result.blockers?.length?": "+result.blockers.join(", "):""));
       batchState=result.state==="active"?result:null;
+      if(action==="status"&&batchState){try{await pipelineRequest("status");}catch{}}
+      if(!batchState){pipelineState=null;if(action==="rollback"){engineeringReport=null;verificationHistory=[];engineBody.replaceChildren();}}
       if(action==="rollback")status.textContent="Cleanup complete: "+result.sources+" sources, "+result.jobs+" jobs and "+result.records+" unapproved records removed. Earlier records untouched. Source receipt retained.";
       else if(action!=="status")status.textContent=action==="pause"?"New admission paused. Existing AI jobs may finish.":action==="unlock"?"Bulk admission unlocked. Approval remains manual.":"Batch "+action+" confirmed.";
       return result;
@@ -246,55 +267,168 @@
     const result=await control("rollback",p.preview_token);
     if(result?.state==="rolled_back"){const message=status.textContent;report=null;body.replaceChildren();if(manifest)await reconcile();status.textContent=message;}
   }
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  async function pipelineRequest(action,fields={},signal=null){
+    if(!batchState?.batch_id||savedScope!==scope())throw Error("Batch or account unavailable.");
+    const account=savedScope,id=batchState.batch_id,headers=await window.BillyAccounts.sessionHeaders();
+    if(account!==scope()||id!==batchState?.batch_id)throw Error("Account changed.");
+    const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/audit-bridge?mode=pipeline",{
+      method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({action,batch_id:id,...fields}),cache:"no-store",
+      signal:signal?AbortSignal.any([signal,AbortSignal.timeout(60000)]):AbortSignal.timeout(60000)});
+    const data=await res.json();
+    if(account!==scope()||id!==batchState?.batch_id)throw Error("Account changed.");
+    if(!res.ok)throw Error(data.state||data.detail||"Pipeline request failed.");
+    if(data.state==="configured"){const previous=pipelineState;pipelineState=data;if(action==="status"&&!batchBusy&&document.activeElement!==tokenBudget&&(!previous||Number(tokenBudget.value)<data.token_limit))tokenBudget.value=String(data.token_limit);refresh();}
+    else if(action==="status"&&data.state==="not_configured"){pipelineState=null;refresh();}
+    return data;
+  }
+  async function retryPipeline(){
+    if(!window.confirm("Retry exhausted transfers once? Previously staged files remain deduplicated."))return;
+    try{await pipelineRequest("retry_failed");status.textContent="Failed transfers are eligible for one additional bounded retry cycle. Resume admission if paused.";}catch(err){status.textContent=err.message;}
+  }
+  async function raisePipelineBudget(){
+    const n=Number(tokenBudget.value);
+    if(!Number.isInteger(n)||n<=pipelineState?.token_limit||n>2000000)return;
+    if(!window.confirm("Raise the recorded native extraction token threshold? This is not a provider spending cap."))return;
+    try{await pipelineRequest("budget",{token_limit:n});status.textContent="Recorded token threshold raised. Resume admission if paused.";}catch(err){status.textContent=err.message;}
+  }
   async function batch(max){
-    if(batchBusy||busy||waiting||!savedScope||savedScope!==scope()||!bridgeActive||!report?.batch_plan)return;
-    const eligible=report.batch_plan.groups.filter(g=>g.disposition==="new_candidate");
-    if(max>3&&!batchState?.bulk_enabled)return;
-    if(batchState?.paused)return;
-    const selected=max===3?[...new Set([eligible.find(g=>g.source_ids.length===1&&g.mime!=="application/pdf"),
-      eligible.find(g=>g.source_ids.length>1),eligible.find(g=>g.mime==="application/pdf"),...eligible].filter(Boolean))].slice(0,Math.max(0,3-(batchState?.sources||0))):eligible.slice(0,max);
-    if(!selected.length)return;
-    if(!window.confirm("Stage "+selected.length+" source file(s) for AI processing (may incur provider usage charges)? Each source will be rechecked against current Billy records; possible duplicates are held. No documents will be approved. Keep both tabs open."))return;
+    if(batchBusy||busy||waiting||verificationBusy||!savedScope||savedScope!==scope()||!bridgeActive||(!report?.batch_plan&&!pipelineState))return;
+    if(max>3&&!batchState?.bulk_enabled||batchState?.paused)return;
+    const eligible=report?.batch_plan?.groups?.filter(g=>g.disposition==="new_candidate")||[];
+    if(!pipelineState&&!eligible.length)return;
+    if(!window.confirm(max===3?"Run the three-source canary? It will resume existing work without duplicating files. AI processing may incur charges.":"Run the remaining persisted work list with bounded retries and backpressure? AI processing may incur charges. No approvals are automated."))return;
     if(!batchState){const started=await control("start");if(!started||started.state!=="active")return;}
     if(batchState.paused||batchState.cutoff!==cutoff.value)return;
-    const migrationBatch=batchState.batch_id;
-    const currentScope=savedScope,c=new AbortController(),batchManifest=manifest,day=cutoff.value;
-    controller=c;batchBusy=true;pauseRequested=false;let accepted=0,held=0,problem="";
+    const account=savedScope,migrationBatch=batchState.batch_id,c=new AbortController();
+    controller=c;batchBusy=true;pauseRequested=false;let accepted=0,held=0,problem="",idleSince=Date.now();
     refresh();
+    const alive=()=>!c.signal.aborted&&!pauseRequested&&account===scope()&&migrationBatch===batchState?.batch_id;
     try{
-      for(const group of selected){
-        if(pauseRequested||c.signal.aborted||currentScope!==scope())break;
-        status.textContent="Source "+(accepted+held+1)+"/"+selected.length+" · "+accepted+" staged · "+held+" held";
-        const item=batchManifest.records.find(x=>x.record.id===group.source_ids[0]);
-        if(!item)throw Error("Source not in manifest.");
-        const payload=await wire("get-source",{source_id:item.record.id,sha256:group.sha256});
-        if(c.signal.aborted||currentScope!==scope()||pauseRequested)break;
-        if(!(payload.bytes instanceof ArrayBuffer)||payload.bytes.byteLength!==group.bytes||payload.mime!==group.mime)throw Error("Invalid source payload.");
-        const actual=[...new Uint8Array(await crypto.subtle.digest("SHA-256",payload.bytes))].map(x=>x.toString(16).padStart(2,"0")).join("");
-        if(actual!==group.sha256)throw Error("Source fingerprint changed; rescan.");
-        const ext={"image/jpeg":"jpg","image/png":"png","image/webp":"webp","application/pdf":"pdf"}[group.mime];
-        if(!ext)throw Error("Unsupported source media.");
-        const headers=await window.BillyAccounts.sessionHeaders();
-        if(c.signal.aborted||currentScope!==scope()||pauseRequested)break;
-        const form=new FormData();form.set("manifest",JSON.stringify(batchManifest));form.set("cutoff",day);form.set("sha256",group.sha256);form.set("batch_id",migrationBatch);
-        form.set("file",new Blob([payload.bytes],{type:group.mime}),"jetread-"+item.record.id+"."+ext);
-        const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/audit-bridge?mode=stage",{
-          method:"POST",headers,body:form,cache:"no-store",signal:AbortSignal.any([c.signal,AbortSignal.timeout(90000)])});
-        const data=await res.json();
-        if(res.ok&&data.accepted===true&&typeof data.job_id==="string"){accepted++;continue;}
-        if(res.status===409&&data.state==="held"&&!["batch_unavailable","canary_limit"].includes(data.disposition)){held++;continue;}
-        throw Error(data.detail||"Receipt unconfirmed. Reconcile and retry; the ledger prevents repeat staging.");
+      if(!pipelineState){
+        const configured=await pipelineRequest("configure",{manifest,token_limit:Number(tokenBudget.value)},c.signal);
+        if(configured.state!=="configured")throw Error("Pipeline configuration: "+configured.state);
+      }
+      while(alive()){
+        const next=await pipelineRequest("claim",{},c.signal);
+        if(next.state==="canary_limit"){problem="Canary admission complete. Wait for processing, then inspect the three source families and unlock bulk.";break;}
+        if(next.state==="complete"){problem="Transfer work list complete. Remaining AI processing continues in HQ.";break;}
+        if(next.state==="circuit_breaker"){problem="Admission paused by circuit breaker: "+next.reason;break;}
+        if(next.state==="paused"||next.state==="batch_unavailable"){problem="Migration admission paused or unavailable.";break;}
+        if(["retry_wait","backpressure","transfer_busy"].includes(next.state)){
+          status.textContent=next.state==="backpressure"?"Waiting for Billy workers (5 source families active)…":next.state==="transfer_busy"?"Waiting for the previous transfer lease or another tab…":"Waiting before bounded retry…";
+          if(Date.now()-idleSince>20*60*1000){problem="Waiting limit reached. Resume the persistent work list later.";break;}
+          await sleep(5000);continue;
+        }
+        if(next.state!=="claimed"||!next.work)throw Error("Unexpected queue state: "+next.state);
+        idleSince=Date.now();
+        const w=next.work,fields={sha256:w.source_sha256,lease_id:w.lease_id};
+        status.textContent="Transferring source · "+accepted+" confirmed this session · "+held+" held · attempt "+w.attempts+"/3";
+        let phase="source";
+        try{
+          const payload=await wire("get-source",{source_id:w.source_id,sha256:w.source_sha256});
+          if(!alive()){await pipelineRequest("fail",{...fields,reason:"receipt_unknown"});break;}
+          if(!(payload.bytes instanceof ArrayBuffer)||payload.bytes.byteLength!==w.source_bytes||payload.mime!==w.source_mime)throw Error("Source integrity mismatch.");
+          const actual=[...new Uint8Array(await crypto.subtle.digest("SHA-256",payload.bytes))].map(x=>x.toString(16).padStart(2,"0")).join("");
+          if(actual!==w.source_sha256)throw Error("Source fingerprint changed.");
+          const ext={"image/jpeg":"jpg","image/png":"png","image/webp":"webp","application/pdf":"pdf"}[w.source_mime];
+          if(!ext)throw Error("Unsupported source media.");
+          const headers=await window.BillyAccounts.sessionHeaders();if(!alive())break;
+          const form=new FormData();form.set("sha256",w.source_sha256);form.set("batch_id",migrationBatch);form.set("lease_id",w.lease_id);
+          form.set("file",new Blob([payload.bytes],{type:w.source_mime}),"jetread-"+w.source_id+"."+ext);
+          phase="admission";
+          const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/audit-bridge?mode=pipeline-stage",{
+            method:"POST",headers,body:form,cache:"no-store",signal:AbortSignal.any([c.signal,AbortSignal.timeout(90000)])});
+          const data=await res.json();
+          if(res.ok&&["queued","already_staged"].includes(data.state)&&typeof data.job_id==="string"){accepted++;continue;}
+          if(res.status===409&&["held","source_changed","identity_conflict","existing_source","cutoff_hold","invalid"].includes(data.state)){
+            await pipelineRequest("hold",{...fields,reason:data.state==="source_changed"?"source_changed":"identity_hold"});held++;continue;
+          }
+          if(["canary_limit","batch_unavailable"].includes(data.state)){await pipelineRequest("fail",{...fields,reason:data.state});problem=data.state;break;}
+          if([401,403].includes(res.status))throw Error("Authorization expired.");
+          throw Error("Receipt unconfirmed.");
+        }catch(err){
+          const message=String(err.message||"Transfer error");
+          const integrity=/fingerprint|integrity|source changed|unsupported source/i.test(message);
+          const auth=/invitation|agent is missing|not responding|authorization|expired|account changed/i.test(message);
+          if(!alive())break;
+          try{await pipelineRequest(integrity?"hold":"fail",{...fields,reason:integrity?"integrity":auth?"auth":phase==="admission"?"receipt_unknown":"network"});}
+          catch{problem="Transfer receipt uncertain. The server will recover the lease; resume later.";break;}
+          if(integrity){held++;continue;}
+          if(auth){problem=message+" Reconnect JetRead and resume.";break;}
+          status.textContent="Transient failure; retrying safely with server-side receipts.";
+          await sleep(3500);
+        }
       }
     }catch(err){problem=String(err.message||"Transfer stopped.");}
     finally{
-      if(currentScope===scope()&&!c.signal.aborted){
+      if(account===scope()&&!c.signal.aborted){
         batchBusy=false;controller=null;refresh();
-        await reconcile();
-        await control("status");
         if(pauseRequested)await control("pause");
-        if(currentScope===scope())status.textContent=accepted+" source(s) staged/confirmed · "+held+" held. "+(problem|| (pauseRequested?"Paused.":"Batch transfer finished."))+(report?" Processing continues in the existing HQ queue.":" Reconciliation refresh failed; run it again before retrying.");
+        if(manifest)await reconcile();
+        await control("status");
+        if(account===scope())status.textContent=accepted+" staged/confirmed this session · "+held+" held. "+(problem||(pauseRequested?"Paused.":"Transfer stopped."));
       }
     }
+  }
+  function renderEngineering(){
+    engineBody.replaceChildren();
+    if(!engineeringReport)return;
+    const r=engineeringReport,grid=e("div",null,"billy-audit-grid");
+    grid.append(tile("Matched logical documents",r.counts?.matched_logical_records),tile("Issue groups",r.counts?.issues),tile("High priority groups",r.counts?.high_priority_issues),tile("Targeted verification candidates",r.counts?.verification_candidates));
+    engineBody.append(grid,e("p","Issue groups are recurring symptoms, not diagnosed bugs. Agreement is not ground truth. Billy-only fields are not treated as errors."));
+    const issues=e("details");issues.open=true;issues.append(e("summary","Grouped engineering exceptions"));
+    const ordered=r.issues||[];
+    for(const group of ordered){
+      const detail=e("details"),label=group.code.replaceAll(":"," / ").replaceAll("_"," ");
+      detail.append(e("summary",group.priority.toUpperCase()+" · "+label+" · "+group.occurrences.length+" occurrences"));
+      detail.append(table(["JetRead source","Billy record","Evidence"],group.occurrences.map(x=>[x.source_id||x.source_sha256?.slice(0,12),x.record_id||"—",x.detail?JSON.stringify(x.detail):"Compare matched document"])));
+      issues.append(detail);
+    }
+    engineBody.append(issues);
+    const inspect=e("details");inspect.append(e("summary","Processing inspector / matched evidence"));
+    const select=e("select"),output=e("div");
+    for(const m of r.matches||[]){const o=e("option",m.source_id+" · "+m.profile+" · "+m.record_id.slice(0,8));o.value=m.record_id;select.append(o);}
+    const show=()=>{
+      const m=r.matches.find(x=>x.record_id===select.value);if(!m){output.replaceChildren();return;}
+      const text=e("pre",JSON.stringify({basis:m.basis,native:m.native,reviewed:m.reviewed,values:m.values,targets:m.targets,processing:m.inspector,independent_readings:verificationHistory.filter(v=>v.record_id===m.record_id)},null,2));
+      text.style.cssText="white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;font-size:12px";
+      output.replaceChildren(text);
+    };select.addEventListener("change",show);inspect.append(select,output);show();engineBody.append(inspect);
+    if(verificationHistory.length){
+      const v=e("details");v.open=true;v.append(e("summary","Independent readings · "+verificationHistory.length+" attempts"),table(["Source","Field","Reading","Evidence"],verificationHistory.flatMap(x=>x.result?.readings?.length?x.result.readings.map(y=>[x.source_id,y.field,y.value||y.clarity,y.matches_jetread&&y.matches_billy?"Both agree":y.matches_jetread?"Supports JetRead":y.matches_billy?"Supports Billy":"Unresolved"]):[[x.source_id,"—",x.state,x.result?.status||"Awaiting result"]])));engineBody.append(v);
+    }
+    refresh();
+  }
+  async function engineeringAudit(){
+    if(!batchState?.batch_id||!pipelineState){engineeringReport=report?.engineering||null;renderEngineering();return;}
+    try{const x=await pipelineRequest("report");engineeringReport=x.engineering;verificationHistory=x.verification_history||[];renderEngineering();}
+    catch(err){status.textContent=err.message;}
+  }
+  async function verifyDisputes(){
+    if(verificationBusy||batchBusy||!pipelineState||batchState?.paused)return;
+    if(!window.confirm("Run an independent AI read only for disputed printed fields in uniquely matched, migrated documents? Up to 30 paid calls per batch; no values are overwritten. Previously attempted evidence is not charged again."))return;
+    const account=savedScope,c=new AbortController();controller=c;verificationBusy=true;pauseRequested=false;refresh();
+    try{
+      await engineeringAudit();
+      const candidates=(engineeringReport?.matches||[]).filter(m=>m.verification_eligible&&!verificationHistory.some(v=>v.record_id===m.record_id&&v.evidence_key===m.evidence_key));
+      let n=0,stopped="";
+      for(const m of candidates){
+        if(pauseRequested||c.signal.aborted||account!==scope())break;
+        status.textContent="Blind verification "+(++n)+"/"+candidates.length+" · reading printed evidence only";
+        const r=await pipelineRequest("verify",{record_id:m.record_id,source_id:m.source_id},c.signal);
+        if(["verification_limit","verification_busy","batch_unavailable","provider_not_configured"].includes(r.state)){stopped=r.state;break;}
+        if(r.state==="failed"){stopped="Independent provider failure; stopped to avoid repeated charges.";break;}
+      }
+      await engineeringAudit();status.textContent=(stopped?stopped+". ":"")+"Independent comparison refreshed. No document values or approvals changed.";
+    }catch(err){status.textContent=err.message;}
+    finally{if(account===scope()){verificationBusy=false;controller=null;refresh();}}
+  }
+  function exportEngineering(){
+    if(!engineeringReport||savedScope!==scope())return;
+    const data={schema:"billy-audit-regression-candidates/1",month:cutoff.value.slice(0,7),validation:"unconfirmed_engineering_candidates",engineering:engineeringReport,verification_history:verificationHistory};
+    const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"})),a=e("a");
+    a.href=url;a.download="billy-regression-candidates-"+data.month+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
   function exportReport(){
     if(!report||savedScope!==scope())return;
@@ -303,6 +437,6 @@
   }
   for(const name of ["billy:engine-updated","billy:account-updated","billy:session-updated"])window.addEventListener(name,refresh);
   // Also catch account/role or engine transitions even if no UI event fires.
-  const timer=setInterval(refresh,1500);window.addEventListener("pagehide",()=>{clearInterval(timer);controller?.abort();wirePending?.reject(Error("Page closed."));clearTimeout(waitingTimer);});
+  const timer=setInterval(refresh,1500),poll=setInterval(()=>{if(dialog.open&&batchState&&!busy&&!waiting&&!batchBusy&&!controlBusy&&!verificationBusy)void control("status");},15000);window.addEventListener("pagehide",()=>{clearInterval(timer);clearInterval(poll);controller?.abort();wirePending?.reject(Error("Page closed."));clearTimeout(waitingTimer);});
   refresh();
 })();

@@ -139,3 +139,117 @@ reset role;
 do $$ begin
  if has_table_privilege('authenticated','public.billy_audit_batches','SELECT') or has_function_privilege('authenticated','public.billy_audit_batch_control(uuid,uuid,text,date,text,uuid,text)','EXECUTE') then raise exception 'public batch access';end if;
 end $$;
+
+\ir ../../supabase/migrations/20261226140656_audit_autonomous_pipeline.sql
+set role service_role;
+do $$
+declare org uuid:='20000000-0000-0000-0000-000000000001'; org2 uuid:='20000000-0000-0000-0000-000000000002';
+ usr uuid:='10000000-0000-0000-0000-000000000001'; b uuid; result jsonb; m jsonb; groups jsonb; work jsonb;
+ h text; lease uuid; j uuid; token text; raw text; n int; verify_id uuid; retry jsonb;
+begin
+ -- Start from A0.3 fixture's active batch; the existing root remains protected.
+ b:=(public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','status')->>'batch_id')::uuid;
+ select jsonb_build_object('month','2026-12','records',jsonb_agg(jsonb_build_object(
+   'record',jsonb_build_object('id','pipe'||i,'status','reviewed','document_date','2026-12-20','record_kind','line_item'),
+   'source',jsonb_build_object('state','retrieved','sha256',encode(sha256(convert_to('%PDF-pipe'||i,'UTF8')),'hex'),'bytes',length('%PDF-pipe'||i),'mime','application/pdf')) order by i)),
+   jsonb_agg(jsonb_build_object('sha256',encode(sha256(convert_to('%PDF-pipe'||i,'UTF8')),'hex'),'source_id','pipe'||i,'bytes',length('%PDF-pipe'||i),'mime','application/pdf') order by i)
+ into m,groups from generate_series(1,5) i;
+ result:=public.billy_audit_pipeline(org,usr,b,'configure',m,groups,p_budget=>500000);
+ if result->>'state'<>'configured' or result->'counts'->>'pending'<>'5' then raise exception 'configure failed %',result;end if;
+ if public.billy_audit_pipeline(org,usr,b,'configure',m||jsonb_build_object('changed',true),groups,p_budget=>500000)->>'state'<>'manifest_changed' then raise exception 'plan rewrite allowed';end if;
+ if public.billy_audit_pipeline(org2,usr,b,'claim')->>'state'<>'batch_unavailable' then raise exception 'cross tenant claim';end if;
+ if public.test_batch_stage(org,usr,b,'%PDF-old-client','old-client')->>'state'<>'pipeline_lease_required' then raise exception 'legacy bypass';end if;
+ result:=public.billy_audit_pipeline(org,usr,b,'claim');work:=result->'work'; h:=work->>'source_sha256';lease:=(work->>'lease_id')::uuid;
+ if result->>'state'<>'claimed' or work->>'source_id'<>'pipe1' then raise exception 'claim failed %',result;end if;
+ if public.billy_audit_pipeline(org,usr,b,'claim')->>'state'<>'transfer_busy' then raise exception 'parallel claim allowed';end if;
+ raw:='%PDF-pipe1';
+ result:=public.billy_audit_pipeline_stage(org,usr,b,h,gen_random_uuid(),'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'test.pdf');
+ if result->>'state'<>'lease_changed' then raise exception 'wrong lease accepted';end if;
+ result:=public.billy_audit_pipeline_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'test.pdf');
+ j:=(result->>'job_id')::uuid;
+ if result->>'state'<>'queued' or j is null then raise exception 'stage failed %',result;end if;
+ retry:=public.billy_audit_pipeline_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'test.pdf');
+ if retry->>'job_id'<>j::text or retry->>'state'<>'already_staged' then raise exception 'lost response created duplicate';end if;
+ -- Failure retry, expired/stale leases and bounded attempts.
+ result:=public.billy_audit_pipeline(org,usr,b,'claim');work:=result->'work';h:=work->>'source_sha256';lease:=(work->>'lease_id')::uuid;
+ for n in 1..3 loop
+   if public.billy_audit_pipeline(org,usr,b,'fail',p_hash=>h,p_lease=>gen_random_uuid(),p_reason=>'network')->>'state'<>'lease_changed' then raise exception 'foreign receipt accepted';end if;
+   result:=public.billy_audit_pipeline(org,usr,b,'fail',p_hash=>h,p_lease=>lease,p_reason=>'network');
+   if n<3 then
+     update public.billy_audit_work_items set retry_after=now() where batch_id=b and source_sha256=h;
+     result:=public.billy_audit_pipeline(org,usr,b,'claim');work:=result->'work';lease:=(work->>'lease_id')::uuid;
+     if work->>'source_id'<>'pipe2' then raise exception 'wrong retry';end if;
+   end if;
+ end loop;
+ if (select state from public.billy_audit_work_items where batch_id=b and source_sha256=h)<>'failed' then raise exception 'unbounded retries';end if;
+ result:=public.billy_audit_pipeline(org,usr,b,'retry_failed');
+ if (select retry_generation from public.billy_audit_work_items where batch_id=b and source_sha256=h)<>1 then raise exception 'retry reset';end if;
+ result:=public.billy_audit_pipeline(org,usr,b,'claim');work:=result->'work';h:=work->>'source_sha256';lease:=(work->>'lease_id')::uuid;
+ update public.billy_audit_work_items set lease_until=now()-interval '1 minute' where batch_id=b and source_sha256=h;
+ result:=public.billy_audit_pipeline(org,usr,b,'claim');work:=result->'work';
+ if result->>'state'<>'claimed' or work->>'lease_id'=lease::text or work->>'attempts'<>'2' then raise exception 'lease recovery failed %',result;end if;
+ raw:='%PDF-pipe2';lease:=(work->>'lease_id')::uuid;
+ result:=public.billy_audit_pipeline_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'test.pdf');
+ if result->>'state'<>'queued' then raise exception 'second admission failed %',result;end if;
+ if public.billy_audit_pipeline(org,usr,b,'claim')->>'state'<>'canary_limit' then raise exception 'server canary cap bypass';end if;
+ -- A blind-read reservation is bound to an exact batch-owned record.
+ update public.billy_intake_jobs set status='ready' where id=j;
+ insert into public.document_records(id,organization_id,created_by,source_sha256,review_metadata)
+ select id,organization_id,created_by,source_sha256,jsonb_build_object('intake_submission_id',id) from public.billy_intake_jobs where id=j;
+ result:=public.billy_audit_verify_reserve(org,usr,b,j,'pipe1',repeat('a',64),'["amount"]');
+ if result->>'state'<>'reserved' then raise exception 'verification reserve failed %',result;end if;
+ verify_id:=(result->>'id')::uuid;
+ retry:=public.billy_audit_verify_reserve(org,usr,b,j,'pipe1',repeat('a',64),'["amount"]');
+ if retry->>'state'<>'running' or retry->>'id'<>verify_id::text then raise exception 'duplicate paid request';end if;
+ update public.billy_audit_verifications set state='complete',result='{"status":"test"}' where id=verify_id;
+ retry:=public.billy_audit_verify_reserve(org,usr,b,j,'pipe1',repeat('a',64),'["amount"]');
+ if retry->>'state'<>'complete' then raise exception 'cached result missing';end if;
+ if public.billy_audit_verify_reserve(org,usr,b,gen_random_uuid(),'pipe1',repeat('b',64),'["amount"]')->>'state'<>'record_unavailable' then raise exception 'arbitrary verify target';end if;
+ -- Finish all canary roots, unlock only after exact logical count.
+ update public.billy_intake_jobs set status='ready' where id in(select job_id from public.billy_audit_sources where migration_batch_id=b);
+ insert into public.document_records(id,organization_id,created_by,source_sha256,review_metadata)
+ select q.id,q.organization_id,q.created_by,q.source_sha256,jsonb_build_object('intake_submission_id',q.id)
+ from public.billy_intake_jobs q where q.id in(select job_id from public.billy_audit_sources where migration_batch_id=b)
+ and not exists(select 1 from public.document_records r where r.id=q.id);
+ result:=public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','unlock',b);
+ if result->>'bulk_enabled'<>'true' then raise exception 'pipeline canary not unlockable: %',result;end if;
+ update public.document_records set token_usage='{"total_tokens":500000}' where id=j;
+ result:=public.billy_audit_pipeline(org,usr,b,'claim');
+ if result->>'state'<>'circuit_breaker' or result->>'reason'<>'recorded_token_limit' then raise exception 'token breaker failed %',result;end if;
+ if not (select paused from public.billy_audit_batches where id=b) then raise exception 'breaker not persisted';end if;
+ result:=public.billy_audit_pipeline(org,usr,b,'budget',p_budget=>1000000);
+ perform public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','resume',b);
+ update public.billy_intake_jobs set status='queued' where id in(select job_id from public.billy_audit_sources where migration_batch_id=b);
+ for n in 3..4 loop
+   result:=public.billy_audit_pipeline(org,usr,b,'claim');work:=result->'work';h:=work->>'source_sha256';lease:=(work->>'lease_id')::uuid;raw:='%PDF-pipe'||n;
+   if result->>'state'<>'claimed' then raise exception 'bulk claim failed %',result;end if;
+   result:=public.billy_audit_pipeline_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'test.pdf');
+   if result->>'state'<>'queued' then raise exception 'bulk admission failed %',result;end if;
+ end loop;
+ if public.billy_audit_pipeline(org,usr,b,'claim')->>'state'<>'backpressure' then raise exception 'five-family backpressure bypass';end if;
+ perform public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','pause',b);
+ result:=public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','preview',b);token:=result->>'preview_token';
+ if jsonb_array_length(result->'blockers')<>0 then raise exception 'pipeline rollback unexpectedly blocked %',result;end if;
+ result:=public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','rollback',b,token);
+ if result->>'state'<>'rolled_back' then raise exception 'pipeline cleanup failed %',result;end if;
+ if exists(select 1 from public.billy_audit_work_items where batch_id=b and job_id is not null) then raise exception 'stale work job reference';end if;
+ if not exists(select 1 from public.billy_audit_verifications where id=verify_id and state='complete') then raise exception 'verification history lost';end if;
+
+end $$;
+reset role;
+do $$ begin
+ if has_table_privilege('authenticated','public.billy_audit_pipelines','SELECT') or has_function_privilege('authenticated','public.billy_audit_pipeline(uuid,uuid,uuid,text,jsonb,jsonb,text,uuid,text,integer)','EXECUTE') then raise exception 'pipeline public access';end if;
+end $$;
+
+-- Dedicated isolated pipeline for concurrent CI claims (no real data).
+set role service_role;
+do $$
+declare org uuid:='20000000-0000-0000-0000-000000000002'; usr uuid:='10000000-0000-0000-0000-000000000001'; b uuid; h text:=encode(sha256(convert_to('%PDF-claim','UTF8')),'hex'); result jsonb;
+begin
+ b:=(public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','start')->>'batch_id')::uuid;
+ result:=public.billy_audit_pipeline(org,usr,b,'configure',
+ jsonb_build_object('month','2026-12','records',jsonb_build_array(jsonb_build_object('record',jsonb_build_object('id','lease-race','status','reviewed','document_date','2026-12-20','record_kind','line_item'),'source',jsonb_build_object('state','retrieved','sha256',h,'bytes',10,'mime','application/pdf')))),
+ jsonb_build_array(jsonb_build_object('sha256',h,'source_id','lease-race','bytes',10,'mime','application/pdf')),p_budget=>500000);
+ if result->>'state'<>'configured' then raise exception 'concurrent claim fixture failed';end if;
+end $$;
+reset role;
