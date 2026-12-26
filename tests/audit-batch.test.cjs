@@ -107,7 +107,7 @@ test("plan is strictly read-only and tenant scoped, never authorizes approval",a
  const a=api(),req=new Request("https://test.invalid",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({manifest:manifest(),cutoff:"2026-12-09"})});
  const res=await a.auditBridgeBatch(req,org,"plan"),body=await res.json();
  assert.equal(res.status,200);assert.equal(body.batch_plan.counts.new_candidate,1);assert.equal(body.uploads_authorized,false);
- assert.equal(a.calls.length,4);assert.ok(a.calls.every(c=>c[1]==="GET"&&c[3].organization_id==="eq.org1"));
+ assert.equal(a.calls.length,5);assert.ok(a.calls.every(c=>c[1]==="GET"&&c[3].organization_id==="eq.org1"));
 });
 test("DOM bridge handles separate browser worlds, challenge, heartbeat and authorized source",async()=>{
  const code=fs.readFileSync(require("node:path").join(__dirname,"../tools/jetread-audit-bridge.user.js"),"utf8");
