@@ -11,7 +11,7 @@ function api(over={}){
  ISO_CURRENCIES:new Set(["EUR","RON","USD","DKK","RSD","CZK","CHF","PLN","TRY"]),MODEL:"test-model",providerKey:()=>"test-key",b64:bytes=>Buffer.from(bytes).toString("base64"),
  sha256:async bytes=>crypto.createHash("sha256").update(bytes).digest("hex"),
  json:(v,status=200)=>Response.json(v,{status}),error:(detail,status)=>Response.json({detail},{status}),database:async()=>[],...over});
- vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditFinanceOperation,auditFinanceMoney};",ctx);return ctx.api;
+ vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings};",ctx);return ctx.api;
 }
 const plan=(a,m,rs,js=[],bg=[],ledger=[])=>a.auditBridgeBatchPlan(a.auditBridgeManifest(m),rs,js,bg,ledger,"2026-12-09");
 function eng(m,rs,js=[],bg=[],l=[]){const a=api();return a.auditEngineering(a.auditBridgeManifest(m),plan(a,m,rs,js,bg,l),rs,js,bg,l);}
@@ -242,4 +242,110 @@ test("finance report endpoint reads organization-scoped inventory only, without 
  const response=await a.auditPipelineControl(request,{role:"reviewer",organization_id:"org"});
  assert.equal(response.status,200);const out=await response.json();assert.equal(out.mode,"read_only");
  assert.equal(out.reconciliation.approvals_authorized,false);assert.equal(out.reconciliation.rows.length,1);assert.ok(calls.includes("billy_financial_links"));
+});
+
+function approvalFixture(){
+ const a=api(),m=a.auditBridgeManifest(manifest([src("one",{category:"hotel"})]));
+ const b=record(J);b.review_metadata.classification.expense_category="hotel";
+ b.review_metadata.normalization={extracted:{values:{grand_total:40,currency:"EUR",issue_date:"2026-12-20"},fields:{grand_total:{status:"normalized"},currency:{status:"unchanged"},issue_date:{status:"unchanged"}}}};
+ b.validation_warnings=[];
+ const jobs=[{id:J,status:"ready",source_sha256:H}],ledger=[{source_sha256:H,source_ids:["one"],job_id:J,migration_batch_id:J2}],work=[{source_sha256:H,state:"staged",job_id:J}];
+ return {a,m,b,jobs,ledger,work};
+}
+function approvalReplay({a,m,b,jobs,ledger,work},others=[],links=[],verified=[]){
+ const records=[b,...others],p=a.auditBridgeBatchPlan(m,records,jobs,[],ledger,"2026-12-09"),eng=a.auditEngineering(m,p,records,jobs,[],ledger,links);
+ const fin=a.auditFinanceReconciliation(m,p,eng,records,links,work,[]);
+ return a.auditApprovalPlan(m,p,eng,fin,records,jobs,links,ledger,work,verified);
+}
+test("approval preview counts each pending record once; clean exact expense is a candidate, not an approval",()=>{
+ const f=approvalFixture(),out=approvalReplay(f);
+ assert.equal(out.pending_records,1);assert.equal(out.counts.canary_candidate,1);assert.equal(out.projected_expenses[0].amount_minor,4000);
+ assert.equal(out.approvals_authorized,false);assert.equal(out.automatic_approval_enabled,false);assert.equal(out.candidates[0].approval_authorized,false);
+ assert.equal(out.inventory_counts.confirmed_existing,1);assert.equal(f.b.state,"extracted");
+});
+test("operational service-date enrichment does not overwrite OCR or itself block a clean expense",()=>{
+ const f=approvalFixture();f.m.records[0].record.service_date="2026-12-19";
+ const out=approvalReplay(f);assert.equal(out.counts.canary_candidate,1);
+ assert.ok(out.candidates[0].proposals.some(x=>x.field==="service_date"&&x.kind==="operational_context"&&!x.writes_authorized));
+ assert.equal(f.b.extracted_data.service_date,undefined);
+});
+test("money discrepancy, untyped canonical money, changed source, and uncertain VAT all block",()=>{
+ for(const change of [
+  f=>f.b.extracted_data.grand_total="42",
+  f=>delete f.b.review_metadata.normalization.extracted.values.grand_total,
+  f=>f.b.source_sha256=H2,
+  f=>f.b.review_metadata.normalization.extracted.fields["lines[0].vat_rate"]={status:"ambiguous",raw:"7",reason:"not explicit"},
+  f=>f.b.validation_warnings=["Needs verification: vat_total — unreadable"],
+  f=>f.jobs[0].status="needs_type",
+  f=>f.ledger.length=0
+ ]){
+   const f=approvalFixture();change(f);const out=approvalReplay(f);assert.equal(out.counts.canary_candidate||0,0);
+   assert.equal(out.projected_expenses.length,0);
+ }
+});
+test("an unresolved same-vendor same-date expense blocks a duplicate; separate printed invoice reference can disambiguate",()=>{
+ const f=approvalFixture(),other=record(J2,{},H2);other.state="approved";other.extracted_data.invoice_number=null;
+ assert.ok(approvalReplay(f,[other]).candidates[0].blockers.some(x=>x.code==="finance:potential_duplicate"));
+ other.extracted_data.invoice_number="DISTINCT-123";
+ assert.equal(approvalReplay(f,[other]).counts.canary_candidate,1);
+});
+test("payment evidence and POS accounting roles are never posted as independent canary expenses",()=>{
+ const f=approvalFixture();f.b.review_metadata.classification.profile="payment_slip";
+ const out=approvalReplay(f);assert.equal(out.counts.canary_candidate||0,0);
+ assert.ok(out.candidates[0].proposals.some(x=>x.field==="financial_treatment"&&x.value==="standalone_expense"));
+ assert.equal(out.projected_expenses.length,0);
+});
+test("precutoff unmatched source is a review candidate, not a second migration authorization",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([src("one",{document_date:"2026-12-08"})])),p=a.auditBridgeBatchPlan(m,[],[],[],[],"2026-12-09"),eng=a.auditEngineering(m,p,[],[],[]),fin=a.auditFinanceReconciliation(m,p,eng,[],[],[],[]);
+ const out=a.auditApprovalPlan(m,p,eng,fin,[],[],[],[],[]);
+ assert.equal(out.second_migration_candidates.length,0);assert.equal(out.second_migration_review.length,1);assert.equal(out.approvals_authorized,false);
+});
+test("current verifier evidence key required; stale reading cannot become a repair proposal",async()=>{
+ const f=approvalFixture();f.b.extracted_data.grand_total="42";const p=f.a.auditBridgeBatchPlan(f.m,[f.b],f.jobs,[],f.ledger,"2026-12-09"),eng=f.a.auditEngineering(f.m,p,[f.b],f.jobs,[],f.ledger);
+ const match=eng.matches[0],parts=f.a.auditBlindEvidenceParts(f.b,f.m.records[0].record,match);
+ const key=crypto.createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+ const history=[{record_id:J,source_id:"one",state:"complete",evidence_key:key,result:{readings:[{field:"amount",clarity:"clear",value:"40"}]}}];
+ assert.equal((await f.a.auditApprovalCurrentReadings(history,eng,[f.b],f.m))[0].readings[0].matches_jetread,true);
+ f.b.extracted_data.grand_total="43";
+ assert.equal((await f.a.auditApprovalCurrentReadings(history,eng,[f.b],f.m)).length,0);
+});
+test("approval validation endpoint rechecks live scoped eligibility and passes no invented manual confirmations",async()=>{
+ const f=approvalFixture();let validated=0;
+ const a=api({loadFlightShadowLegs:async()=>[],financialOperations:()=>({ledger:[],records_truncated:false}),
+  approve:async(req,p,internal)=>{
+    const data=await req.json();assert.deepEqual(data.manual_confirmations,[]);assert.equal(data.extraction_id,J);
+    assert.equal(internal.record_id,J);assert.equal(internal.money.amount_minor,4000);validated++;return Response.json({state:"validation_passed",approved:false,mode:"read_only"});
+  },database:async(_p,method,table,q)=>{assert.equal(method,"GET");assert.equal(q.organization_id,"eq.org");
+    return ({billy_audit_pipelines:[{manifest:f.m,manifest_sha256:H}],billy_audit_batches:[{id:J2,cutoff:"2026-12-09"}],document_records:[f.b],billy_intake_jobs:f.jobs,billy_audit_sources:f.ledger,billy_audit_work_items:f.work})[table]||[];}});
+ const request=over=>new Request("https://test.invalid",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"approval_validate",batch_id:J2,record_id:J,source_id:"one",manifest_sha256:H,...over})});
+ const p={role:"reviewer",organization_id:"org"};
+ assert.equal((await a.auditPipelineControl(request({manifest_sha256:H2}),p)).status,409);
+ assert.equal((await a.auditPipelineControl(request({}),p)).status,200);assert.equal(validated,1);
+ f.b.validation_warnings=["Needs verification: grand_total"];
+ assert.equal((await a.auditPipelineControl(request({}),p)).status,409);assert.equal(validated,1);
+});
+
+test("canary commit requires explicit HQ confirmation, settled paused batch, current evidence digest and second revalidation",async()=>{
+ const f=approvalFixture();let validated=0,committed=0,paused=false;
+ const a=api({loadFlightShadowLegs:async()=>[],financialOperations:()=>({ledger:[],records_truncated:false}),
+  approve:async(req,p,internal)=>{
+    assert.deepEqual((await req.json()).manual_confirmations,[]);
+    if(internal.commit){committed++;assert.equal(internal.batch_id,J2);assert.equal(internal.source_id,"one");return Response.json({status:"approved",mode:"assisted_canary",approved:true});}
+    validated++;return Response.json({state:"validation_passed",approved:false,mode:"read_only"});
+  },database:async(_p,method,table,q)=>{assert.equal(method,"GET");assert.equal(q.organization_id,"eq.org");
+    return ({billy_audit_pipelines:[{manifest:f.m,manifest_sha256:H}],billy_audit_batches:[{id:J2,cutoff:"2026-12-09",paused}],document_records:[f.b],billy_intake_jobs:f.jobs,billy_audit_sources:f.ledger,billy_audit_work_items:f.work})[table]||[];}});
+ const request=over=>new Request("https://test.invalid",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"approval_validate",batch_id:J2,record_id:J,source_id:"one",manifest_sha256:H,...over})});
+ const p={role:"reviewer",organization_id:"org",user_id:"reviewer1"};
+ const dry=await (await a.auditPipelineControl(request({}),p)).json();assert.ok(/^[a-f0-9]{64}$/.test(dry.evidence_key));assert.equal(validated,1);
+ const commit={action:"approval_canary",confirmed:true,evidence_key:dry.evidence_key};
+ assert.equal((await a.auditPipelineControl(request(commit),p)).status,409);
+ paused=true;
+ assert.equal((await a.auditPipelineControl(request({...commit,confirmed:false}),p)).status,400);
+ assert.equal((await a.auditPipelineControl(request({...commit,evidence_key:H2}),p)).status,409);
+ assert.equal((await a.auditPipelineControl(request(commit),{...p,user_id:"different-reviewer"})).status,409);
+ f.jobs.push({id:J2,status:"queued",source_sha256:H2});
+ assert.equal((await a.auditPipelineControl(request(commit),p)).status,409);
+ f.jobs.pop();assert.equal(committed,0);
+ assert.equal((await a.auditPipelineControl(request(commit),p)).status,200);assert.equal(committed,1);
+ f.b.state="approved";assert.equal((await a.auditPipelineControl(request(commit),p)).status,409);assert.equal(committed,1);
 });
