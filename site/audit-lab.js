@@ -12,7 +12,7 @@
   const e=(tag,txt,cls)=>{const n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n};
   const button=(txt,fn)=>{const n=e("button",txt,"simple-secondary-action");n.type="button";n.addEventListener("click",fn);return n};
   const names={exact_source_candidate:"Exact source candidate",source_family_attention:"Source family needs review",metadata_candidate:"Metadata candidate",multiple_candidates:"Multiple candidates",unresolved:"Unresolved identity",source_unavailable:"Source unavailable"};
-  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false,pipelineState=null,verificationBusy=false,engineeringReport=null,verificationHistory=[];
+  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false,pipelineState=null,verificationBusy=false,engineeringReport=null,verificationHistory=[],financeReport=null;
   const launch=document.getElementById("billyAuditLabLaunch");
   const dialog=e("dialog",null,"billy-audit-dialog");dialog.setAttribute("aria-label","Billy Audit Lab");
   const header=e("header"),heading=e("h1","Audit Lab"),close=button("Close",()=>{if(batchBusy||verificationBusy){pauseRequested=true;status.textContent="Pausing after current source…";return;}dialog.close();});
@@ -25,7 +25,7 @@
   const cutoff=e("input");cutoff.type="date";cutoff.setAttribute("aria-label","Last manual upload date");
   cutoff.value="2026-12-09";
   const cutoffLabel=e("label","Last manual upload date (hold this date and earlier) ");cutoffLabel.append(cutoff);
-  cutoff.addEventListener("change",()=>{batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];report=null;body.replaceChildren();refresh();});
+  cutoff.addEventListener("change",()=>{batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];report=null;financeReport=null;financeBody.replaceChildren();body.replaceChildren();refresh();});
   const canary=button("Run / resume three-source canary",()=>void batch(3)),
     stage=button("Run / resume bulk pipeline",()=>void batch(100)),pause=button("Pause after current source",()=>{pauseRequested=true;status.textContent="Pausing after the current source response…";refresh();});
   const body=e("div",null,"billy-audit-body");
@@ -45,17 +45,19 @@
   const tokenBudget=e("input");tokenBudget.type="number";tokenBudget.min="100000";tokenBudget.max="2000000";tokenBudget.step="100000";tokenBudget.value="500000";tokenBudget.setAttribute("aria-label","Recorded native extraction token threshold");
   const budgetLabel=e("label","Recorded extraction-token stop threshold ");budgetLabel.append(tokenBudget);
   const raiseBudget=button("Raise threshold",()=>void raisePipelineBudget());
-  const engineBody=e("div");
+  const engineBody=e("div"),financeBody=e("div");
+  const financeButton=button("Refresh financial reconciliation",()=>void reconcileFinance()),financeExport=button("Export reconciliation",exportFinance);
   safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup,
     e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,
     e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
     e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
   actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,status,actions,safety,
+    e("h2","Inventory & financial reconciliation"),financeButton,financeExport,financeBody,
     e("h2","Engineering audit"),auditButton,verifyButton,exportIssues,engineBody,body);document.body.append(dialog);
   const style=e("style");style.textContent=".billy-audit-dialog{box-sizing:border-box;width:min(960px,95vw);max-height:88vh;overflow:auto;background:var(--surface,#121719);color:var(--text,#edf1f3);border:1px solid #48545a;border-radius:14px;padding:20px;text-align:left}.billy-audit-dialog::backdrop{background:#0009}.billy-audit-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.billy-audit-dialog h1{font-size:23px;margin:0}.billy-audit-dialog h2{font-size:16px;margin:18px 0 8px}.billy-audit-dialog p{font-size:13px;line-height:1.55}.billy-audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.billy-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.billy-audit-tile{border:1px solid #48545a;padding:10px;border-radius:8px;font-size:12px;overflow-wrap:anywhere}.billy-audit-tile strong{display:block;font-size:22px}.billy-audit-dialog table{width:100%;border-collapse:collapse;font-size:12px}.billy-audit-dialog th,.billy-audit-dialog td{text-align:left;padding:7px;vertical-align:top;border-bottom:1px solid #48545a;overflow-wrap:anywhere}.billy-audit-scroll{overflow:auto;max-height:45vh}.billy-audit-dialog select{max-width:100%;font:inherit;margin:8px 0;padding:5px}.billy-audit-dialog details{margin:12px 0}.billy-audit-status{min-height:1.5em;color:#a6bbc9}";document.head.append(style);
   function invalidate(){
     if(savedScope===scope())return;
-    controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();
+    controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();financeReport=null;financeBody.replaceChildren();
     status.textContent=savedScope?"Ready. Authorize the JetRead manifest or open a local backup.":"Sign in to an HQ reviewer account.";
   }
   function refresh(){
@@ -64,10 +66,10 @@
     connect.hidden=!validChallenge;
     connect.disabled=!savedScope||busy||waiting||batchBusy||controlBusy||verificationBusy;
     importButton.disabled=!savedScope||busy||waiting||batchBusy||controlBusy||verificationBusy;
-    run.disabled=!savedScope||!manifest||busy||waiting||batchBusy||verificationBusy;
+    run.disabled=!savedScope||!manifest||busy||waiting||batchBusy||controlBusy||verificationBusy;
     save.disabled=!savedScope||!report||busy||batchBusy;
     cutoff.disabled=busy||waiting||batchBusy||controlBusy||verificationBusy;
-    const available=!!report?.batch_plan?.counts?.new_candidate||!!pipelineState?.counts?.pending||!!pipelineState?.counts?.leased;
+    const available=pipelineState?.state==="configured"?!!pipelineState?.counts?.pending||!!pipelineState?.counts?.leased:!!report?.batch_plan?.counts?.new_candidate;
     const locked=busy||waiting||batchBusy||controlBusy||verificationBusy;
     const active=batchState?.state==="active", matches=!active||batchState.cutoff===cutoff.value;
     canary.disabled=!savedScope||!bridgeActive||!available||locked||!matches||!!batchState?.paused||(active&&batchState.sources>=3);
@@ -97,6 +99,7 @@
     auditButton.disabled=!savedScope||locked||(!configured&&!report?.engineering);
     verifyButton.disabled=!configured||locked||batchState?.paused;
     exportIssues.disabled=!engineeringReport||locked;
+    financeButton.disabled=!configured||locked;financeExport.disabled=!financeReport||locked;
     pause.hidden=!batchBusy&&!verificationBusy;pause.disabled=pauseRequested;
     if(savedScope&&validChallenge&&!autoOpened){autoOpened=true;open()}
     if(!savedScope&&dialog.open)dialog.close();
@@ -152,7 +155,7 @@
     const encoded=JSON.stringify(value);
     if(!encoded||new TextEncoder().encode(encoded).byteLength>LIMIT||value?.schema!==PROTOCOL||!Array.isArray(value.records)||value.records.length>500)
       throw Error("Invalid or oversized manifest.");
-    manifest=value;report=null;
+    manifest=value;report=null;financeReport=null;financeBody.replaceChildren();
     if(cutoff.value.slice(0,7)!==value.month)cutoff.value=value.month+"-01";
     status.textContent="Received "+value.records.length+" source records for "+value.month+". Ready for read-only reconciliation.";
     body.replaceChildren();refresh();
@@ -258,7 +261,7 @@
       if(!res.ok)throw Error((result.state||result.detail||"Batch control failed.")+(result.blockers?.length?": "+result.blockers.join(", "):""));
       batchState=result.state==="active"?result:null;
       if(action==="status"&&batchState){try{await pipelineRequest("status");}catch{}}
-      if(!batchState){pipelineState=null;if(action==="rollback"){engineeringReport=null;verificationHistory=[];engineBody.replaceChildren();}}
+      if(!batchState){pipelineState=null;financeReport=null;financeBody.replaceChildren();if(action==="rollback"){engineeringReport=null;verificationHistory=[];engineBody.replaceChildren();}}
       if(action==="rollback")status.textContent="Cleanup complete: "+result.sources+" sources, "+result.jobs+" jobs and "+result.records+" unapproved records removed. Earlier records untouched. Source receipt retained.";
       else if(action!=="status")status.textContent=action==="pause"?"New admission paused. Existing AI jobs may finish.":action==="unlock"?"Bulk admission unlocked. Approval remains manual.":"Batch "+action+" confirmed.";
       return result;
@@ -413,6 +416,63 @@
         if(account===scope())status.textContent=accepted+" staged/confirmed this session · "+held+" held. "+(problem||(pauseRequested?"Paused.":"Transfer stopped."));
       }
     }
+  }
+  function renderFinance(){
+    financeBody.replaceChildren();
+    if(!financeReport)return;
+    const r=financeReport.reconciliation,grid=e("div",null,"billy-audit-grid");
+    grid.append(tile("JetRead logical records",r.source_records),tile("Physical sources",r.physical_sources),tile("Billy records",r.billy_records),
+      tile("Exact source correspondence",r.inventory_counts.exact_source_correspondence),tile("Metadata candidates only",r.inventory_counts.metadata_supported_review),
+      tile("Other unresolved reference rows",r.source_records-(r.inventory_counts.exact_source_correspondence||0)-(r.inventory_counts.metadata_supported_review||0)),
+      tile("Completed registry legs",r.registry.completed));
+    financeBody.append(grid,e("p","Read-only snapshot · "+financeReport.generated_at+". Expense totals use reviewed, nonduplicate JetRead records; comparable totals require one-to-one source correspondence and comparable monetary roles. Pending Billy amounts are provisional. Agreement is not approval; currencies are never netted. Missing amounts and unverified identities are excluded from comparable amounts."));
+    const fmt=v=>Number.isSafeInteger(v)?(v/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):"—";
+    const moneyTable=items=>table(["Group","Currency","JetRead total","Comparable records","JetRead comparable","Billy comparable","Billy − JetRead","JetRead not comparable"],items.map(x=>[x.group,x.currency,fmt(x.reference_minor),x.comparable_count+"/"+x.reference_count,fmt(x.comparable_jetread_minor),fmt(x.comparable_billy_minor),fmt(x.comparable_delta_minor),fmt(x.noncomparable_reference_minor)]));
+    financeBody.append(e("h2","Expense reconciliation"),moneyTable(r.reference_expense_money));
+    const dimension=e("select"),dimOut=e("div");
+    for(const k of ["category","aircraft","mission","vendor"]){const o=e("option",k);o.value=k;dimension.append(o);}
+    const showDim=()=>dimOut.replaceChildren(moneyTable(r.dimensions[dimension.value]||[]));
+    dimension.addEventListener("change",showDim);showDim();
+    financeBody.append(e("p","Breakdown uses JetRead reference groups; missions require completed registry support."),dimension,dimOut);
+    const approved=e("details");approved.append(e("summary","Approved Billy ledger · "+r.approved_ledger.count+" canonical expenses"),e("p","Separate from provisional reconciliation. "+(r.approved_ledger.truncated?"Ledger truncated. ":"")+r.approved_ledger.unpriced_ids.length+" unpriced expense(s)."));
+    approved.append(table(["Date coverage","Currency","Expenses","Billy total"],[[r.month,r.approved_ledger.dated_month],["Undated",r.approved_ledger.undated],["Other month",r.approved_ledger.outside_month]].flatMap(([label,rows])=>rows.map(x=>[label,x.currency,x.count,fmt(x.amount_minor)]))));
+    const proofs=e("details");proofs.append(e("summary","Payment evidence and statements (not expenses)"),e("h2","Payments"),moneyTable(r.payment_evidence_money),e("h2","Statements"),moneyTable(r.statement_money));
+    financeBody.append(approved,proofs);
+    const counts=e("details");counts.append(e("summary","Inventory / monetary / operational classification"),table(["Axis","Status","Count"],[["Source family disposition",r.source_family_counts],["Identity",r.inventory_counts],["Role",r.role_counts],["Financial",r.financial_counts],["Skylegs",r.operation_summary]].flatMap(([axis,obj])=>Object.entries(obj).map(([k,v])=>[axis,k,v]))));financeBody.append(counts);
+    if(financeReport.manifest_delta){
+      const d=financeReport.manifest_delta,delta=e("details");delta.open=true;
+      delta.append(e("summary","Fresh manifest comparison · "+d.new_count+" vs "+d.saved_count+" saved records"),table(["Status","Count"],Object.entries(d.counts)),e("p","New/changed families are preview only; the batch manifest and transfer authorization are unchanged."),
+        table(["Logical IDs","Disposition","New source preview","Evidence"],d.changed_family_preview.map(x=>[x.source_ids.join(", "),x.disposition,x.proposed_new_source?"Candidate":"Held / existing",x.reasons.join("; ")])));
+      financeBody.append(delta);
+    }
+    const families=e("details");families.append(e("summary","Physical-source dispositions & evidence"),table(["Source IDs","Disposition","Transfer","Evidence"],r.source_families.map(x=>[x.source_ids.join(", "),x.disposition,x.transfer_state,x.reasons.join("; ")])));financeBody.append(families);
+    const issues=e("details");issues.append(e("summary","Clustered exceptions · "+r.issues.length+" groups"),table(["Issue","Records"],r.issues.map(x=>[x.code,x.count])));financeBody.append(issues);
+    const detail=e("details"),filter=e("select"),list=e("div");detail.append(e("summary","Inspect individual reference records"));
+    for(const k of ["all","exceptions","unverified_identity","exact_source_correspondence"]){const o=e("option",k.replaceAll("_"," "));o.value=k;filter.append(o);}
+    const showRows=()=>list.replaceChildren(table(["Reference","Identity / Billy","Amounts","Category","Registry","Exceptions"],r.rows.filter(x=>filter.value==="all"||filter.value==="exceptions"&&x.issues.length||filter.value==="unverified_identity"&&x.identity_status!=="exact_source_correspondence"||filter.value===x.identity_status).map(x=>[
+      [x.source_id,x.reference.vendor,x.reference.document_date,x.reference.reference].filter(Boolean).join(" · "),
+      [x.identity_status,x.record_state,x.record_id].filter(Boolean).join(" · "),
+      "JetRead "+fmt(x.jetread_money.amount_minor)+" "+(x.jetread_money.currency||"")+" / Billy "+fmt(x.billy_money.amount_minor)+" "+(x.billy_money.currency||"")+" · "+x.financial_status,
+      [x.reference_role,x.category.expected,x.category.reviewed,x.category.status].filter(Boolean).join(" · "),
+      [x.operation.status,x.operation.context?.mission_number,x.operation.candidate_leg_ids?.length+" legs"].filter(Boolean).join(" · "),x.issues.join("; ")])));
+    filter.addEventListener("change",showRows);detail.append(filter,list);showRows();financeBody.append(detail);
+    const orphan=e("details");orphan.append(e("summary","Billy records without exact logical correspondence · "+r.unmapped_billy_records.length),table(["Billy ID","State","Profile","Metadata candidate sources"],r.unmapped_billy_records.map(x=>[x.record_id,x.state,x.profile,x.candidate_sources.join(", ")])));financeBody.append(orphan);
+  }
+  async function reconcileFinance(){
+    if(financeButton.disabled)return;
+    const account=scope(),day=cutoff.value;controlBusy=true;financeReport=null;financeBody.replaceChildren();refresh();
+    try{
+      const data=await pipelineRequest("finance_report",manifest?{manifest}:{});
+      if(account!==scope()||day!==cutoff.value)return;
+      if(data.state!=="finance_report"||data.mode!=="read_only")throw Error("Unexpected reconciliation response.");
+      financeReport=data;renderFinance();status.textContent="Financial reconciliation complete. No uploads, approvals, or paid AI calls.";
+    }catch(err){if(account===scope())status.textContent=err.message;}
+    finally{if(account===scope()){controlBusy=false;refresh();}}
+  }
+  function exportFinance(){
+    if(!financeReport||savedScope!==scope())return;
+    const url=URL.createObjectURL(new Blob([JSON.stringify(financeReport,null,2)],{type:"application/json"})),a=e("a");
+    a.href=url;a.download="billy-financial-reconciliation-"+financeReport.reconciliation.month+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
   function renderEngineering(){
     engineBody.replaceChildren();
