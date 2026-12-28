@@ -187,3 +187,13 @@ test("HQ standalone POS counts once; equal distinct transactions remain separate
  assert.equal(result.ledger.reduce((sum,r)=>sum+r.amount_minor,0),13000);
  assert.equal(result.ledger.filter(r=>r.profile==="payment_slip").length,2);
 });
+
+test("compact reconciliation ledger preserves canonical amounts, currencies, dates and ordering",()=>{
+ const x=harness(),invoice=document("a",{hash:"f".repeat(64),archived:true}),
+ duplicate=document("b",{hash:"f".repeat(64),created:"2026-11-14T10:00:00Z"}),
+ taxi=document("c",{amount:12,currency:"RON"}),unpriced=document("d",{amount:65,currency:null});
+ const roots=[duplicate,invoice,taxi,unpriced],links=[];
+ const full=x.ledger(roots,roots,links,"2026-11-14","person-a"),compact=x.ledger(roots,roots,links,"2026-11-14",null,true);
+ const fields=ledger=>JSON.parse(JSON.stringify(ledger.map(({id,date,amount_minor,currency})=>({id,date,amount_minor,currency}))));
+ assert.deepEqual(fields(compact.ledger),fields(full.ledger));assert.equal(compact.records_truncated,full.records_truncated);
+});
