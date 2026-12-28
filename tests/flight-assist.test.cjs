@@ -186,3 +186,32 @@ test("Actual approve handler commits a confirmed context atomically while leavin
  assert.equal(r.reviewed_data.flight_number,null);assert.equal(r.extracted_data.flight_number,undefined);
  assert.equal(h.calls.filter(c=>c.m==="PATCH").length,1);
 });
+
+test("Internal approval dry run traverses actual approve handler and never touches approval, payment or archive writes",async()=>{
+ const r=fixture({aircraft_registration:"YR-WHO",supplier_name:"Synthetic FBO",invoice_number:"TEST-1",issue_date:"2026-01-02",currency:"EUR",grand_total:"10",lines:[],notes:[]});
+ r.id="00000000-0000-4000-8000-000000000001";r.review_metadata.intake_submission_id=r.id;
+ r.regions_data=r.regions_data.filter(x=>!["notes","lines"].includes(x.field_path));
+ const h=harness(r,[],true),before=JSON.stringify(r);
+ const request=()=>({json:async()=>({extraction_id:r.id,document_type:"invoice",document:r.extracted_data,confirmed:true,manual_confirmations:[]})});
+ const ctx={record_id:r.id,source_sha256:r.source_sha256,native:plain(r.extracted_data),metadata:plain(r.review_metadata),money:{amount_minor:1000,currency:"EUR"},role:"expense"};
+ const response=await h.approve(request(),principal,ctx);assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
+ const result=await response.json();assert.equal(result.mode,"read_only");assert.equal(result.approved,false);assert.equal(result.financial_agreement,true);
+ assert.equal(h.calls.filter(c=>c.m!=="GET").length,0);assert.equal(JSON.stringify(r),before);
+ const wrong=await h.approve(request(),principal,{...ctx,source_sha256:"changed"});
+ assert.equal(wrong.status,409);assert.equal(JSON.stringify(r),before);
+});
+
+test("Explicit synthetic canary commit preserves provenance and posts exactly one unchanged expense after dry run",async()=>{
+ const r=fixture({aircraft_registration:"YR-WHO",supplier_name:"Synthetic FBO",invoice_number:"TEST-1",issue_date:"2026-01-02",currency:"EUR",grand_total:"10",lines:[],notes:[]});
+ r.id="00000000-0000-4000-8000-000000000001";r.review_metadata.intake_submission_id=r.id;
+ r.regions_data=r.regions_data.filter(x=>!["notes","lines"].includes(x.field_path));
+ const h=harness(r,[],true),native=plain(r.extracted_data);
+ const request=()=>({json:async()=>({extraction_id:r.id,document_type:"invoice",document:r.extracted_data,confirmed:true,manual_confirmations:[]})});
+ const ctx={record_id:r.id,source_sha256:r.source_sha256,native,metadata:plain(r.review_metadata),money:{amount_minor:1000,currency:"EUR"},role:"expense",commit:true,batch_id:"test-batch",source_id:"test-source",manifest_sha256:"test-manifest",evidence_key:"test-key"};
+ const blocked=await h.approve(request(),principal,{...ctx,money:{amount_minor:1100,currency:"EUR"}});assert.equal(blocked.status,409);assert.equal(h.calls.filter(c=>c.m==="PATCH").length,0);
+ const response=await h.approve(request(),principal,ctx);assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
+ const result=await response.json();assert.equal(result.mode,"assisted_canary");assert.equal(result.approved,true);assert.equal(result.financial_linking,"skipped");
+ assert.equal(r.review_metadata.origin,"hq_assisted_audit_canary");assert.equal(r.review_metadata.audit_assisted_approval.source_id,"test-source");
+ assert.deepEqual(plain(r.extracted_data),native);assert.equal(r.state,"approved");assert.equal(h.calls.filter(c=>c.m==="PATCH").length,1);
+ const second=await h.approve(request(),principal,ctx);assert.equal(second.status,409);assert.equal(h.calls.filter(c=>c.m==="PATCH").length,1);
+});
