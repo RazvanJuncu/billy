@@ -8,10 +8,10 @@ const record=(id,over={},hash=H)=>({id,state:"extracted",document_type:"invoice"
 function api(over={}){
  const ctx=vm.createContext({Response,Request,TextDecoder,TextEncoder,Blob,File,Date,console,Uint8Array,atob,btoa,AbortSignal,
  INTAKE_UUID:/^[0-9a-f-]{36}$/,canReviewIntake:p=>["owner","reviewer"].includes(p.role),intakeEnabled:async()=>true,MAX_BYTES:10485760,
- MODEL:"test-model",providerKey:()=>"test-key",b64:bytes=>Buffer.from(bytes).toString("base64"),
+ ISO_CURRENCIES:new Set(["EUR","RON","USD","DKK","RSD","CZK","CHF","PLN","TRY"]),MODEL:"test-model",providerKey:()=>"test-key",b64:bytes=>Buffer.from(bytes).toString("base64"),
  sha256:async bytes=>crypto.createHash("sha256").update(bytes).digest("hex"),
  json:(v,status=200)=>Response.json(v,{status}),error:(detail,status)=>Response.json({detail},{status}),database:async()=>[],...over});
- vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts};",ctx);return ctx.api;
+ vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditFinanceOperation,auditFinanceMoney};",ctx);return ctx.api;
 }
 const plan=(a,m,rs,js=[],bg=[],ledger=[])=>a.auditBridgeBatchPlan(a.auditBridgeManifest(m),rs,js,bg,ledger,"2026-12-09");
 function eng(m,rs,js=[],bg=[],l=[]){const a=api();return a.auditEngineering(a.auditBridgeManifest(m),plan(a,m,rs,js,bg,l),rs,js,bg,l);}
@@ -173,4 +173,73 @@ test("blind read role directs attention without sharing native or benchmark valu
  assert.ok(prompt.includes("card payment slip only"));assert.ok(!prompt.includes("5678")&&!prompt.includes("1234"));
  await a.auditBlindRead(new Uint8Array([1]),"image/jpeg",["reference"],{invoice_number:"JET-REF"},{invoice_number:"BILLY-REF"},"expense_document");
  assert.ok(prompt.includes("ignore any separate card payment slip"));assert.ok(!prompt.includes("JET-REF")&&!prompt.includes("BILLY-REF"));
+});
+function finance(m,rs,links=[],legs=[],approved=[],work=[]){
+ const a=api(),p=plan(a,m,rs),e=a.auditEngineering(a.auditBridgeManifest(m),p,rs,[],[],[],links);
+ return a.auditFinanceReconciliation(a.auditBridgeManifest(m),p,e,rs,links,work,legs,approved);
+}
+test("financial audit preserves signed amounts and rejects contradictions",()=>{
+ const a=api();
+ assert.equal(a.auditFinanceMoney({grand_total:"-40.20",currency:"EUR"}).amount_minor,-4020);
+ assert.equal(a.auditFinanceMoney({grand_total:"40",payment_amount:"-40",currency:"EUR"}).amount_status,"conflicting_amounts");
+ assert.equal(a.auditFinanceMoney({grand_total:"40",payment_amount:"1,234",currency:"EUR"}).amount_status,"unparseable_amount");
+ assert.equal(a.auditFinanceMoney({grand_total:"40",currency:"invalid"}).currency,null);
+});
+test("metadata-only identity never contributes to comparable expense totals",()=>{
+ const m=manifest([src("one")]),b=record(J,{},H2),r=finance(m,[b]);
+ assert.equal(r.rows[0].identity_status,"metadata_supported_review");
+ assert.equal(r.reference_expense_money[0].reference_minor,4000);
+ assert.equal(r.reference_expense_money[0].comparable_count,0);
+ assert.equal(r.reference_expense_money[0].noncomparable_reference_minor,4000);
+ const m2=manifest([src("one"),src("two",{},"c".repeat(64))]);
+ assert.ok(finance(m2,[b]).rows.every(x=>x.identity_status!=="metadata_supported_review"));
+});
+test("financial audit uses canonical approved ledger and keeps payments, fuel and currencies separate",()=>{
+ const m=manifest([src("one",{category:"hotel"}),src("pay",{record_kind:"payment",amount:40},H2),src("fuel",{category:"fuel",applied_profile:"fueling",amount:null,currency:null},"c".repeat(64)),src("ron",{currency:"RON",amount:40},"d".repeat(64))]);
+ const b=record(J),pay=record(J2,{},H2),fuel=record("3",{},"c".repeat(64)),ron=record("4",{currency:"RON"},"d".repeat(64));
+ b.state="approved";b.reviewed_data=b.extracted_data;
+ pay.review_metadata.classification.profile="payment_slip";fuel.review_metadata.classification.profile="fuel_release";
+ const r=finance(m,[b,pay,fuel,ron],[],[],[{id:J,date:"2026-12-20",currency:"EUR",amount_minor:3900}]);
+ assert.equal(r.rows.find(x=>x.source_id==="one").financial_status,"amount_difference");
+ assert.equal(r.rows.find(x=>x.source_id==="fuel").reference_role,"nonmonetary_fuel");
+ assert.equal(r.reference_expense_money.length,2);
+ assert.equal(r.reference_expense_money.find(x=>x.currency==="EUR").reference_minor,4000);
+ assert.equal(r.reference_expense_money.find(x=>x.currency==="EUR").comparable_delta_minor,-100);
+ assert.equal(r.payment_evidence_money[0].reference_minor,4000);
+ assert.equal(r.approved_ledger.dated_month[0].amount_minor,3900);
+});
+test("currency mismatch is excluded from comparable amounts; standalone payment slip is an expense",()=>{
+ const m=manifest([src("one")]),b=record(J,{currency:"USD"});
+ b.review_metadata.classification.profile="payment_slip";b.review_metadata.financial_treatment={kind:"standalone_expense"};
+ const r=finance(m,[b]);
+ assert.equal(r.rows[0].billy_role,"expense");
+ assert.equal(r.rows[0].financial_status,"currency_difference");
+ assert.equal(r.reference_expense_money[0].comparable_count,0);
+});
+test("registry requires completed station-local service date; conflicts and multiple legs remain visible",()=>{
+ const a=api(),r=src("one",{registration:"YR-WHO",flight_number:"MYJ802",airport_icao:"LOWW",service_date:"2026-12-20"}).record;
+ const leg={id:"leg",aircraft:"YR-WHO",number:"MYJ802",mission:"2802",status:"COMPLETED",arrival:{airport:"LOWW",local:{day:"2026-12-20"}}};
+ let x=a.auditFinanceOperation(r,record(J),[leg]);assert.equal(x.status,"unique_registry_leg");
+ assert.equal(a.auditFinanceOperation({...r,service_date:null},null,[leg]).status,"insufficient_reference_context");
+ assert.equal(a.auditFinanceOperation(r,null,[{...leg,status:"SCHEDULED"}]).status,"no_completed_registry_match");
+ assert.equal(a.auditFinanceOperation(r,null,[leg,{...leg,id:"leg2"}]).status,"multiple_legs_one_mission");
+ assert.equal(a.auditFinanceOperation(r,record(J,{aircraft_registration:"YR-NKA"}),[leg]).status,"context_conflict");
+});
+test("fresh snapshot comparison detects metadata, bytes and missing rows without authorization",()=>{
+ const a=api(),old=manifest([src("one"),src("two"),src("three")]);
+ const next=manifest([src("one",{amount:41}),src("two",{},H2),src("four")]);
+ const d=a.auditFinanceManifestDelta(old,next);
+ assert.equal(d.counts.metadata_changed,1);assert.equal(d.counts.source_changed,1);
+ assert.equal(d.counts.absent_from_new_snapshot,1);assert.equal(d.counts.new_logical_source,1);
+ assert.equal(d.uploads_authorized,false);
+});
+test("finance report endpoint reads organization-scoped inventory only, without AI or RPC",async()=>{
+ const calls=[],m=api().auditBridgeManifest(manifest([src("one")])),b=record(J);
+ const a=api({loadFlightShadowLegs:async()=>[],financialOperations:()=>({ledger:[],records_truncated:false}),fetch:()=>{throw Error("paid request");},
+  database:async(_p,method,table,query)=>{assert.equal(method,"GET");assert.equal(query.organization_id,"eq.org");calls.push(table);
+   return table==="billy_audit_pipelines"?[{manifest:m,manifest_sha256:H}]:table==="billy_audit_batches"?[{id:J,cutoff:"2026-12-09"}]:table==="document_records"?[b]:[];}});
+ const request=new Request("https://test.invalid",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"finance_report",batch_id:J})});
+ const response=await a.auditPipelineControl(request,{role:"reviewer",organization_id:"org"});
+ assert.equal(response.status,200);const out=await response.json();assert.equal(out.mode,"read_only");
+ assert.equal(out.reconciliation.approvals_authorized,false);assert.equal(out.reconciliation.rows.length,1);assert.ok(calls.includes("billy_financial_links"));
 });
