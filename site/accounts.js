@@ -387,6 +387,7 @@
     active:()=>Boolean(!recoveryPending&&client&&user&&organization),
     userId:()=>user?.id||null,
     organizationId:()=>organization?.id||null,
+    role:()=>organization?.role||null,
     firstName:()=>firstNameFor(user),
     sessionHeaders:async()=>{
       if(recoveryPending||!client||!organization)throw Error("Sign in to an approved team first.");
