@@ -12516,6 +12516,19 @@ function auditBridgePotential(r,data){
   const money=amount!==null&&d.amount.has(amount)&&(!currency||!d.currency.size||d.currency.has(currency));
   return reference||date&&(vendorMatch||money);
 }
+// A release is operational evidence, not an invoice with a missing total.
+function auditFuelRefCollision(a,b){
+  return a.length>=5&&b.length>=5&&(a===b||a.endsWith(b)||b.endsWith(a));
+}
+function auditFuelIdentity(items){
+  if(items.length!==1)return false;
+  const r=items[0].record,blank=v=>v==null||typeof v==="string"&&v.trim()==="";
+  return r.category==="fuel"&&auditBridgeNorm(r.applied_profile)==="fueling"&&r.record_kind==="line_item"&&
+    r.status==="reviewed"&&blank(r.amount)&&blank(r.currency)&&auditBridgeNorm(r.vendor).length>=3&&
+    auditBridgeNorm(r.invoice_number).length>=5&&/^[A-Z]{1,3}-[A-Z0-9]{2,6}$/.test(r.registration||"")&&
+    /^[A-Z]{4}$/.test(r.airport_icao||"")&&auditBridgeDate(r.document_date)===r.document_date&&
+    (blank(r.service_date)||auditBridgeDate(r.service_date)===r.document_date);
+}
 function auditBridgeBatchPlan(manifest,records,jobs,background,ledger,cutoff,onlyHash=null){
   if(!auditBridgeDate(cutoff)||auditBridgeDate(cutoff)!==cutoff||cutoff.slice(0,7)!==manifest.month)throw Error("Choose a valid last-manual-upload date in the audit month.");
   const groups=auditBridgeGroups(manifest),complete=manifest.records.length>0&&manifest.records.every(x=>x.source.state==="retrieved");
@@ -12552,8 +12565,15 @@ function auditBridgeBatchPlan(manifest,records,jobs,background,ledger,cutoff,onl
     if(sourceRecords.some(r=>r.attached_to||r.duplicate_of||r.duplicate_state==="confirmed"))problems.push("attachment_or_duplicate");
     if(sourceRecords.some(r=>!["line_item","payment"].includes(r.record_kind)))problems.push("non_expense_document");
     if(sourceRecords.some(r=>!auditBridgeDate(r.document_date)||r.document_date<=cutoff))problems.push("manual_upload_overlap_period");
+    const fuel_identity=auditFuelIdentity(items);
+    if(fuel_identity){
+      const ref=auditBridgeNorm(sourceRecords[0].invoice_number);
+      if(manifest.records.some(x=>x.record.id!==ids[0]&&auditFuelRefCollision(ref,auditBridgeNorm(x.record.invoice_number)))||
+         records.some(b=>[b.extracted_data,b.reviewed_data].some(d=>[...auditBridgeFields(d).reference].some(v=>auditFuelRefCollision(ref,v)))))
+        problems.push("fuel_reference_collision");
+    }
     // Related payment edges are preserved, not mistaken for physical identity.
-    if(sourceRecords.some(r=>!auditBridgeNorm(r.vendor)||auditBridgeAmount(r.amount)===null||!auditBridgeCurrency(r.currency)))problems.push("weak_identity");
+    if(!fuel_identity&&sourceRecords.some(r=>!auditBridgeNorm(r.vendor)||auditBridgeAmount(r.amount)===null||!auditBridgeCurrency(r.currency)))problems.push("weak_identity");
     let disposition;
     if(current)disposition=current.job_id&&JSON.stringify([...current.source_ids].sort())===JSON.stringify(ids)?"already_staged":"identity_conflict";
     else if(overlaps.length)disposition="identity_conflict";
@@ -12561,7 +12581,7 @@ function auditBridgeBatchPlan(manifest,records,jobs,background,ledger,cutoff,onl
     else if(mappings.some(m=>m.candidates.length)||potential.length)disposition="possible_existing";
     else disposition=problems.length?"hold":"new_candidate";
     results.push({sha256:source.state==="retrieved"?hash:null,source_ids:ids,bytes:source.bytes||0,mime:source.mime||null,
-      disposition,reasons:problems,existing_family_ids:[...family],potential_record_ids:potential,
+      disposition,fuel_identity,reasons:problems,existing_family_ids:[...family],potential_record_ids:potential,
       job_id:current?.job_id||null,job_status:current?.job_id?jobs.find(j=>j.id===current.job_id)?.status||null:null,
       job_attempts:current?.job_id?jobs.find(j=>j.id===current.job_id)?.attempts??null:null,
       job_attention:current?.job_id?jobs.find(j=>j.id===current.job_id)?.attention_reason||null:null,mappings});
@@ -12859,10 +12879,25 @@ async function auditPipelineLoad(principal,id){
 async function auditPipelineControl(req,principal){
  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
  let d;
- try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention"].includes(d.action))throw Error("Invalid action.");}
+ try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend"].includes(d.action))throw Error("Invalid action.");}
  catch{return error("Invalid pipeline request.",400);}
  if(["configure","claim"].includes(d.action)&&!await intakeEnabled(principal))return error("HQ intake is not enabled.",503);
  if(d.action==="report"||d.action==="verify")return await auditPipelineReport(principal,d);
+ if(["fuel_preview","fuel_extend"].includes(d.action)){
+   const p=await auditPipelineLoad(principal,d.batch_id);
+   if(!p||!p.batch.paused||!p.batch.bulk_enabled)return json({state:"pause_required"},409);
+   if(d.action==="fuel_extend"&&!AUDIT_BRIDGE_HASH.test(d.reason||""))return error("Invalid continuation snapshot.",400);
+   const [inventory,work]=await Promise.all([auditBridgeBatchInventory(principal),
+     database(principal,"GET","billy_audit_work_items",{organization_id:"eq."+principal.organization_id,batch_id:"eq."+d.batch_id,select:"source_sha256",limit:"501"})]);
+   if(!Array.isArray(work)||work.length>500)return error("Incomplete work inventory.",409);
+   const plan=auditBridgeBatchPlan(p.manifest,inventory[0],inventory[1],inventory[2],inventory[3],p.batch.cutoff);
+   const used=new Set(work.map(w=>w.source_sha256));
+   const candidates=auditPipelineOrder({groups:plan.groups.filter(g=>g.fuel_identity&&!used.has(g.sha256))});
+   const result=await database(principal,"POST","rpc/billy_audit_fuel_continuation",{},{p_org:principal.organization_id,p_user:principal.user_id,
+     p_batch:d.batch_id,p_action:d.action,p_groups:candidates,p_snapshot:d.reason||null});
+   return json(result,result?.state==="forbidden"?403:200);
+ }
+
  let manifest=null,groups=null;
  if(d.action==="configure"){
    try{manifest=auditBridgeManifest(d.manifest);if(!Number.isInteger(d.token_limit)||d.token_limit<100000||d.token_limit>2000000)throw Error("Invalid budget.");}

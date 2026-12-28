@@ -37,6 +37,7 @@
   const pipelineSummary=e("p","No persistent work list loaded.");
   const attentionSummary=e("p","No attention snapshot loaded."),attentionList=e("div");
   const acknowledge=button("Acknowledge current exceptions",()=>void acknowledgeAttention());
+  const fuelContinue=button("Preview fuel-release continuation",()=>void extendFuel());
   const retryFailed=button("Retry failed transfers once",()=>void retryPipeline());
   const auditButton=button("Refresh engineering audit",()=>void engineeringAudit());
   const verifyButton=button("Verify disputed fields with AI",()=>void verifyDisputes());
@@ -46,7 +47,7 @@
   const raiseBudget=button("Raise threshold",()=>void raisePipelineBudget());
   const engineBody=e("div");
   safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup,
-    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,
+    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,
     e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
     e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
   actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,status,actions,safety,
@@ -81,6 +82,7 @@
     const configured=pipelineState?.state==="configured";
     pipelineSummary.textContent=configured?Object.entries(pipelineState.counts||{}).map(([k,v])=>v+" "+k).join(" · ")+" · persisted on server":"No persistent work list loaded.";
     tokenBudget.disabled=locked;raiseBudget.disabled=!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit;
+    fuelContinue.disabled=!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||pipelineState?.items?.some(x=>["pending","leased","failed"].includes(x.state));
     retryFailed.disabled=!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
     const exceptions=pipelineState?.attention||[],unack=exceptions.filter(x=>!x.acknowledged_at);
     const newRoots=new Set(unack.map(x=>x.root_id)),heldRoots=new Set(exceptions.filter(x=>x.acknowledged_at&&!newRoots.has(x.root_id)).map(x=>x.root_id));
@@ -294,6 +296,20 @@
     if(data.state==="configured"){const previous=pipelineState;pipelineState=data;if(action==="status"&&!batchBusy&&document.activeElement!==tokenBudget&&(!previous||Number(tokenBudget.value)<data.token_limit))tokenBudget.value=String(data.token_limit);refresh();}
     else if(action==="status"&&data.state==="not_configured"){pipelineState=null;refresh();}
     return data;
+  }
+  async function extendFuel(){
+    if(fuelContinue.disabled)return;
+    controlBusy=true;refresh();
+    try{
+      const data=await pipelineRequest("fuel_preview");
+      if(data.state!=="fuel_preview"){status.textContent=data.state==="no_candidates"?"No additional eligible fuel-release sources.":data.state;return;}
+      if(!window.confirm("Append "+data.count+" reviewed fuel-release sources to this paused batch? Existing records and work items will not change. No processing starts until you resume.\n\n"+data.groups.map(g=>g.source_id).join(", ")))return;
+      const result=await pipelineRequest("fuel_extend",{reason:data.snapshot});
+      if(result.state!=="fuel_extended")throw Error(result.state);
+      await pipelineRequest("status");
+      status.textContent=result.count+" fuel sources appended. Admission remains paused. Check token threshold and provider balance before resuming.";
+    }catch(err){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}
+    finally{controlBusy=false;refresh();}
   }
   async function acknowledgeAttention(){
     const snapshot=pipelineState?.attention_snapshot,rows=(pipelineState?.attention||[]).filter(x=>!x.acknowledged_at);

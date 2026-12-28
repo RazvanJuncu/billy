@@ -8,7 +8,7 @@ create table auth.users(id uuid primary key);
 create table public.organizations(id uuid primary key);
 create table public.organization_memberships(organization_id uuid,user_id uuid,role text);
 create table public.document_records(id uuid primary key,organization_id uuid,source_sha256 text,
- created_by uuid,state text default 'extracted',approved_at timestamptz,approved_by uuid,reviewed_data jsonb,
+ created_by uuid,state text default 'extracted',approved_at timestamptz,approved_by uuid,reviewed_data jsonb,extracted_data jsonb,
  review_metadata jsonb,token_usage jsonb,original_storage_key text,parent_document_id uuid references public.document_records(id) on delete restrict);
 create table public.billy_background_jobs(id uuid primary key,organization_id uuid,source_sha256 text,parent_id uuid references public.document_records(id));
 create table public.billy_financial_links(expense_document_id uuid references public.document_records(id) on delete cascade,payment_document_id uuid references public.document_records(id) on delete cascade);
@@ -265,6 +265,45 @@ end $$;
 reset role;
 do $$ begin
  if has_table_privilege('authenticated','public.billy_audit_pipelines','SELECT') or has_table_privilege('authenticated','public.billy_audit_attention_receipts','SELECT') or has_function_privilege('authenticated','public.billy_audit_attention(uuid,uuid)','EXECUTE') or has_function_privilege('authenticated','public.billy_audit_pipeline(uuid,uuid,uuid,text,jsonb,jsonb,text,uuid,text,integer)','EXECUTE') then raise exception 'pipeline public access';end if;
+end $$;
+
+\ir ../../supabase/migrations/20261228094000_audit_fuel_continuation.sql
+set role service_role;
+do $$
+declare org uuid:='20000000-0000-0000-0000-000000000001'; usr uuid:='10000000-0000-0000-0000-000000000001';
+ b uuid; h text:=repeat('a',64); h2 text:=repeat('b',64); m jsonb; groups jsonb; res jsonb; snap text; prior jsonb;
+begin
+ b:=(public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','start')->>'batch_id')::uuid;
+ m:=jsonb_build_object('month','2026-12','records',jsonb_build_array(
+ jsonb_build_object('record',jsonb_build_object('id','initial-wave','document_date','2026-12-20','status','reviewed','record_kind','line_item'),
+ 'source',jsonb_build_object('state','retrieved','sha256',h,'bytes',10,'mime','application/pdf')),
+ jsonb_build_object('record',jsonb_build_object('id','fuel-wave','document_date','2026-12-20','service_date','2026-12-20','status','reviewed','record_kind','line_item','category','fuel','applied_profile','Fueling','vendor','Example','registration','YR-WHO','airport_icao','LOWW','invoice_number','REL123456'),
+ 'source',jsonb_build_object('state','retrieved','sha256',h2,'bytes',10,'mime','application/pdf'))));
+ res:=public.billy_audit_pipeline(org,usr,b,'configure',m,jsonb_build_array(jsonb_build_object('sha256',h,'source_id','initial-wave','bytes',10,'mime','application/pdf')),p_budget=>500000);
+ if res->>'state'<>'configured' then raise exception 'continuation fixture configure %',res;end if;
+ groups:=jsonb_build_array(jsonb_build_object('sha256',h2,'source_id','fuel-wave','bytes',10,'mime','application/pdf'));
+ if public.billy_audit_fuel_continuation(org,usr,b,'fuel_preview',groups)->>'state'<>'pause_required' then raise exception 'unpaused preview';end if;
+ -- This fixture sets verified prerequisites without executing AI or transfers.
+ update public.billy_audit_batches set paused=true,bulk_enabled=true where id=b;
+ if public.billy_audit_fuel_continuation(org,usr,b,'fuel_preview',groups)->>'state'<>'prior_transfers_unfinished' then raise exception 'unfinished work allowed';end if;
+ update public.billy_audit_work_items set state='held' where batch_id=b;
+ select to_jsonb(w) into prior from public.billy_audit_work_items w where batch_id=b;
+ res:=public.billy_audit_fuel_continuation(org,usr,b,'fuel_preview',groups);snap:=res->>'snapshot';
+ if res->>'state'<>'fuel_preview' or (select count(*) from public.billy_audit_work_items where batch_id=b)<>1 then raise exception 'invalid preview %',res;end if;
+ if public.billy_audit_fuel_continuation(org,usr,b,'fuel_extend',groups,repeat('0',64))->>'state'<>'snapshot_changed' then raise exception 'stale confirmation allowed';end if;
+ res:=public.billy_audit_fuel_continuation(org,usr,b,'fuel_extend',groups,snap);
+ if res->>'state'<>'fuel_extended' then raise exception 'append failed %',res;end if;
+ if (select count(*) from public.billy_audit_work_items where batch_id=b)<>2 or
+ (select to_jsonb(w) from public.billy_audit_work_items w where batch_id=b and source_sha256=h) is distinct from prior or
+ (select manifest from public.billy_audit_pipelines where batch_id=b) is distinct from m or
+ not (select paused from public.billy_audit_batches where id=b) or
+ (select count(*) from public.billy_audit_continuation_receipts where batch_id=b)<>1
+ then raise exception 'continuation modified prior state';end if;
+ if public.billy_audit_fuel_continuation(org,usr,b,'fuel_extend',groups,snap)->>'state'='fuel_extended' then raise exception 'duplicate append';end if;
+end $$;
+reset role;
+do $$ begin
+ if has_table_privilege('authenticated','public.billy_audit_continuation_receipts','SELECT') or has_function_privilege('authenticated','public.billy_audit_fuel_continuation(uuid,uuid,uuid,text,jsonb,text)','EXECUTE') then raise exception 'continuation public access';end if;
 end $$;
 
 -- Dedicated isolated pipeline for concurrent CI claims (no real data).

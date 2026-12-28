@@ -148,3 +148,24 @@ test("batch control checks authorization, batch identity and explicit cleanup to
  assert.equal(a.calls[0][2],"rpc/billy_audit_batch_control");assert.equal(a.calls[0][4].p_org,"org1");
  assert.equal(a.calls[0][4].p_token,H);
 });
+const fuel=(id="fuel1",over={},source=src())=>item(id,{category:"fuel",applied_profile:"Fueling",amount:null,currency:null,registration:"YR-WHO",airport_icao:"LOWW",invoice_number:"REL123456",...over},source);
+test("reviewed singleton fuel release can be identified without a monetary total",()=>{
+ const p=plan([fuel()]);assert.equal(p.counts.new_candidate,1);assert.equal(p.groups[0].fuel_identity,true);
+ for(const over of [{amount:50},{currency:"EUR"},{amount:"bad"},{applied_profile:"Invoice"},{registration:null},{airport_icao:"VIE"},{invoice_number:"11"},{status:"pending"},{service_date:"2026-12-19"},{document_date:"2026-12-09"}]){
+   assert.equal(plan([fuel("f",over)]).counts.hold,1);
+ }
+});
+test("fuel reference collisions block both sources and existing native or reviewed reference variants",()=>{
+ for(const ref of ["REL123456","123456"]){
+   const p=plan([fuel(),fuel("f2",{invoice_number:ref},src(H2))]);
+   assert.equal(p.counts.hold,2);assert.ok(p.groups.every(g=>g.reasons.includes("fuel_reference_collision")));
+   for(const stage of ["extracted_data","reviewed_data"]){
+     const x=plan([fuel()], [{id:"existing",source_sha256:H2,[stage]:{release_number:ref}}]);
+     assert.notEqual(x.groups[0].disposition,"new_candidate");assert.ok(x.groups[0].reasons.includes("fuel_reference_collision"));
+   }
+ }
+});
+test("fuel exception does not apply to a nested family or cutoff overlap",()=>{
+ assert.equal(plan([fuel(),item("extra")]).counts.hold,1);
+ assert.equal(plan([fuel("f",{document_date:"2026-12-09",service_date:"2026-12-09"})]).counts.hold,1);
+});
