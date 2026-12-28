@@ -7,17 +7,33 @@
   const validChallenge=/^[a-f0-9-]{36}$/i.test(challenge||"");
 
   const WIRE="billy-audit-mailbox/3";
-  const scope=()=>window.BillyAccounts?.active?.()&&window.BillyApp?.supportsHQReview?.()===true?
-    [window.BillyAccounts.organizationId?.(),window.BillyAccounts.userId?.()].join(":"):null;
+  // Account identity is independent from transient engine health. Server-side HQ
+  // authorization is still required for every operation.
+  const ready=()=>window.BillyApp?.supportsHQReview?.()===true;
+  const scope=()=>{
+    const a=window.BillyAccounts,v=window.BillyApp?.visionStatus?.();
+    if(!a?.active?.()||!["owner","reviewer"].includes(a.role?.())||!a.organizationId?.()||!a.userId?.())return null;
+    if(v?.online&&!v.connecting&&!ready())return null; // explicit healthy denial
+    return [a.organizationId(),a.userId()].join(":");
+  };
+  const PREF="billy-audit-ui/1:";
+  function uiPrefs(key){
+    try{return JSON.parse(sessionStorage.getItem(PREF+key)||"{}")||{};}catch{return {};}
+  }
+  function savePrefs(patch){
+    if(!savedScope||savedScope!==scope())return;
+    try{sessionStorage.setItem(PREF+savedScope,JSON.stringify({...uiPrefs(savedScope),...patch}));}catch{}
+  }
   const e=(tag,txt,cls)=>{const n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n};
   const button=(txt,fn)=>{const n=e("button",txt,"simple-secondary-action");n.type="button";n.addEventListener("click",fn);return n};
   const names={exact_source_candidate:"Exact source candidate",source_family_attention:"Source family needs review",metadata_candidate:"Metadata candidate",multiple_candidates:"Multiple candidates",unresolved:"Unresolved identity",source_unavailable:"Source unavailable"};
-  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false,pipelineState=null,verificationBusy=false,engineeringReport=null,verificationHistory=[],financeReport=null;
+  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false,pipelineState=null,verificationBusy=false,engineeringReport=null,verificationHistory=[],financeReport=null,epoch=0,attentionKey=null,restoreView=null,lastReady=false,batchFresh=false;
   const launch=document.getElementById("billyAuditLabLaunch");
   const dialog=e("dialog",null,"billy-audit-dialog");dialog.setAttribute("aria-label","Billy Audit Lab");
-  const header=e("header"),heading=e("h1","Audit Lab"),close=button("Close",()=>{if(batchBusy||verificationBusy){pauseRequested=true;status.textContent="Pausing after current source…";return;}dialog.close();});
+  const header=e("header"),heading=e("h1","Audit Lab"),close=button("Close",()=>{if(batchBusy||verificationBusy){pauseRequested=true;status.textContent="Pausing after current source…";return;}savePrefs({open:false});dialog.close();});
   header.append(heading,close);
   const intro=e("p","Reconcile sources, detect possible duplicates and stage new files for independent Billy processing. Approval remains manual.");
+  const connection=e("p",null,"billy-audit-status");connection.setAttribute("role","status");
   const status=e("p",null,"billy-audit-status");status.setAttribute("aria-live","polite");
   const actions=e("div",null,"billy-audit-actions"),connect=button("Authorize manifest transfer",requestManifest),run=button("Run reconciliation",()=>void reconcile()),save=button("Export report",exportReport);
   const file=e("input");file.type="file";file.accept=".json,application/json";file.hidden=true;
@@ -25,7 +41,7 @@
   const cutoff=e("input");cutoff.type="date";cutoff.setAttribute("aria-label","Last manual upload date");
   cutoff.value="2026-12-09";
   const cutoffLabel=e("label","Last manual upload date (hold this date and earlier) ");cutoffLabel.append(cutoff);
-  cutoff.addEventListener("change",()=>{batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];report=null;financeReport=null;financeBody.replaceChildren();body.replaceChildren();refresh();});
+  cutoff.addEventListener("change",()=>{resetMonth();savePrefs({cutoff:cutoff.value,finance:false,engineering:false});refresh();void control("status");});
   const canary=button("Run / resume three-source canary",()=>void batch(3)),
     stage=button("Run / resume bulk pipeline",()=>void batch(100)),pause=button("Pause after current source",()=>{pauseRequested=true;status.textContent="Pausing after the current source response…";refresh();});
   const body=e("div",null,"billy-audit-body");
@@ -51,62 +67,95 @@
     e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,
     e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
     e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
-  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,status,actions,safety,
+  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,connection,status,actions,safety,
     e("h2","Inventory & financial reconciliation"),financeButton,financeExport,financeBody,
     e("h2","Engineering audit"),auditButton,verifyButton,exportIssues,engineBody,body);document.body.append(dialog);
   const style=e("style");style.textContent=".billy-audit-dialog{box-sizing:border-box;width:min(960px,95vw);max-height:88vh;overflow:auto;background:var(--surface,#121719);color:var(--text,#edf1f3);border:1px solid #48545a;border-radius:14px;padding:20px;text-align:left}.billy-audit-dialog::backdrop{background:#0009}.billy-audit-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.billy-audit-dialog h1{font-size:23px;margin:0}.billy-audit-dialog h2{font-size:16px;margin:18px 0 8px}.billy-audit-dialog p{font-size:13px;line-height:1.55}.billy-audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.billy-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.billy-audit-tile{border:1px solid #48545a;padding:10px;border-radius:8px;font-size:12px;overflow-wrap:anywhere}.billy-audit-tile strong{display:block;font-size:22px}.billy-audit-dialog table{width:100%;border-collapse:collapse;font-size:12px}.billy-audit-dialog th,.billy-audit-dialog td{text-align:left;padding:7px;vertical-align:top;border-bottom:1px solid #48545a;overflow-wrap:anywhere}.billy-audit-scroll{overflow:auto;max-height:45vh}.billy-audit-dialog select{max-width:100%;font:inherit;margin:8px 0;padding:5px}.billy-audit-dialog details{margin:12px 0}.billy-audit-status{min-height:1.5em;color:#a6bbc9}";document.head.append(style);
+  function resetMonth(){
+    batchFresh=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];report=null;financeReport=null;attentionKey=null;
+    financeBody.replaceChildren();engineBody.replaceChildren();body.replaceChildren();
+  }
   function invalidate(){
     if(savedScope===scope())return;
-    controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();financeReport=null;financeBody.replaceChildren();
+    epoch++;controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();financeReport=null;financeBody.replaceChildren();
+    attentionKey=null;lastReady=false;batchFresh=false;autoOpened=false;restoreView=null;
+    if(dialog.open)dialog.close();
+    if(savedScope){
+      restoreView=uiPrefs(savedScope);
+      cutoff.value=/^\d{4}-\d{2}-\d{2}$/.test(restoreView.cutoff||"")?restoreView.cutoff:"2026-12-09";
+    }
     status.textContent=savedScope?"Ready. Authorize the JetRead manifest or open a local backup.":"Sign in to an HQ reviewer account.";
   }
   function refresh(){
     invalidate();
+    const connected=!!savedScope&&ready(),reconnected=connected&&!lastReady;
+    lastReady=connected;if(!connected)batchFresh=false;
     if(launch)launch.hidden=!savedScope;
+    const connectionText=!savedScope?"HQ access required.":!connected?"Connection temporarily unavailable. Your workspace is retained; transfers and actions are disabled until HQ reconnects.":controlBusy?"Checking server state…":!batchFresh?"HQ connected. Refresh batch status before changing migration state.":"HQ connected. Server-side migration state is retained.";
+    if(connection.textContent!==connectionText)connection.textContent=connectionText;
     connect.hidden=!validChallenge;
-    connect.disabled=!savedScope||busy||waiting||batchBusy||controlBusy||verificationBusy;
-    importButton.disabled=!savedScope||busy||waiting||batchBusy||controlBusy||verificationBusy;
-    run.disabled=!savedScope||!manifest||busy||waiting||batchBusy||controlBusy||verificationBusy;
-    save.disabled=!savedScope||!report||busy||batchBusy;
-    cutoff.disabled=busy||waiting||batchBusy||controlBusy||verificationBusy;
+    connect.disabled=!connected||busy||waiting||batchBusy||controlBusy||verificationBusy;
+    importButton.disabled=!connected||busy||waiting||batchBusy||controlBusy||verificationBusy;
+    run.disabled=!connected||!manifest||manifest.month!==cutoff.value.slice(0,7)||busy||waiting||batchBusy||controlBusy||verificationBusy;
+    save.disabled=!connected||!report||busy||batchBusy;
+    cutoff.disabled=!connected||busy||waiting||batchBusy||controlBusy||verificationBusy;
     const available=pipelineState?.state==="configured"?!!pipelineState?.counts?.pending||!!pipelineState?.counts?.leased:!!report?.batch_plan?.counts?.new_candidate;
-    const locked=busy||waiting||batchBusy||controlBusy||verificationBusy;
-    const active=batchState?.state==="active", matches=!active||batchState.cutoff===cutoff.value;
-    canary.disabled=!savedScope||!bridgeActive||!available||locked||!matches||!!batchState?.paused||(active&&batchState.sources>=3);
-    stage.disabled=!savedScope||!bridgeActive||!available||locked||!matches||!active||batchState.paused||!batchState.bulk_enabled;
+    const locked=!connected||busy||waiting||batchBusy||controlBusy||verificationBusy;
+    const active=batchState?.state==="active", safe=connected&&batchFresh, matches=!active||batchState.cutoff===cutoff.value;
+    canary.disabled=!safe||!savedScope||!bridgeActive||!available||locked||!matches||!!batchState?.paused||(active&&batchState.sources>=3);
+    stage.disabled=!safe||!savedScope||!bridgeActive||!available||locked||!matches||!active||batchState.paused||!batchState.bulk_enabled;
     loadBatch.disabled=!savedScope||locked||!cutoff.value;
-    admission.disabled=!savedScope||locked||!active;
+    admission.disabled=!safe||!savedScope||locked||!active;
     admission.textContent=batchState?.paused?"Resume migration admission":"Pause migration admission";
-    unlock.disabled=!savedScope||locked||!active||!batchState.canary_ready||batchState.paused||batchState.bulk_enabled||!matches;
-    cleanup.disabled=!savedScope||locked||!active;
+    unlock.disabled=!safe||!savedScope||locked||!active||!batchState.canary_ready||batchState.paused||batchState.bulk_enabled||!matches;
+    cleanup.disabled=!safe||!savedScope||locked||!active;
     summary.textContent=active?batchState.sources+" source(s) · "+batchState.jobs+" intake jobs · "+batchState.records+"/"+batchState.expected_records+" expected logical records · "+(batchState.paused?"Admission paused":batchState.bulk_enabled?"Bulk unlocked":"Canary limited to 3")+
       (matches?"":" · Batch uses cutoff "+batchState.cutoff)+". "+Object.entries(batchState.job_statuses||{}).map(([k,v])=>v+" "+k).join(" · ")+". Recorded extraction tokens: "+(batchState.recorded_extraction_tokens??0)+" (not total provider usage). Pausing stops new admission; existing AI jobs may finish.":"No active migration batch loaded. Existing documents are not part of cleanup.";
     const configured=pipelineState?.state==="configured";
     pipelineSummary.textContent=configured?Object.entries(pipelineState.counts||{}).map(([k,v])=>v+" "+k).join(" · ")+" · persisted on server":"No persistent work list loaded.";
-    tokenBudget.disabled=locked;raiseBudget.disabled=!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit;
-    fuelContinue.disabled=!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||pipelineState?.items?.some(x=>["pending","leased","failed"].includes(x.state));
-    retryFailed.disabled=!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
+    tokenBudget.disabled=locked;raiseBudget.disabled=!safe||!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit;
+    fuelContinue.disabled=!safe||!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||pipelineState?.items?.some(x=>["pending","leased","failed"].includes(x.state));
+    retryFailed.disabled=!safe||!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
     const exceptions=pipelineState?.attention||[],unack=exceptions.filter(x=>!x.acknowledged_at);
     const newRoots=new Set(unack.map(x=>x.root_id)),heldRoots=new Set(exceptions.filter(x=>x.acknowledged_at&&!newRoots.has(x.root_id)).map(x=>x.root_id));
     attentionSummary.textContent=configured?newRoots.size+" new/changed attention families · "+heldRoots.size+" acknowledged unresolved families":"No attention snapshot loaded.";
-    acknowledge.disabled=!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||!unack.length||!pipelineState.attention_snapshot;
-    attentionList.replaceChildren();
+    acknowledge.disabled=!safe||!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||!unack.length||!pipelineState.attention_snapshot;
+    const nextAttention=JSON.stringify(exceptions);
+    if(nextAttention!==attentionKey){
+      const wasOpen=attentionList.querySelector("details")?.open||false;
+      attentionKey=nextAttention;attentionList.replaceChildren();
     if(exceptions.length){
-      const details=e("details");details.append(e("summary","View "+exceptions.length+" attention job(s)"));
+      const details=e("details");details.open=wasOpen;details.append(e("summary","View "+exceptions.length+" attention job(s)"));
       for(const x of exceptions)details.append(e("p",(x.acknowledged_at?"Acknowledged · ":"Needs acknowledgement · ")+(x.evidence?.filename||x.job_id)+" · "+(x.evidence?.kind||x.evidence?.status||"")+" · "+(x.evidence?.reason||"Inspect in HQ")));
       attentionList.append(details);
-    }
+    }}
     auditButton.disabled=!savedScope||locked||(!configured&&!report?.engineering);
-    verifyButton.disabled=!configured||locked||batchState?.paused;
+    verifyButton.disabled=!safe||!configured||locked||batchState?.paused;
     exportIssues.disabled=!engineeringReport||locked;
     financeButton.disabled=!configured||locked;financeExport.disabled=!financeReport||locked;
     pause.hidden=!batchBusy&&!verificationBusy;pause.disabled=pauseRequested;
-    if(savedScope&&validChallenge&&!autoOpened){autoOpened=true;open()}
+    if(connected&&!autoOpened&&(validChallenge||restoreView?.open)){
+      autoOpened=true;void open();
+    }else if(reconnected&&dialog.open&&!controlBusy&&!busy&&!waiting&&!batchBusy&&!verificationBusy){if(restoreView)void open();else void control("status");}
     if(!savedScope&&dialog.open)dialog.close();
   }
-  function open(){if(!scope())return;invalidate();if(!dialog.open)dialog.showModal();refresh();void control("status")}
+  async function open(){
+    if(!scope())return;invalidate();autoOpened=true;
+    if(!dialog.open)dialog.showModal();
+    savePrefs({open:true,cutoff:cutoff.value});
+    const restore=restoreView,runEpoch=epoch;
+    refresh();
+    if(!ready())return;
+    restoreView=null;
+    const loaded=await control("status");
+    if(epoch!==runEpoch||!dialog.open||!loaded||!pipelineState)return;
+    // Recover only server-backed read-only views. Never restore a bridge
+    // invitation, upload authorization, raw manifest or paid operation.
+    if(restore?.finance)await reconcileFinance();
+    if(epoch===runEpoch&&dialog.open&&restore?.engineering)await engineeringAudit();
+  }
   launch?.addEventListener("click",open);
-  dialog.addEventListener("cancel",ev=>{if(batchBusy||verificationBusy){ev.preventDefault();pauseRequested=true;refresh();}});
+  dialog.addEventListener("cancel",ev=>{if(batchBusy||verificationBusy){ev.preventDefault();pauseRequested=true;refresh();}else savePrefs({open:false});});
   function wire(kind,fields={},timeout=95000){
     if(wirePending)return Promise.reject(Error("Bridge request already active."));
     const bus=document.getElementById("billy-audit-bridge-v3");
@@ -139,13 +188,13 @@
     });
   }
   async function requestManifest(){
-    if(!savedScope||!validChallenge||waiting||busy||batchBusy)return;
+    if(!ready()||!savedScope||!validChallenge||waiting||busy||batchBusy||controlBusy||verificationBusy)return;
     if(!window.confirm("Allow this JetRead invitation to provide metadata and fingerprints to this Billy HQ account? Source uploads require a separate confirmation."))return;
     const currentScope=savedScope;waiting=true;status.textContent="Connecting to the authorized JetRead invitation…";refresh();
     try{
       const data=await wire("get-manifest",{},5000);
       if(!waiting||currentScope!==scope())return;
-      waiting=false;bridgeActive=true;accept(data.manifest);void reconcile();
+      bridgeActive=true;accept(data.manifest);waiting=false;void reconcile();
     }catch(err){
       if(!waiting||currentScope!==scope())return;
       waiting=false;bridgeActive=false;status.textContent=err.message+" Open HQ again from JetRead or use a local manifest for read-only review.";refresh();
@@ -156,7 +205,7 @@
     if(!encoded||new TextEncoder().encode(encoded).byteLength>LIMIT||value?.schema!==PROTOCOL||!Array.isArray(value.records)||value.records.length>500)
       throw Error("Invalid or oversized manifest.");
     manifest=value;report=null;financeReport=null;financeBody.replaceChildren();
-    if(cutoff.value.slice(0,7)!==value.month)cutoff.value=value.month+"-01";
+    if(cutoff.value.slice(0,7)!==value.month){resetMonth();cutoff.value=value.month+"-01";savePrefs({cutoff:cutoff.value,finance:false,engineering:false});}
     status.textContent="Received "+value.records.length+" source records for "+value.month+". Ready for read-only reconciliation.";
     body.replaceChildren();refresh();
   }
@@ -165,13 +214,13 @@
     try{
       const f=file.files?.[0];if(!f||f.size>LIMIT)throw Error("Invalid file or manifest too large.");
       const value=JSON.parse(await f.text());
-      if(!currentScope||currentScope!==scope()||busy||waiting||batchBusy)return;
+      if(!ready()||!currentScope||currentScope!==scope()||busy||waiting||batchBusy||controlBusy||verificationBusy)return;
       bridgeActive=false;accept(value);void reconcile();
     }catch(err){status.textContent=err.message||"Unable to read manifest.";}
     finally{file.value="";refresh();}
   });
   async function reconcile(){
-    if(busy||batchBusy||verificationBusy||!savedScope||!manifest||savedScope!==scope())return;
+    if(!ready()||busy||batchBusy||verificationBusy||controlBusy||!savedScope||!manifest||savedScope!==scope())return;
     const runId=++generation,runScope=savedScope,c=new AbortController();controller=c;busy=true;report=null;body.replaceChildren();
     status.textContent="Checking Billy records and intake jobs…";refresh();
     try{
@@ -247,26 +296,27 @@
     filter.addEventListener("change",show);body.append(filter,list);show();
   }
   async function control(action,token=null){
-    if(!savedScope||controlBusy||savedScope!==scope()||!cutoff.value)return null;
-    const account=savedScope,day=cutoff.value,id=batchState?.batch_id;
+    if(!ready()||!savedScope||controlBusy||savedScope!==scope()||!cutoff.value||(action!=="status"&&!batchFresh))return null;
+    const account=savedScope,day=cutoff.value,id=batchState?.batch_id,runEpoch=epoch;
     controlBusy=true;refresh();
     try{
       const headers=await window.BillyAccounts.sessionHeaders();
-      if(account!==scope())throw Error("Account changed.");
+      if(account!==scope()||runEpoch!==epoch||!ready())throw Error("HQ connection changed.");
       const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/audit-bridge?mode=control",{
         method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({action,month:day.slice(0,7),cutoff:day,batch_id:action==="start"?null:id,preview_token:token}),
         cache:"no-store",signal:AbortSignal.timeout(30000)});
       const result=await res.json();
-      if(account!==scope()||day!==cutoff.value)return null;
+      if(account!==scope()||runEpoch!==epoch||day!==cutoff.value)return null;
       if(!res.ok)throw Error((result.state||result.detail||"Batch control failed.")+(result.blockers?.length?": "+result.blockers.join(", "):""));
-      batchState=result.state==="active"?result:null;
-      if(action==="status"&&batchState){try{await pipelineRequest("status");}catch{}}
+      if(batchState?.batch_id!==result.batch_id&&result.state==="active"){pipelineState=null;financeReport=null;financeBody.replaceChildren();engineeringReport=null;engineBody.replaceChildren();}
+      batchState=result.state==="active"?result:null;batchFresh=true;
+      if(action==="status"&&batchState){try{await pipelineRequest("status");}catch(err){if(runEpoch===epoch){batchFresh=false;status.textContent="Batch loaded; work-list refresh failed: "+err.message;}}}
       if(!batchState){pipelineState=null;financeReport=null;financeBody.replaceChildren();if(action==="rollback"){engineeringReport=null;verificationHistory=[];engineBody.replaceChildren();}}
       if(action==="rollback")status.textContent="Cleanup complete: "+result.sources+" sources, "+result.jobs+" jobs and "+result.records+" unapproved records removed. Earlier records untouched. Source receipt retained.";
       else if(action!=="status")status.textContent=action==="pause"?"New admission paused. Existing AI jobs may finish.":action==="unlock"?"Bulk admission unlocked. Approval remains manual.":"Batch "+action+" confirmed.";
       return result;
-    }catch(err){status.textContent=err.message;return null;}
-    finally{if(account===scope()){controlBusy=false;refresh();}}
+    }catch(err){if(runEpoch===epoch&&account===scope()){batchFresh=false;status.textContent=err.message;}return null;}
+    finally{if(runEpoch===epoch&&account===scope()){controlBusy=false;refresh();}}
   }
   async function unlockBatch(){
     if(!window.confirm("I have inspected the three completed canary source families, including all split and nested documents. Unlock bulk staging? No approvals will be automated."))return;
@@ -287,14 +337,14 @@
   }
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   async function pipelineRequest(action,fields={},signal=null){
-    if(!batchState?.batch_id||savedScope!==scope())throw Error("Batch or account unavailable.");
-    const account=savedScope,id=batchState.batch_id,headers=await window.BillyAccounts.sessionHeaders();
-    if(account!==scope()||id!==batchState?.batch_id)throw Error("Account changed.");
+    if(!ready()||!batchState?.batch_id||savedScope!==scope())throw Error("Batch or HQ connection unavailable.");
+    const account=savedScope,id=batchState.batch_id,runEpoch=epoch,headers=await window.BillyAccounts.sessionHeaders();
+    if(account!==scope()||runEpoch!==epoch||id!==batchState?.batch_id||!ready())throw Error("HQ connection changed.");
     const res=await fetch(window.BILLY_AUTH_CONFIG.apiUrl+"/api/vision/audit-bridge?mode=pipeline",{
       method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({action,batch_id:id,...fields}),cache:"no-store",
       signal:signal?AbortSignal.any([signal,AbortSignal.timeout(60000)]):AbortSignal.timeout(60000)});
     const data=await res.json();
-    if(account!==scope()||id!==batchState?.batch_id)throw Error("Account changed.");
+    if(account!==scope()||runEpoch!==epoch||id!==batchState?.batch_id)throw Error("Account changed.");
     if(!res.ok)throw Error(data.state||data.detail||"Pipeline request failed.");
     if(data.state==="configured"){const previous=pipelineState;pipelineState=data;if(action==="status"&&!batchBusy&&document.activeElement!==tokenBudget&&(!previous||Number(tokenBudget.value)<data.token_limit))tokenBudget.value=String(data.token_limit);refresh();}
     else if(action==="status"&&data.state==="not_configured"){pipelineState=null;refresh();}
@@ -302,44 +352,51 @@
   }
   async function extendFuel(){
     if(fuelContinue.disabled)return;
-    controlBusy=true;refresh();
+    const runEpoch=epoch;controlBusy=true;refresh();
     try{
       const data=await pipelineRequest("fuel_preview");
+      if(runEpoch!==epoch)return;
       if(data.state!=="fuel_preview"){status.textContent=data.state==="no_candidates"?"No additional eligible fuel-release sources.":data.state;return;}
       if(!window.confirm("Append "+data.count+" reviewed fuel-release sources to this paused batch? Existing records and work items will not change. No processing starts until you resume.\n\n"+data.groups.map(g=>g.source_id).join(", ")))return;
       const result=await pipelineRequest("fuel_extend",{reason:data.snapshot});
+      if(runEpoch!==epoch)return;
       if(result.state!=="fuel_extended")throw Error(result.state);
       await pipelineRequest("status");
       status.textContent=result.count+" fuel sources appended. Admission remains paused. Check token threshold and provider balance before resuming.";
-    }catch(err){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}
-    finally{controlBusy=false;refresh();}
+    }catch(err){if(runEpoch===epoch){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}}
+    finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
   }
   async function acknowledgeAttention(){
     const snapshot=pipelineState?.attention_snapshot,rows=(pipelineState?.attention||[]).filter(x=>!x.acknowledged_at);
-    if(!snapshot||!rows.length||!batchState?.paused||!batchState?.bulk_enabled||controlBusy||batchBusy)return;
+    if(!ready()||!batchFresh||!snapshot||!rows.length||!batchState?.paused||!batchState?.bulk_enabled||controlBusy||batchBusy)return;
     const roots=new Set(rows.map(x=>x.root_id)).size;
     const descriptions=rows.map(x=>(x.evidence?.filename||x.job_id)+": "+(x.evidence?.reason||x.evidence?.status)).join("\n");
     if(!window.confirm("Acknowledge "+roots+" unresolved source families so they no longer count against admission? No documents are approved, deleted or retried. New or changed exceptions still count toward the breaker.\n\n"+descriptions))return;
-    controlBusy=true;refresh();
+    const runEpoch=epoch;controlBusy=true;refresh();
     try{
       const data=await pipelineRequest("acknowledge_attention",{reason:snapshot});
+      if(runEpoch!==epoch)return;
       if(data.state!=="configured")throw Error("Acknowledgement not applied: "+data.state+". Refresh and review the current exceptions.");
       status.textContent="Exceptions acknowledged and retained for review. Resume migration admission, then run bulk.";
-    }catch(err){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}
-    finally{controlBusy=false;refresh();}
+    }catch(err){if(runEpoch===epoch){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}}
+    finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
   }
   async function retryPipeline(){
+    if(retryFailed.disabled)return;
     if(!window.confirm("Retry exhausted transfers once? Previously staged files remain deduplicated."))return;
-    try{await pipelineRequest("retry_failed");status.textContent="Failed transfers are eligible for one additional bounded retry cycle. Resume admission if paused.";}catch(err){status.textContent=err.message;}
+    const runEpoch=epoch;controlBusy=true;refresh();
+    try{await pipelineRequest("retry_failed");if(runEpoch===epoch)status.textContent="Failed transfers are eligible for one additional bounded retry cycle. Resume admission if paused.";}catch(err){if(runEpoch===epoch)status.textContent=err.message;}finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
   }
   async function raisePipelineBudget(){
+    if(raiseBudget.disabled)return;
     const n=Number(tokenBudget.value);
     if(!Number.isInteger(n)||n<=pipelineState?.token_limit||n>2000000)return;
     if(!window.confirm("Raise the recorded native extraction token threshold? This is not a provider spending cap."))return;
-    try{await pipelineRequest("budget",{token_limit:n});status.textContent="Recorded token threshold raised. Resume admission if paused.";}catch(err){status.textContent=err.message;}
+    const runEpoch=epoch;controlBusy=true;refresh();
+    try{await pipelineRequest("budget",{token_limit:n});if(runEpoch===epoch)status.textContent="Recorded token threshold raised. Resume admission if paused.";}catch(err){if(runEpoch===epoch)status.textContent=err.message;}finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
   }
   async function batch(max){
-    if(batchBusy||busy||waiting||verificationBusy||!savedScope||savedScope!==scope()||!bridgeActive||(!report?.batch_plan&&!pipelineState))return;
+    if(!ready()||!batchFresh||batchBusy||busy||waiting||verificationBusy||controlBusy||!savedScope||savedScope!==scope()||!bridgeActive||(!report?.batch_plan&&!pipelineState))return;
     if(max>3&&!batchState?.bulk_enabled||batchState?.paused)return;
     const eligible=report?.batch_plan?.groups?.filter(g=>g.disposition==="new_candidate")||[];
     if(!pipelineState&&!eligible.length)return;
@@ -349,7 +406,7 @@
     const account=savedScope,migrationBatch=batchState.batch_id,c=new AbortController();
     controller=c;batchBusy=true;pauseRequested=false;let accepted=0,held=0,problem="",idleSince=Date.now();
     refresh();
-    const alive=()=>!c.signal.aborted&&!pauseRequested&&account===scope()&&migrationBatch===batchState?.batch_id;
+    const alive=()=>ready()&&!c.signal.aborted&&!pauseRequested&&account===scope()&&migrationBatch===batchState?.batch_id;
     try{
       if(!pipelineState){
         const configured=await pipelineRequest("configure",{manifest,token_limit:Number(tokenBudget.value)},c.signal);
@@ -409,6 +466,7 @@
     }catch(err){problem=String(err.message||"Transfer stopped.");}
     finally{
       if(account===scope()&&!c.signal.aborted){
+        if(!ready())problem="HQ connection interrupted. Check server status and explicitly resume when ready.";
         batchBusy=false;controller=null;refresh();
         if(pauseRequested)await control("pause");
         if(manifest)await reconcile();
@@ -460,17 +518,17 @@
   }
   async function reconcileFinance(){
     if(financeButton.disabled)return;
-    const account=scope(),day=cutoff.value;controlBusy=true;financeReport=null;financeBody.replaceChildren();refresh();
+    const account=scope(),day=cutoff.value,runEpoch=epoch;controlBusy=true;refresh();
     try{
       const data=await pipelineRequest("finance_report",manifest?{manifest}:{});
-      if(account!==scope()||day!==cutoff.value)return;
+      if(account!==scope()||runEpoch!==epoch||day!==cutoff.value)return;
       if(data.state!=="finance_report"||data.mode!=="read_only")throw Error("Unexpected reconciliation response.");
-      financeReport=data;renderFinance();status.textContent="Financial reconciliation complete. No uploads, approvals, or paid AI calls.";
-    }catch(err){if(account===scope())status.textContent=err.message;}
-    finally{if(account===scope()){controlBusy=false;refresh();}}
+      financeReport=data;renderFinance();savePrefs({finance:true});status.textContent="Financial reconciliation complete. No uploads, approvals, or paid AI calls.";
+    }catch(err){if(account===scope()&&runEpoch===epoch)status.textContent="Financial refresh failed; previous report retained. "+err.message;}
+    finally{if(account===scope()&&runEpoch===epoch){controlBusy=false;refresh();}}
   }
   function exportFinance(){
-    if(!financeReport||savedScope!==scope())return;
+    if(!ready()||!financeReport||savedScope!==scope())return;
     const url=URL.createObjectURL(new Blob([JSON.stringify(financeReport,null,2)],{type:"application/json"})),a=e("a");
     a.href=url;a.download="billy-financial-reconciliation-"+financeReport.reconciliation.month+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
@@ -503,43 +561,57 @@
     }
     refresh();
   }
-  async function engineeringAudit(){
+  async function engineeringAudit(withinVerification=false){
+    if(!ready()||!savedScope||savedScope!==scope()||(!withinVerification&&(controlBusy||busy||batchBusy||waiting||verificationBusy)))return;
+    const runEpoch=epoch; if(!withinVerification){controlBusy=true;refresh();}
+    try{
     if(!batchState?.batch_id||!pipelineState){engineeringReport=report?.engineering||null;renderEngineering();return;}
-    try{const x=await pipelineRequest("report");engineeringReport=x.engineering;verificationHistory=x.verification_history||[];renderEngineering();}
-    catch(err){status.textContent=err.message;}
+    const x=await pipelineRequest("report");if(runEpoch!==epoch)return;engineeringReport=x.engineering;verificationHistory=x.verification_history||[];renderEngineering();savePrefs({engineering:true});
+    }catch(err){if(runEpoch===epoch)status.textContent=err.message;}
+    finally{if(!withinVerification&&runEpoch===epoch){controlBusy=false;refresh();}}
   }
   async function verifyDisputes(){
-    if(verificationBusy||batchBusy||!pipelineState||batchState?.paused)return;
+    if(!ready()||!batchFresh||verificationBusy||batchBusy||controlBusy||busy||waiting||!pipelineState||batchState?.paused)return;
     if(!window.confirm("Run an independent AI read only for disputed printed fields in uniquely matched, migrated documents? Up to 30 paid calls per batch; no values are overwritten. Previously attempted evidence is not charged again."))return;
-    const account=savedScope,c=new AbortController();controller=c;verificationBusy=true;pauseRequested=false;refresh();
+    const account=savedScope,runEpoch=epoch,c=new AbortController();controller=c;verificationBusy=true;pauseRequested=false;refresh();
     try{
-      await engineeringAudit();
+      await engineeringAudit(true);
       const candidates=(engineeringReport?.matches||[]).filter(m=>m.verification_eligible&&!verificationHistory.some(v=>v.record_id===m.record_id&&v.evidence_key===m.evidence_key));
       let n=0,stopped="";
       for(const m of candidates){
-        if(pauseRequested||c.signal.aborted||account!==scope())break;
+        if(!ready()||pauseRequested||c.signal.aborted||account!==scope())break;
         status.textContent="Blind verification "+(++n)+"/"+candidates.length+" · reading printed evidence only";
         const r=await pipelineRequest("verify",{record_id:m.record_id,source_id:m.source_id},c.signal);
         if(["verification_limit","verification_busy","batch_unavailable","provider_not_configured"].includes(r.state)){stopped=r.state;break;}
         if(r.state==="failed"){stopped="Independent provider failure; stopped to avoid repeated charges.";break;}
       }
-      await engineeringAudit();status.textContent=(stopped?stopped+". ":"")+"Independent comparison refreshed. No document values or approvals changed.";
-    }catch(err){status.textContent=err.message;}
-    finally{if(account===scope()){verificationBusy=false;controller=null;refresh();}}
+      if(runEpoch!==epoch)return;
+      await engineeringAudit(true);if(runEpoch!==epoch)return;status.textContent=(stopped?stopped+". ":"")+"Independent comparison refreshed. No document values or approvals changed.";
+    }catch(err){if(runEpoch===epoch)status.textContent=err.message;}
+    finally{if(runEpoch===epoch&&account===scope()){verificationBusy=false;controller=null;refresh();}}
   }
   function exportEngineering(){
-    if(!engineeringReport||savedScope!==scope())return;
+    if(!ready()||!engineeringReport||savedScope!==scope())return;
     const data={schema:"billy-audit-regression-candidates/1",month:cutoff.value.slice(0,7),validation:"unconfirmed_engineering_candidates",engineering:engineeringReport,verification_history:verificationHistory};
     const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"})),a=e("a");
     a.href=url;a.download="billy-regression-candidates-"+data.month+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
   function exportReport(){
-    if(!report||savedScope!==scope())return;
+    if(!ready()||!report||savedScope!==scope())return;
     const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"})),a=e("a");
     a.href=url;a.download="billy-audit-preflight-"+report.month+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
-  for(const name of ["billy:engine-updated","billy:account-updated","billy:session-updated"])window.addEventListener(name,refresh);
+  for(const name of ["billy:engine-updated","billy:account-ready","billy:account-updated","billy:session-updated"])window.addEventListener(name,refresh);
   // Also catch account/role or engine transitions even if no UI event fires.
-  const timer=setInterval(refresh,1500),poll=setInterval(()=>{if(dialog.open&&batchState&&!busy&&!waiting&&!batchBusy&&!controlBusy&&!verificationBusy)void control("status");},15000);window.addEventListener("pagehide",()=>{clearInterval(timer);clearInterval(poll);controller?.abort();wirePending?.reject(Error("Page closed."));clearTimeout(waitingTimer);});
+  let timer,poll;
+  function startTimers(){
+    clearInterval(timer);clearInterval(poll);
+    timer=setInterval(refresh,1500);
+    poll=setInterval(()=>{if(dialog.open&&ready()&&!busy&&!waiting&&!batchBusy&&!controlBusy&&!verificationBusy)void control("status");},15000);
+  }
+  startTimers();
+  window.addEventListener("pagehide",()=>{clearInterval(timer);clearInterval(poll);controller?.abort();wirePending?.reject(Error("Page closed."));clearTimeout(waitingTimer);});
+  window.addEventListener("pageshow",event=>{if(event.persisted){startTimers();refresh();if(dialog.open&&ready())void control("status");}});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){refresh();if(dialog.open&&ready()&&!controlBusy&&!busy&&!waiting&&!batchBusy&&!verificationBusy)void control("status");}});
   refresh();
 })();
