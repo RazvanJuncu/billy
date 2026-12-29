@@ -6,7 +6,7 @@ const backend=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-v
 const block=backend.split("// BEGIN DECEMBER INTAKE")[1].split("// END DECEMBER INTAKE")[0];
 const {createIntakeHandler,canReviewIntake,createIntakeWorker}=vm.runInNewContext(
   block+"\n;({createIntakeHandler,canReviewIntake,createIntakeWorker})",
-  {File,FormData,Request,Response,Uint8Array,atob,Date});
+  {File,FormData,Request,Response,Uint8Array,atob,Date,URL});
 const mimeSource=backend.match(/^const MIME = new Map\(.*$/m)[0];
 const mimeFunction=backend.slice(backend.indexOf("function mimeOf(name,bytes){"),backend.indexOf("function b64(bytes)"));
 const mimeOf=vm.runInNewContext(mimeSource+"\n"+mimeFunction+"\n;mimeOf");
@@ -984,4 +984,40 @@ test("Standalone multi-page reprocess requires a fresh complete single-document 
   assert.equal(await verify(pdf,job,{review_metadata:{classification:{status:"uncertain",multiple_documents_visible:false}}},bytes,map),false);
   assert.equal(await verify(pdf,job,{review_metadata:{classification:{status:"confident",multiple_documents_visible:true}}},bytes,map),false);
   assert.equal(called,1);
+});
+
+test("Intake listing covers hundreds of jobs, preserves scope, and chunks archive checks",async()=>{
+  const ready=Array.from({length:270},(_,i)=>({id:i.toString(16).padStart(8,"0")+"-aaaa-4aaa-8aaa-aaaaaaaaaaaa",status:"ready",organization_id:A.organization_id,created_by:A.user_id,source_sha256:"a".repeat(64),nested_parent_id:null}));
+  const calls=[];
+  const handler=createIntakeHandler({maxBytes:1024,json:(data,status=200)=>Response.json(data,{status}),error:(detail,status)=>Response.json({detail},{status}),
+    database:async(p,method,table,q)=>{
+      calls.push({p,method,table,q});
+      assert.equal(method,"GET");assert.equal(q.organization_id,"eq."+A.organization_id);
+      if(table==="document_records"){
+        assert.ok(q.id.split(",").length<=100);
+        return [];
+      }
+      assert.equal(table,"billy_intake_jobs");assert.ok(!q.select.includes("source_b64"));
+      assert.equal(q.order,"created_at.asc,id.asc");
+      if(p.role==="operator")assert.equal(q.created_by,"eq."+A.user_id);
+      return ready.slice(Number(q.offset),Number(q.offset)+Number(q.limit));
+    }});
+  const first=await (await handler(new Request("https://billy.internal/intake"),HQ)).json();
+  assert.equal(first.jobs.length,250);assert.equal(first.has_more,true);assert.equal(first.next_offset,250);
+  const last=await (await handler(new Request("https://billy.internal/intake?offset=250"),HQ)).json();
+  assert.equal(last.jobs.length,20);assert.equal(last.has_more,false);assert.equal(last.next_offset,null);
+  assert.equal(new Set([...first.jobs,...last.jobs].map(j=>j.id)).size,270);
+  assert.equal((await handler(new Request("https://billy.internal/intake?offset=-1"),HQ)).status,400);
+  const pilot=await (await handler(new Request("https://billy.internal/intake"),A)).json();
+  assert.equal(pilot.can_review,false);assert.equal(calls.filter(c=>c.table==="document_records").length,4);
+});
+test("HQ queue consumes pages, deduplicates jobs, and never claims a truncated response is complete",async()=>{
+  const source=fs.readFileSync(path.join(__dirname,"../site/hq-pending.js"),"utf8");
+  const load=vm.runInNewContext(source.slice(source.indexOf("  async function loadQueue("),source.indexOf("  const el="))+"\n;loadQueue",{Map});
+  const calls=[],jobs=Array.from({length:154},(_,i)=>({id:String(i),status:i<140?"ready":i===140?"queued":"needs_type"}));
+  const loaded=await load(async q=>{calls.push(q);return q?{can_review:true,jobs:jobs.slice(99),has_more:false}:{can_review:true,jobs:jobs.slice(0,100),has_more:true,next_offset:100};},()=>true);
+  assert.equal(loaded.jobs.length,154);assert.equal(loaded.complete,true);assert.deepEqual(calls,["","?offset=100"]);
+  const partial=await load(async()=>({can_review:true,jobs:jobs.slice(0,100),has_more:true}),()=>true);
+  assert.equal(partial.complete,false);assert.equal(partial.jobs.length,100);
+  assert.equal(await load(async()=>({can_review:true,jobs,has_more:false}),()=>false),null);
 });

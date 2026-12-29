@@ -65,10 +65,12 @@ function mount(opts={}){
     BILLY_AUTH_CONFIG:{apiUrl:"https://synthetic.supabase.co/functions/v1/billy-vision"},
     addEventListener:(event,fn)=>handlers.set(event,fn),
   };
+  if(opts.index)win.BillyDocumentsIndex=opts.index;
   const fetch=async(url,config={})=>{
     calls.push({url,method:config.method||"GET"});
     if(url.includes("/api/vision/records")){
       const offset=Number(new URL(url).searchParams.get("offset")||"0");
+      if(opts.failOffset===offset)return {ok:false};
       const page=recordList.slice(offset,offset+50);
       const hasMore=offset+50<recordList.length;
       return {ok:true,json:async()=>({records:page,has_more:hasMore,next_offset:hasMore?offset+50:null})};
@@ -139,4 +141,26 @@ test("Cloud history appends older pages without replacing the newest 50",async()
   assert.equal(navigation,undefined);
   assert.equal(app.element("simpleDocumentsList").children.filter(c=>
     c.className==="simple-document-row").length,55);
+});
+
+test("Archive automatically loads all 209 records and reports partial until the last page",async()=>{
+  const records=Array.from({length:209},(_,i)=>({id:String(i),state:i<69?"approved":"extracted",created_at:"2026-12-29T12:00:00Z",created_by:"test"}));
+  const loaded=new Map(),statuses=[];
+  const index={
+    start(){loaded.clear();},label(record){return record.id;},tag(row,record){row.record=record;},
+    end(list,append,status){for(const row of list.children)if(row.record)loaded.set(row.record.id,row.record);statuses.push(status);},
+    setArchiveStatus(status){statuses.push(status);}
+  };
+  const app=mount({cloud:true,userId:"test",records,index});
+  app.win.BillySimple.showScreen("uploaded");
+  for(let i=0;i<30;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(loaded.size,209);
+  assert.deepEqual(statuses,["partial","partial","partial","partial","complete"]);
+  assert.deepEqual(app.calls.filter(c=>c.url?.includes("/api/vision/records")).map(c=>Number(new URL(c.url).searchParams.get("offset"))),[0,50,100,150,200]);
+  assert.ok(app.calls.every(c=>c.method==="GET"));
+  const broken=mount({cloud:true,userId:"test",records,index,failOffset:100});
+  statuses.length=0;broken.win.BillySimple.showScreen("uploaded");
+  for(let i=0;i<30;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(loaded.size,100);assert.equal(statuses.at(-1),"partial");
+  assert.match(broken.element("simpleDocumentsIntro").textContent,/Older records could not be loaded/);
 });

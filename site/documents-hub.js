@@ -41,7 +41,7 @@
     }
     return svg;
   }
-  let root=null,heading=null,help=null,attentionSlot=null,processingSlot=null;
+  let root=null,heading=null,help=null,attentionSlot=null,processingSlot=null,archiveSummary=null;
   function mount(list,toolbar){
     if(root?.isConnected)return;
     heading=list.parentElement?.querySelector(".simple-heading")||null;
@@ -54,12 +54,35 @@
       heading.before(headingRow);
       processingSlot=make("div","billy-hub-processing-slot");processingSlot.hidden=true;
       headingRow.append(heading,processingSlot,attentionSlot);
+      archiveSummary=make("div","billy-archive-summary");
+      archiveSummary.setAttribute("role","status");headingRow.after(archiveSummary);
     }
     root=make("div","billy-hub-content");
     toolbar.before(root);
   }
+  function renderArchiveSummary(state){
+    if(!archiveSummary)return;
+    const records=state.records.map(row=>row.__billyRecord).filter(Boolean);
+    const counts=window.BillyDocumentsIndex?.ledgerCounts?.(records);
+    archiveSummary.replaceChildren();
+    if(!counts)return;
+    const copy=make("div","billy-archive-summary-copy");
+    const status=state.archiveStatus;
+    if(status==="loading"||status==="unavailable"){
+      copy.append(make("strong","",status==="loading"?"Loading cloud inventory…":"Cloud inventory unavailable"));
+    }else{
+      copy.append(make("strong","",counts.total+" "+(status==="complete"?"cloud records":"cloud records loaded · partial")));
+      copy.append(make("span","",counts.approved+" approved · "+counts.extracted+" awaiting approval"+(counts.other?" · "+counts.other+" other":"")));
+      if(state.loadedAt)copy.append(make("small","", "As of "+new Date(state.loadedAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"})));
+    }
+    const refresh=make("button","simple-secondary-action","Refresh inventory");refresh.type="button";
+    refresh.disabled=status==="loading"||state.deleting;
+    refresh.addEventListener("click",()=>{state.reload?.();void window.BillyHQ?.refresh?.();void window.BillyBackground?.refresh?.();});
+    archiveSummary.append(copy,refresh);
+  }
   function header(state,navigate){
     if(!heading)return;
+    renderArchiveSummary(state);
     const title=state.aircraft|| (state.mode==="Home"?"Uploaded Documents":state.mode);
     const label=make("span","billy-hub-title",title);
     heading.replaceChildren();
@@ -76,11 +99,11 @@
       const attention=make("button","billy-hub-attention");
       attention.type="button";
       attention.setAttribute("aria-label",
-        "Needs attention: "+count+" document"+(count===1?"":"s")+" to organize");
+        "Organization: "+count+" approved document"+(count===1?"":"s")+" to organize");
       attention.append(make("span","billy-hub-attention-icon","!"));
       const copy=make("span","billy-hub-attention-copy");
-      copy.append(make("strong","","Needs attention"),
-        make("span","",count+" document"+(count===1?"":"s")+" to organize"));
+      copy.append(make("strong","","Organization"),
+        make("span","",count+" approved to organize"));
       attention.append(copy,make("span","billy-hub-attention-count",String(count)));
       attention.addEventListener("click",()=>navigate("Attention"));
       attentionSlot.append(attention);

@@ -56,9 +56,11 @@
     bubbleHost=host;
     if(inspecting&&host.contains?.(document.querySelector(".billy-background-detail")))return;
     const items=window.BillyAccounts?.active?.()?activeJobs():[];
+    const hqVisible=window.BillyApp?.supportsHQReview?.()===true&&window.BillyAccounts?.active?.();
+    const hqState=hqVisible?window.BillyHQ?.status?.():"complete";
     if(!items.some(i=>i.key===selectedBubble)&&selectedBubble!=="overflow")selectedBubble=null;
     if(items.length<=3&&selectedBubble==="overflow")selectedBubble=null;
-    host.replaceChildren();host.hidden=!items.length||!visible()||document.getElementById("simpleUploaded")?.dataset.billyDocView!=="Home";
+    host.replaceChildren();host.hidden=(!items.length&&!hqVisible)||!visible()||document.getElementById("simpleUploaded")?.dataset.billyDocView!=="Home";
     if(host.hidden)return;
     const strip=el("div",null,"billy-processing-strip");
     const toggle=key=>{releasePreview();selectedBubble=selectedBubble===key?null:key;renderBubbles(host);};
@@ -75,13 +77,22 @@
       b.setAttribute("aria-label","Show "+(items.length-3)+" more documents");b.setAttribute("aria-expanded",String(selectedBubble==="overflow"));
       b.addEventListener("click",()=>toggle("overflow"));strip.append(b);
     }
+    const queue=window.BillyHQ?.queueSummary?.(window.BillyHQ?.bubbleJobs?.()||[]);
+    if(hqVisible&&queue){
+      const recap=el("div",null,"billy-processing-summary");
+      const label=hqState==="complete"?queue.active.length+" intake jobs":hqState==="partial"?queue.active.length+"+ intake jobs (partial)":hqState==="stale"?"Intake status unavailable":"Loading intake jobs…";
+      recap.append(el("strong",label));
+      if(hqState==="complete"||hqState==="partial")recap.append(el("span",queue.review+" ready · "+queue.working+" processing/queued · "+queue.attention+" attention"+(queue.archive?" · "+queue.archive+" archiving":"")));
+      host.append(recap);
+    }
     host.append(strip);
     if(!selectedBubble)return;
     const panel=el("div",null,"billy-processing-popover");panel.setAttribute("role","region");panel.setAttribute("aria-label","Background processing details");
     const top=el("div",null,"billy-processing-popover-head");
     const close=button("×",()=>{releasePreview();selectedBubble=null;renderBubbles(host);void refresh();});
     close.className="billy-processing-close";close.setAttribute("aria-label","Close pending documents");
-    top.append(el("strong","Pending documents"),close);panel.append(top);
+    top.append(el("strong","Pending jobs · "+items.length+" shown"),close);panel.append(top);
+    panel.append(el("p","Ready jobs may already have extracted records in the archive. These are work items, not additional documents.","billy-processing-note"));
     for(const item of selectedBubble==="overflow"?items:items.filter(i=>i.key===selectedBubble)){
       const row=el("div",null,"billy-processing-preview");row.dataset.status=item.status;
       if(item.kind==="intake")row.classList.add("billy-processing-intake");

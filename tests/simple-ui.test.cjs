@@ -78,7 +78,7 @@ test("UI only shows actionable steps, with persistent Gemini data but no company
   assert.match(flow,/action.disabled = !ready/);
   assert.match(html,/Upload to company Excel/);
   assert.match(html,/Not connected/);
-  assert.match(flow,/Some older records contain only extracted fields/);
+  assert.match(flow,/Extracted dates and amounts are not approved/);
   assert.match(flow,/api\/vision\/records/);
   assert.match(flow,/sessionFiles/);
   assert.match(app,/window.BillyApp/);
@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.14-pos-treatment/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.15-inventory/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -237,7 +237,7 @@ test("Uploaded Documents defaults to a visual hub with no recent documents",()=>
   assert.match(css,/#simpleUploaded\[data-billy-doc-view="Home"\] #simpleDocumentsList/);
   assert.match(hub,/if\(state.mode==="Home"\)/);
   assert.match(hub,/if\(state.mode!=="Aircraft"\)return/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.6-jar-lid/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.7-inventory/);
 });
 test("Fleet is explicitly registered; no OCR-constructed aircraft cards",()=>{
   const hub=read("site/documents-hub.js");
@@ -271,7 +271,7 @@ test("Uploaded Documents has neutral headings and only one proper back chevron",
   assert.match(hub,/Airports:\["M20 10c0 5/);
   assert.match(hub,/Vendors:\["M20\.6 13\.1/);
   assert.match(hub,/All:\["M8 3h11/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.6-jar-lid/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.7-inventory/);
 });
 
 test("Homepage retains a four-zone hierarchy: greeting, Financial, New, Uploaded",()=>{
@@ -349,7 +349,7 @@ test("Flight grouping uses explicit identifiers and cannot infer flights from up
   assert.ok(source.includes('flight?.key||family.root.__billyDocument.flight?.referenceKey||"__unlinked__"'));
   assert.ok(source.includes("Flight number known · Flight link unconfirmed"));
   assert.ok(source.includes('key==="__unlinked__"?"Unassigned"'));
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.14-pos-treatment/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.15-inventory/);
 
   const root={__billyRecordId:"root",__billyParentId:null};
   const slip={__billyRecordId:"slip",__billyParentId:"root"};
@@ -378,12 +378,12 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
   assert.match(css,/body\[data-billy-screen\] \.studio-header\{[\s\S]*?padding:0 max\(24px,5vw\)!important/);
   assert.match(css,/body\[data-billy-screen="home"\] \.billy-artonomy-credit\{[\s\S]*?left:max\(24px,5vw\)/);
   assert.doesNotMatch(css,/\.billy-artonomy-credit\{[\s\S]*?position:static/);
-  assert.match(html,/simple\.css\?v=2\.5\.13-linked-documents/);
+  assert.match(html,/simple\.css\?v=2\.5\.14-inventory/);
 });
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
-  assert.match(html,/documents-hub\.js\?v=1\.5\.6-jar-lid/);
+  assert.match(html,/documents-hub\.js\?v=1\.5\.7-inventory/);
   const cache=sw.match(/billydpi-orbit-v(\d+)-/);
   assert.ok(cache&&Number(cache[1])>=162);
 });
@@ -397,7 +397,7 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="3"\],[\s\S]*?\.billy-hub-grid\[data-count="6"\]\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
-  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.13-linked-documents/);
+  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.14-inventory/);
 });
 
 
@@ -539,7 +539,7 @@ test("Archive retains category groups, lazy month rendering and cumulative pagin
   assert.match(index,/group.key===current/);
   assert.match(index,/\[\.\.\.state.records,\.\.\.incoming\]/);
   assert.match(flow,/renderUploaded\(result.next_offset,true\)/);
-  assert.match(flow,/end\(list,append\)/);
+  assert.match(flow,/end\(list,append,result\.has_more/);
 });
 
 test("Fleet photographs preserve aspect ratio and original aircraft framing",()=>{
@@ -711,4 +711,19 @@ test("Approved organization date moves the archive month without pretending the 
  assert.equal(row.reviewed_data.issue_date,undefined);
  assert.match(read("site/simple.js"),/"Uploaded "/);
  assert.match(read("site/document-preview.js"),/Date \(operator supplied\)/);
+});
+
+test("Pending timeline uses provisional extracted dates without rewriting approved archive semantics",()=>{
+  const context={window:{},Date,Map,Set,Intl};
+  require("node:vm").runInNewContext(read("site/documents-index.js"),context);
+  const api=context.window.BillyDocumentsIndex;
+  const row={id:"p",state:"extracted",document_type:"fuel_release",created_at:"2026-12-29T10:00:00Z",extracted_data:{delivery_date:"2026-12-08",issue_date:"2026-12-09"},review_metadata:{classification:{profile:"fuel_release"}}};
+  assert.equal(api.archiveDate(row),"2026-12-29");assert.equal(api.documentDate(row),"");
+  assert.equal(api.timelineDate(row),"2026-12-08");assert.equal(api.info(row).archiveDate,"2026-12-08");
+  assert.match(api.dateLabel(row),/^Extracted date \(unverified\)/);
+  assert.equal(api.recordStatus(row),"Awaiting approval");
+  row.review_metadata.normalization={extracted:{fields:{delivery_date:{status:"ambiguous"}}}};
+  assert.equal(api.timelineDate(row),"2026-12-29");assert.match(api.dateLabel(row),/^Uploaded /);
+  const counts=api.ledgerCounts([{id:"a",state:"approved"},row,row,{id:"b",state:"extracted"}]);
+  assert.equal(counts.total,3);assert.equal(counts.approved,1);assert.equal(counts.extracted,2);
 });

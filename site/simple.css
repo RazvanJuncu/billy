@@ -1716,3 +1716,17 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 .billy-preview-linked-card .billy-preview-financial-copy{min-width:0;overflow-wrap:anywhere}
 .billy-preview-linked-card .billy-preview-financial-actions{display:flex;flex-wrap:wrap;gap:7px}
 .billy-preview-linked-go{flex:1}
+
+/* Inventory and job counts describe different populations. Keep them legible at
+   narrow widths and keep unapproved dates/statuses visually distinct. */
+.billy-archive-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 16px;padding:12px 14px;border:1px solid #ffffff14;border-radius:12px;background:#191b1d}
+.billy-archive-summary-copy{display:flex;align-items:baseline;gap:8px 14px;flex-wrap:wrap;color:#b8bdc1;font-size:12px}
+.billy-archive-summary-copy strong{font-size:15px;color:#f2f3f4}
+.billy-archive-summary-copy small{color:#999fa4;font-size:11px}
+.billy-processing-summary{display:grid;gap:3px;margin-bottom:6px;color:#c1c5c8;font-size:11px;line-height:1.35}
+.billy-processing-summary strong{font-size:12px;color:#ebedef}
+.billy-processing-note{font-size:11px;color:#b8bdc1;line-height:1.4;margin:6px 0}
+#simpleUploaded .simple-document-status[data-state="extracted"]{color:#e1c390}
+#simpleUploaded .simple-document-status[data-state="approved"]{color:#9bcfba}
+#simpleUploaded .simple-document-status{white-space:normal;text-align:right}
+@media(max-width:720px){#simpleUploaded .simple-document-status{text-align:left}.billy-archive-summary-copy{display:grid;gap:3px}.billy-processing-summary{max-width:210px}}
