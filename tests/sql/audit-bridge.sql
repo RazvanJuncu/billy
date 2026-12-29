@@ -320,7 +320,7 @@ end $$;
 reset role;
 
 -- Reviewed overlap continuation uses the same original manifest and cutoff.
-\ir ../../supabase/pending-migrations/audit_reviewed_overlap.sql
+\ir ../../supabase/migrations/20261229103123_audit_reviewed_overlap.sql
 insert into public.organizations values ('20000000-0000-0000-0000-000000000003');
 insert into public.organization_memberships values
  ('20000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000001','owner'),
