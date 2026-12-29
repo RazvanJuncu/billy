@@ -202,7 +202,7 @@ test("Uploaded Documents has distinct monochrome icons for all service categorie
   assert.match(index,/header\.append\(serviceIcon\(key\)\)/);
   assert.match(index,/button\.prepend\(serviceIcon\(icon\)\)/);
   assert.match(css,/\.billy-service-icon/);
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.15-inventory/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.16-motion/);
 });
 
 test("Uploaded archive opens a saved-document preview instead of downloading JSON",()=>{
@@ -237,7 +237,7 @@ test("Uploaded Documents defaults to a visual hub with no recent documents",()=>
   assert.match(css,/#simpleUploaded\[data-billy-doc-view="Home"\] #simpleDocumentsList/);
   assert.match(hub,/if\(state.mode==="Home"\)/);
   assert.match(hub,/if\(state.mode!=="Aircraft"\)return/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.9-controls/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.10-motion/);
 });
 test("Fleet is explicitly registered; no OCR-constructed aircraft cards",()=>{
   const hub=read("site/documents-hub.js");
@@ -271,7 +271,7 @@ test("Uploaded Documents has neutral headings and only one proper back chevron",
   assert.match(hub,/Airports:\["M20 10c0 5/);
   assert.match(hub,/Vendors:\["M20\.6 13\.1/);
   assert.match(hub,/All:\["M8 3h11/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.9-controls/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.10-motion/);
 });
 
 test("Homepage retains a four-zone hierarchy: greeting, Financial, New, Uploaded",()=>{
@@ -349,7 +349,7 @@ test("Flight grouping uses explicit identifiers and cannot infer flights from up
   assert.ok(source.includes('flight?.key||family.root.__billyDocument.flight?.referenceKey||"__unlinked__"'));
   assert.ok(source.includes("Flight number known · Flight link unconfirmed"));
   assert.ok(source.includes('key==="__unlinked__"?"Unassigned"'));
-  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.15-inventory/);
+  assert.match(read("site/index.html"),/documents-index\.js\?v=2\.3\.16-motion/);
 
   const root={__billyRecordId:"root",__billyParentId:null};
   const slip={__billyRecordId:"slip",__billyParentId:"root"};
@@ -378,12 +378,12 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
   assert.match(css,/body\[data-billy-screen\] \.studio-header\{[\s\S]*?padding:0 max\(24px,5vw\)!important/);
   assert.match(css,/body\[data-billy-screen="home"\] \.billy-artonomy-credit\{[\s\S]*?left:max\(24px,5vw\)/);
   assert.doesNotMatch(css,/\.billy-artonomy-credit\{[\s\S]*?position:static/);
-  assert.match(html,/simple\.css\?v=2\.5\.17-controls/);
+  assert.match(html,/simple\.css\?v=2\.5\.18-motion/);
 });
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
-  assert.match(html,/documents-hub\.js\?v=1\.5\.9-controls/);
+  assert.match(html,/documents-hub\.js\?v=1\.5\.10-motion/);
   const cache=sw.match(/billydpi-orbit-v(\d+)-/);
   assert.ok(cache&&Number(cache[1])>=162);
 });
@@ -397,7 +397,7 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="3"\],[\s\S]*?\.billy-hub-grid\[data-count="6"\]\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
-  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.17-controls/);
+  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.18-motion/);
 });
 
 
@@ -734,4 +734,46 @@ test("Category navigation preserves the original circular icon grid on desktop a
   assert.match(css,/\.billy-hub-app\{display:flex;flex-direction:column/);
   assert.match(css,/\.billy-hub-circle\{width:83px;height:83px\}/);
   assert.doesNotMatch(css,/#simpleUploaded\[data-billy-doc-view="Home"\] \.billy-hub-(?:grid|app|circle|symbol|label)/);
+});
+
+test("Original hub entrance animation is not restarted by archive pages or live counts",()=>{
+  const vm=require("node:vm");
+  class Node {
+    constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.hidden=false;this.attrs={};this.className="";this.classList={add:c=>{this.className+=" "+c;}};this.listeners={};this.isConnected=true;}
+    get childElementCount(){return this.children.length;}
+    append(...nodes){for(const node of nodes){node.remove();node.parentElement=this;this.children.push(node);}}
+    remove(){if(this.parentElement){const siblings=this.parentElement.children;siblings.splice(siblings.indexOf(this),1);this.parentElement=null;}}
+    replaceChildren(...nodes){for(const n of this.children.slice())n.remove();this.append(...nodes);}
+    before(node){node.remove();const p=this.parentElement;p.children.splice(p.children.indexOf(this),0,node);node.parentElement=p;}
+    after(node){node.remove();const p=this.parentElement;p.children.splice(p.children.indexOf(this)+1,0,node);node.parentElement=p;}
+    setAttribute(k,v){this.attrs[k]=v;}
+    addEventListener(k,v){this.listeners[k]=v;}
+    querySelector(selector){return this.all().find(n=>selector.startsWith(".")&&n.className.split(" ").includes(selector.slice(1)))||null;}
+    all(){return [this,...this.children.flatMap(n=>n.all())];}
+    closest(){return section;}
+  }
+  const section=new Node("section"),heading=new Node("h1"),list=new Node("div"),toolbar=new Node("div");
+  heading.className="simple-heading";section.append(heading,toolbar,list);
+  let calls=0,count=50;const window={BillyDocumentsIndex:{ledgerCounts:()=>({total:count,approved:10,extracted:count-10,other:0})},BillyBackground:{renderBubbles:host=>{calls++;host.replaceChildren(new Node("button"));}},BillyOrganizer:{count:()=>0}};
+  const document={createElement:t=>new Node(t),createElementNS:(_,t)=>new Node(t)};
+  vm.runInNewContext(read("site/documents-hub.js"),{window,document,Date});
+  const hub=window.BillyDocumentsHub,nav=[];
+  hub.mount(list,toolbar);const state={mode:"Home",records:[],archiveStatus:"partial"};
+  const navigate=m=>nav.push(m);
+  hub.render(state,navigate);
+  const grid=section.querySelector(".billy-hub-grid"),first=grid.children[0];
+  assert.equal(grid.children.length,6);assert.equal(calls,1);
+  count=100;hub.render(state,navigate);state.archiveStatus="complete";count=209;hub.render(state,navigate);
+  assert.equal(section.querySelector(".billy-hub-grid"),grid);assert.equal(grid.children[0],first);assert.equal(calls,1);
+  assert.equal(section.querySelector(".billy-archive-summary-copy").children[0].textContent,"209 cloud records");
+  first.listeners.click();assert.deepEqual(nav,["All"]);
+  hub.render({...state,mode:"All"},navigate);hub.render(state,navigate);
+  assert.notEqual(section.querySelector(".billy-hub-grid"),grid);assert.equal(calls,2);
+  const returned=section.querySelector(".billy-hub-grid");hub.resetHome();hub.render(state,navigate);
+  assert.notEqual(section.querySelector(".billy-hub-grid"),returned);
+  const css=read("site/simple.css");
+  assert.match(css,/animation:billy-hub-appear \.28s ease both/);
+  assert.match(css,/transform:translateY\(-3px\) scale\(1\.045\)/);
+  assert.match(css,/transform \.25s cubic-bezier\(\.2,\.8,\.2,1\)/);
+  assert.doesNotMatch(css,/#simpleUploaded\[data-billy-doc-view="Home"\]\{justify-content:/);
 });

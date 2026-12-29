@@ -733,7 +733,7 @@
     state.flightOptions=null;
     // Opening the archive always starts at the hub, not the last drill-down.
     install(list);
-    if(preserveView)refresh();else navigate("Home");
+    if(preserveView)refresh();else{window.BillyDocumentsHub?.resetHome?.();navigate("Home");}
   }
   function refreshOrganization(id,overrides){
     for(const row of state.records){

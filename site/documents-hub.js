@@ -41,7 +41,7 @@
     }
     return svg;
   }
-  let root=null,heading=null,help=null,attentionSlot=null,processingSlot=null,archiveSummary=null;
+  let root=null,heading=null,help=null,attentionSlot=null,processingSlot=null,archiveSummary=null,homeGrid=null;
   function mount(list,toolbar){
     if(root?.isConnected)return;
     heading=list.parentElement?.querySelector(".simple-heading")||null;
@@ -80,7 +80,7 @@
     refresh.addEventListener("click",()=>{state.reload?.();void window.BillyHQ?.refresh?.();void window.BillyBackground?.refresh?.();});
     archiveSummary.append(copy,refresh);
   }
-  function header(state,navigate){
+  function header(state,navigate,stableHome=false){
     if(!heading)return;
     renderArchiveSummary(state);
     const title=state.aircraft|| (state.mode==="Home"?"Uploaded Documents":state.mode);
@@ -109,7 +109,12 @@
       attentionSlot.append(attention);
     }
     if(attentionSlot)attentionSlot.hidden=!attentionSlot.childElementCount;
-    if(processingSlot){processingSlot.hidden=state.mode!=="Home";if(state.mode==="Home")window.BillyBackground?.renderBubbles?.(processingSlot);else processingSlot.replaceChildren();}
+    if(processingSlot){
+      if(state.mode!=="Home"){processingSlot.hidden=true;processingSlot.replaceChildren();}
+      else if(!stableHome||processingSlot.hidden||!processingSlot.childElementCount){
+        processingSlot.hidden=false;window.BillyBackground?.renderBubbles?.(processingSlot);
+      }
+    }
   }
   function photoBlock(aircraft,hero=false){
     const photo=make("div",hero?"billy-fleet-hero-image":"billy-fleet-photo");
@@ -129,7 +134,12 @@
     if(!root?.isConnected)return;
     const section=root.closest("#simpleUploaded");
     if(section)section.dataset.billyDocView=state.mode==="Aircraft"&&state.aircraft?"AircraftDetail":state.mode;
-    header(state,navigate);
+    const stableHome=state.mode==="Home"&&homeGrid?.parentElement===root;
+    header(state,navigate,stableHome);
+    // The historic entrance animation belongs to navigation, not archive pagination.
+    // Keep the original bubble DOM (and hover/focus state) while live counts refresh.
+    if(stableHome)return;
+    homeGrid=null;
     root.replaceChildren();
     if(state.mode==="Home"){
       const grid=make("div","billy-hub-grid");
@@ -144,7 +154,7 @@
       }
       // Layout follows visible bubble count. Needs attention is a separate header action.
       grid.dataset.count=String(grid.childElementCount);
-      root.append(grid);
+      root.append(grid);homeGrid=grid;
       return;
     }
     if(state.mode==="Attention"){
@@ -189,5 +199,6 @@
     text.append(make("strong","",aircraft.registration),make("span","",aircraft.model));
     hero.append(text);root.append(hero);
   }
-  window.BillyDocumentsHub={fleet,mount,render,icon};
+  function resetHome(){homeGrid=null;}
+  window.BillyDocumentsHub={fleet,mount,render,icon,resetHome};
 })();
