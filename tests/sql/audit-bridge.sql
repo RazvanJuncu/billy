@@ -318,3 +318,57 @@ begin
  if result->>'state'<>'configured' then raise exception 'concurrent claim fixture failed';end if;
 end $$;
 reset role;
+
+-- Reviewed overlap continuation uses the same original manifest and cutoff.
+\ir ../../supabase/pending-migrations/audit_reviewed_overlap.sql
+insert into public.organizations values ('20000000-0000-0000-0000-000000000003');
+insert into public.organization_memberships values
+ ('20000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000001','owner'),
+ ('20000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000002','reviewer');
+set role service_role;
+do $$
+declare org uuid:='20000000-0000-0000-0000-000000000003'; usr uuid:='10000000-0000-0000-0000-000000000001'; usr2 uuid:='10000000-0000-0000-0000-000000000002';
+ b uuid; h text:=encode(sha256(convert_to('%PDF-early','UTF8')),'hex'); h0 text:=repeat('d',64);
+ raw text:='%PDF-early'; m jsonb; groups jsonb; res jsonb; snap text; tok text; lease uuid;
+ begin
+ b:=(public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','start')->>'batch_id')::uuid;
+ m:=jsonb_build_object('month','2026-12','records',jsonb_build_array(
+ jsonb_build_object('record',jsonb_build_object('id','init','document_date','2026-12-20','status','reviewed','record_kind','line_item'),'source',jsonb_build_object('state','retrieved','sha256',h0,'bytes',10,'mime','application/pdf')),
+ jsonb_build_object('record',jsonb_build_object('id','early-expense','document_date','2026-12-08','status','reviewed','record_kind','line_item'),'source',jsonb_build_object('state','retrieved','sha256',h,'bytes',length(raw),'mime','application/pdf')),
+ jsonb_build_object('record',jsonb_build_object('id','early-payment','document_date','2026-12-08','status','reviewed','record_kind','payment'),'source',jsonb_build_object('state','retrieved','sha256',h,'bytes',length(raw),'mime','application/pdf'))));
+ res:=public.billy_audit_pipeline(org,usr,b,'configure',m,jsonb_build_array(jsonb_build_object('sha256',h0,'source_id','init','bytes',10,'mime','application/pdf')),p_budget=>500000);
+ if res->>'state'<>'configured' then raise exception 'overlap fixture configure %',res;end if;
+ groups:=jsonb_build_array(jsonb_build_object('kind','reviewed_overlap','sha256',h,'source_id','early-expense','source_ids',jsonb_build_array('early-expense','early-payment'),'bytes',length(raw),'mime','application/pdf'));
+ tok:=public.billy_audit_overlap_inventory(org,usr)->>'token';
+ if public.billy_audit_overlap_continuation(org,usr,b,'overlap_preview',groups,tok)->>'state'<>'pause_required' then raise exception 'overlap unpaused';end if;
+ update public.billy_audit_batches set paused=true,bulk_enabled=true where id=b;
+ if public.billy_audit_overlap_continuation(org,usr,b,'overlap_preview',groups,tok)->>'state'<>'prior_transfers_unfinished' then raise exception 'overlap unfinished allowed';end if;
+ update public.billy_audit_work_items set state='held' where batch_id=b;
+ if public.billy_audit_overlap_continuation(org,usr,b,'overlap_preview',jsonb_set(groups,'{0,source_ids}','["early-expense"]'),tok)->>'state'<>'invalid_plan' then raise exception 'partial family accepted';end if;
+ res:=public.billy_audit_overlap_continuation(org,usr,b,'overlap_preview',groups,tok);snap:=res->>'snapshot';
+ if res->>'state'<>'overlap_preview' or (select count(*) from public.billy_audit_work_items where batch_id=b)<>1 then raise exception 'preview wrote work %',res;end if;
+ if public.billy_audit_overlap_continuation(org,usr2,b,'overlap_extend',groups,tok,snap)->>'state'<>'snapshot_changed' then raise exception 'other reviewer confirmed snapshot';end if;
+ insert into public.document_records(id,organization_id,source_sha256) values('30000000-0000-0000-0000-000000000003',org,h);
+ if public.billy_audit_overlap_continuation(org,usr,b,'overlap_extend',groups,tok,snap)->>'state'<>'inventory_changed' then raise exception 'stale inventory allowed';end if;
+ if public.billy_audit_overlap_continuation(org,usr,b,'overlap_preview',groups,public.billy_audit_overlap_inventory(org,usr)->>'token')->>'state'<>'identity_changed' then raise exception 'exact duplicate allowed';end if;
+ delete from public.document_records where id='30000000-0000-0000-0000-000000000003';
+ res:=public.billy_audit_overlap_continuation(org,usr,b,'overlap_extend',groups,tok,snap);
+ if res->>'state'<>'overlap_extended' or (select manifest from public.billy_audit_pipelines where batch_id=b) is distinct from m or not(select paused from public.billy_audit_batches where id=b) then raise exception 'overlap extension failed %',res;end if;
+ if (select count(*) from public.billy_audit_continuation_receipts where batch_id=b)<>1 then raise exception 'missing receipt';end if;
+ update public.billy_audit_batches set paused=false where id=b;
+ res:=public.billy_audit_pipeline(org,usr,b,'claim');lease:=(res->'work'->>'lease_id')::uuid;
+ if res->>'state'<>'claimed' then raise exception 'reviewed family not claimed %',res;end if;
+ if public.billy_audit_pipeline_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'early.pdf')->>'state'<>'cutoff_hold' then raise exception 'original cutoff bypassed';end if;
+ if public.billy_audit_overlap_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'early.pdf',repeat('0',64))->>'state'<>'inventory_changed' then raise exception 'stale stage token accepted';end if;
+ res:=public.billy_audit_overlap_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'early.pdf',public.billy_audit_overlap_inventory(org,usr)->>'token');
+ if res->>'state'<>'queued' then raise exception 'receipt-bound stage failed %',res;end if;
+ if (select source_ids from public.billy_audit_sources where organization_id=org and source_sha256=h) is distinct from array['early-expense','early-payment'] then raise exception 'nested family lost';end if;
+ if public.billy_audit_overlap_stage(org,usr,b,h,lease,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'early.pdf',tok)->>'state'<>'already_staged' then raise exception 'retry duplicate';end if;
+end $$;
+reset role;
+do $$ begin
+ if has_function_privilege('authenticated','public.billy_audit_overlap_inventory(uuid,uuid)','EXECUTE') or
+ has_function_privilege('authenticated','public.billy_audit_overlap_continuation(uuid,uuid,uuid,text,jsonb,text,text)','EXECUTE') or
+ has_function_privilege('authenticated','public.billy_audit_overlap_stage(uuid,uuid,uuid,text,uuid,text,integer,text,text,text)','EXECUTE')
+ then raise exception 'overlap public access';end if;
+end $$;

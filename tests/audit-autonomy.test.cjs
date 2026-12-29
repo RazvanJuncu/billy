@@ -353,7 +353,7 @@ test("canary commit requires explicit HQ confirmation, settled paused batch, cur
 test("hotel settlement offsets require independent charge sum and native paid evidence",()=>{
  const a=api(),d={grand_total:"55.44",payment_amount:"-55.44",currency:"EUR",transaction_status:"paid",payment_evidence:"PAID",lines:[{gross_amount:"50.00",description:"Room"},{gross_amount:"5.44",description:"Tax"},{gross_amount:"-55.44",description:"Visa"}]};
  const r=a.auditFinanceMoney(d,"hotel_bill");assert.equal(r.amount_minor,5544);assert.equal(r.settlement_offset.payment_offset_minor,-5544);assert.deepEqual([...r.observed_amounts],[5544,-5544]);
- for(const x of [{...d,transaction_status:"refunded"},{...d,transaction_type:"refund"},{...d,payment_evidence:"unverified"},{...d,lines:[{gross_amount:"55.44",description:"Room"},{gross_amount:"-55.44",description:"Discount"}]},{...d,lines:[{gross_amount:"55.43",description:"Room"}]}]){
+ for(const x of [{...d,transaction_status:"refunded"},{...d,transaction_type:"refund"},{...d,payment_evidence:"unverified"},{...d,payment_evidence:"NOT PAID"},{...d,lines:[{gross_amount:"55.44",description:"Room"},{gross_amount:"-55.44",description:"Discount"}]},{...d,lines:[{gross_amount:"55.43",description:"Room"}]}]){
    assert.equal(a.auditFinanceMoney(x,"hotel_bill").amount_status,"conflicting_amounts");
  }
  assert.equal(a.auditFinanceMoney(d,"generic_invoice").amount_status,"conflicting_amounts");
@@ -379,4 +379,38 @@ test("precutoff review does not mistake missing native dates for proof of absenc
  const p2=a.auditBridgeBatchPlan(m,[],[],[],[],"2026-12-09"),e2=a.auditEngineering(m,p2,[],[],[],[]),f2=a.auditFinanceReconciliation(m,p2,e2,[],[],[],[]);
  const r2=a.auditApprovalPlan(m,p2,e2,f2,[],[],[],[],[]);
  assert.equal(r2.overlap_review.candidate_count,1);assert.equal(r2.overlap_review.candidates[0].uploads_authorized,false);assert.equal(r2.second_migration_candidates.length,0);
+});
+
+test("reviewed overlap continuation only offers screened families, requires explicit confirmation, and recomputes at extension",async()=>{
+ const m=manifest([src("missing",{document_date:"2026-12-08",invoice_number:"EARLY123"},H),src("duplicate",{document_date:"2026-12-08",invoice_number:"EARLY456",amount:42},H2)]);
+ const b=record(J,{grand_total:"42",issue_date:null,invoice_number:null},"c".repeat(64));
+ const records=[b];let calls=0;
+ const a=api({database:async(_p,method,table,q,body)=>{
+   if(table==="rpc/billy_audit_overlap_inventory")return {state:"inventory",token:H};
+   if(table==="rpc/billy_audit_overlap_continuation"){calls++;assert.equal(body.p_inventory,H);assert.deepEqual([...body.p_groups.map(x=>x.source_id)],calls===1?["missing"]:[]);return {state:body.p_action,groups:body.p_groups,snapshot:H2};}
+   return ({billy_audit_pipelines:[{manifest:m}],billy_audit_batches:[{id:J2,cutoff:"2026-12-09",paused:true,bulk_enabled:true}],document_records:records})[table]||[];
+ }});
+ const req=over=>new Request("https://test.invalid",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({batch_id:J2,action:"overlap_preview",...over})});
+ const principal={role:"reviewer",organization_id:"org",user_id:"reviewer"};
+ assert.equal((await a.auditPipelineControl(req({action:"overlap_extend",reason:H2}),principal)).status,400);
+ const r=await (await a.auditPipelineControl(req({}),principal)).json();assert.equal(r.review.candidate_count,1);assert.equal(r.review.duplicate_review_count,1);
+ records.push(record(J2,{grand_total:"40",issue_date:null,invoice_number:null},"d".repeat(64)));
+ await a.auditPipelineControl(req({action:"overlap_extend",reason:H2,confirmed:true}),principal);
+ assert.equal(calls,2);
+});
+test("precutoff transfer rechecks live overlap and sends only to receipt-bound stage",async()=>{
+ const raw=Buffer.from("%PDF-early"),hash=crypto.createHash("sha256").update(raw).digest("hex"),m=manifest([src("early",{document_date:"2026-12-08",invoice_number:"EARLY123"},hash)]);
+ m.records[0].source.bytes=raw.length;
+ const records=[];let staged=0;
+ const a=api({mimeOf:()=>"application/pdf",safeFileName:x=>x,database:async(_p,method,table,q,body)=>{
+   if(table==="rpc/billy_audit_overlap_inventory")return {state:"inventory",token:H};
+   if(table==="rpc/billy_audit_overlap_stage"){staged++;assert.equal(body.p_inventory,H);assert.equal(body.p_hash,hash);return {state:"queued",job_id:J};}
+   assert.notEqual(table,"rpc/billy_audit_pipeline_stage");
+   return ({billy_audit_pipelines:[{manifest:m}],billy_audit_batches:[{id:J2,cutoff:"2026-12-09",paused:false,bulk_enabled:true}],document_records:records})[table]||[];
+ }});
+ const req=()=>{const f=new FormData();f.set("file",new Blob([raw],{type:"application/pdf"}),"test.pdf");f.set("batch_id",J2);f.set("lease_id",J);f.set("sha256",hash);return new Request("https://test.invalid",{method:"POST",body:f});};
+ const p={role:"reviewer",organization_id:"org",user_id:"reviewer"};
+ assert.equal((await a.auditPipelineStage(req(),p)).status,200);assert.equal(staged,1);
+ records.push(record(J,{issue_date:null,invoice_number:null},H2));
+ assert.equal((await a.auditPipelineStage(req(),p)).status,409);assert.equal(staged,1);
 });
