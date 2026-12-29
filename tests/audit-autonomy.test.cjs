@@ -11,7 +11,7 @@ function api(over={}){
  ISO_CURRENCIES:new Set(["EUR","RON","USD","DKK","RSD","CZK","CHF","PLN","TRY"]),MODEL:"test-model",providerKey:()=>"test-key",b64:bytes=>Buffer.from(bytes).toString("base64"),
  sha256:async bytes=>crypto.createHash("sha256").update(bytes).digest("hex"),
  json:(v,status=200)=>Response.json(v,{status}),error:(detail,status)=>Response.json({detail},{status}),database:async()=>[],...over});
- vm.runInContext(backend.slice(backend.indexOf("function financialTransactionStatus("),backend.indexOf("function financialCardLast4("))+helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings,auditBulkReconciliation,auditBulkRepairCandidate,auditBulkSettled,financialTransactionStatus};",ctx);return ctx.api;
+ vm.runInContext(backend.slice(backend.indexOf("function financialTransactionStatus("),backend.indexOf("function financialCardLast4("))+helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditManifestContinuation,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings,auditBulkReconciliation,auditBulkRepairCandidate,auditBulkSettled,financialTransactionStatus};",ctx);return ctx.api;
 }
 const plan=(a,m,rs,js=[],bg=[],ledger=[])=>a.auditBridgeBatchPlan(a.auditBridgeManifest(m),rs,js,bg,ledger,"2026-12-09");
 function eng(m,rs,js=[],bg=[],l=[]){const a=api();return a.auditEngineering(a.auditBridgeManifest(m),plan(a,m,rs,js,bg,l),rs,js,bg,l);}
@@ -477,4 +477,13 @@ test("full payment proposals require one reviewed relationship, matching native 
  pay.extracted_data.card_last4="4321";assert.equal(run().state,"needs_evidence");pay.extracted_data.card_last4="1234";
  assert.equal(run([{id:"link",state:"active",payment_document_id:J2,expense_document_id:"other",currency:"EUR",amount_minor:4000}]).state,"needs_evidence");
  m.records[1].record.pays_document_ids=["other"];assert.equal(run().state,"needs_evidence");
+});
+test("fresh manifest permits only new whole families under the existing matcher",()=>{
+ const a=api(),old=a.auditBridgeManifest(manifest([src("old")]));
+ const newer=manifest([src("old"),src("fresh",{invoice_number:"DISTINCT",amount:80},H2),src("duplicate",{duplicate_of:"fresh"},"c".repeat(64))]);
+ const incoming=a.auditBridgeManifest(newer),p=plan(a,newer,[]),r=a.auditManifestContinuation(old,incoming,p);
+ assert.equal(r.groups.length,1);assert.equal(r.groups[0].source_id,"fresh");assert.equal(r.held.length,1);
+ assert.equal(a.auditManifestContinuation(old,a.auditBridgeManifest(manifest([src("old",{amount:99}),src("fresh",{},H2)])),p),null);
+ assert.equal(a.auditManifestContinuation(old,a.auditBridgeManifest(manifest([src("old"),src("nested")])),p),null);
+ assert.equal(a.auditManifestContinuation(old,a.auditBridgeManifest(manifest([src("fresh",{},H2)])),p),null);
 });

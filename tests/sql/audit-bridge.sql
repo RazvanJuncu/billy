@@ -320,7 +320,7 @@ end $$;
 reset role;
 
 -- Reviewed overlap continuation uses the same original manifest and cutoff.
-\ir ../../supabase/migrations/20261229103123_audit_reviewed_overlap.sql
+\ir ../../supabase/pending-migrations/audit_reviewed_overlap.sql
 insert into public.organizations values ('20000000-0000-0000-0000-000000000003');
 insert into public.organization_memberships values
  ('20000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000001','owner'),
@@ -371,4 +371,27 @@ do $$ begin
  has_function_privilege('authenticated','public.billy_audit_overlap_continuation(uuid,uuid,uuid,text,jsonb,text,text)','EXECUTE') or
  has_function_privilege('authenticated','public.billy_audit_overlap_stage(uuid,uuid,uuid,text,uuid,text,integer,text,text,text)','EXECUTE')
  then raise exception 'overlap public access';end if;
+end $$;
+\ir ../../supabase/pending-migrations/audit_manifest_continuation.sql
+set role service_role;
+do $$
+declare org uuid:='20000000-0000-0000-0000-000000000003'; usr uuid:='10000000-0000-0000-0000-000000000001'; b uuid; m jsonb; f jsonb; groups jsonb; h text:=repeat('e',64); tok text; res jsonb; snap text; n int; budget int;
+begin
+ select batch_id,manifest,token_limit into b,m,budget from public.billy_audit_pipelines where organization_id=org;
+ update public.billy_audit_batches set paused=true where id=b;
+ select count(*) into n from public.billy_audit_work_items where batch_id=b;
+ f:=jsonb_set(m,'{records}',(m->'records')||jsonb_build_array(jsonb_build_object('record',jsonb_build_object('id','fresh','document_date','2026-12-29','status','reviewed','record_kind','line_item'),'source',jsonb_build_object('state','retrieved','sha256',h,'bytes',10,'mime','application/pdf'))));
+ groups:=jsonb_build_array(jsonb_build_object('sha256',h,'source_id','fresh','source_ids',jsonb_build_array('fresh'),'bytes',10,'mime','application/pdf'));
+ tok:=public.billy_audit_overlap_inventory(org,usr)->>'token';
+ if public.billy_audit_manifest_continue(org,usr,b,'manifest_preview',f,groups,tok,budget+500001)->>'state'<>'invalid_budget' then raise exception 'unbounded budget';end if;
+ if public.billy_audit_manifest_continue(org,usr,b,'manifest_preview',jsonb_set(f,'{records,0,record,status}','"changed"'),groups,tok,budget)->>'state'<>'not_append_only' then raise exception 'old metadata mutation admitted';end if;
+ res:=public.billy_audit_manifest_continue(org,usr,b,'manifest_preview',f,groups,tok,budget+500000);snap:=res->>'snapshot';
+ if res->>'state'<>'manifest_preview' or (select count(*) from public.billy_audit_work_items where batch_id=b)<>n or (select manifest from public.billy_audit_pipelines where batch_id=b) is distinct from m then raise exception 'preview failed or wrote %',res;end if;
+ if public.billy_audit_manifest_continue(org,usr,b,'manifest_extend',f,groups,tok,budget+500000,repeat('0',64))->>'state'<>'snapshot_changed' then raise exception 'stale confirmation admitted';end if;
+ res:=public.billy_audit_manifest_continue(org,usr,b,'manifest_extend',f,groups,tok,budget+500000,snap);
+ if res->>'state'<>'manifest_extended' or (select count(*) from public.billy_audit_work_items where batch_id=b)<>n+1 or (select manifest from public.billy_audit_pipelines where batch_id=b) is distinct from f or not(select paused from public.billy_audit_batches where id=b) or (select previous_manifest from public.billy_audit_manifest_revisions where batch_id=b) is distinct from m then raise exception 'append failed %',res;end if;
+end $$;
+reset role;
+do $$ begin
+ if has_function_privilege('authenticated','public.billy_audit_manifest_continue(uuid,uuid,uuid,text,jsonb,jsonb,text,integer,text)','EXECUTE') or has_table_privilege('authenticated','public.billy_audit_manifest_revisions','SELECT') then raise exception 'public continuation access';end if;
 end $$;
