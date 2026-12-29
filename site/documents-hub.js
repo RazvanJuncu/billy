@@ -41,7 +41,7 @@
     }
     return svg;
   }
-  let root=null,heading=null,help=null,attentionSlot=null,processingSlot=null,archiveSummary=null;
+  let root=null,heading=null,help=null,attentionSlot=null,processingSlot=null,archiveSummary=null,refreshControl=null;
   function mount(list,toolbar){
     if(root?.isConnected)return;
     heading=list.parentElement?.querySelector(".simple-heading")||null;
@@ -50,12 +50,17 @@
       // Keep the actionable inbox beside, not inside, the h1. That preserves
       // the heading's accessible name as exactly "Uploaded Documents".
       const headingRow=make("div","billy-hub-heading-row");
+      const overview=make("div","billy-hub-overview");
       attentionSlot=make("div","billy-hub-attention-slot");
-      heading.before(headingRow);
       processingSlot=make("div","billy-hub-processing-slot");processingSlot.hidden=true;
-      headingRow.append(heading,processingSlot,attentionSlot);
       archiveSummary=make("div","billy-archive-summary");
-      archiveSummary.setAttribute("role","status");headingRow.after(archiveSummary);
+      archiveSummary.setAttribute("role","status");
+      refreshControl=make("button","simple-secondary-action billy-hub-refresh","Refresh");
+      refreshControl.type="button";refreshControl.setAttribute("aria-label","Refresh inventory");
+      heading.before(headingRow);
+      headingRow.append(heading,refreshControl);
+      overview.append(archiveSummary,processingSlot,attentionSlot);
+      headingRow.after(overview);
     }
     root=make("div","billy-hub-content");
     toolbar.before(root);
@@ -68,17 +73,18 @@
     if(!counts)return;
     const copy=make("div","billy-archive-summary-copy");
     const status=state.archiveStatus;
+    copy.append(make("span","billy-hub-metric-label","Cloud records"));
     if(status==="loading"||status==="unavailable"){
-      copy.append(make("strong","",status==="loading"?"Loading cloud inventory…":"Cloud inventory unavailable"));
+      copy.append(make("strong","billy-hub-metric-unavailable",status==="loading"?"Loading…":"Unavailable"));
     }else{
-      copy.append(make("strong","",counts.total+" "+(status==="complete"?"cloud records":"cloud records loaded · partial")));
-      copy.append(make("span","",counts.approved+" approved · "+counts.extracted+" awaiting approval"+(counts.other?" · "+counts.other+" other":"")));
-      if(state.loadedAt)copy.append(make("small","", "As of "+new Date(state.loadedAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"})));
+      copy.append(make("strong","billy-hub-metric-value",String(counts.total)+(status==="complete"?"":"+")));
+      copy.append(make("span","billy-hub-metric-detail",counts.approved+" approved · "+counts.extracted+" awaiting approval"+(counts.other?" · "+counts.other+" other":"")));
+      if(status!=="complete")copy.append(make("small","","Partial inventory"));
+      if(state.loadedAt)copy.append(make("small","", "Updated "+new Date(state.loadedAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"})));
     }
-    const refresh=make("button","simple-secondary-action","Refresh inventory");refresh.type="button";
-    refresh.disabled=status==="loading"||state.deleting;
-    refresh.addEventListener("click",()=>{state.reload?.();void window.BillyHQ?.refresh?.();void window.BillyBackground?.refresh?.();});
-    archiveSummary.append(copy,refresh);
+    refreshControl.disabled=status==="loading"||state.deleting;
+    refreshControl.onclick=()=>{state.reload?.();void window.BillyHQ?.refresh?.();void window.BillyBackground?.refresh?.();};
+    archiveSummary.append(copy);
   }
   function header(state,navigate){
     if(!heading)return;
@@ -100,11 +106,11 @@
       attention.type="button";
       attention.setAttribute("aria-label",
         "Organization: "+count+" approved document"+(count===1?"":"s")+" to organize");
-      attention.append(make("span","billy-hub-attention-icon","!"));
       const copy=make("span","billy-hub-attention-copy");
-      copy.append(make("strong","","Organization"),
-        make("span","",count+" approved to organize"));
-      attention.append(copy,make("span","billy-hub-attention-count",String(count)));
+      copy.append(make("span","billy-hub-metric-label","Organization"),
+        make("strong","billy-hub-metric-value",String(count)),
+        make("span","billy-hub-metric-detail","Approved to organize"));
+      attention.append(copy,make("span","billy-hub-link","Open inbox →"));
       attention.addEventListener("click",()=>navigate("Attention"));
       attentionSlot.append(attention);
     }
@@ -142,7 +148,7 @@
         card.addEventListener("click",()=>navigate(view));
         grid.append(card);
       }
-      // Layout follows visible bubble count. Needs attention is a separate header action.
+      // Archive navigation is independent from the work queue and Needs attention inbox.
       grid.dataset.count=String(grid.childElementCount);
       root.append(grid);
       return;
