@@ -62,3 +62,15 @@ test("Endpoint rejects unknown keys and untrusted identity; requires HQ, service
  assert.match(migration,/not\(f\.provisional_key=any\(keys\)\)/);
  assert.doesNotMatch(migration,/delete from public\.billy_flight_registry/i);
 });
+
+test("Recurring export accepts Skylegs cancellation spelling and CHANGED without treating either as completed",()=>{
+ const [a,b]=parseRows([...headers,leg({C:"CANCELED"}),leg({C:"CHANGED",H:"16:00"})]);
+ assert.equal(a.status,"CANCELLED");assert.equal(b.status,"CHANGED");
+ const edge=fs.readFileSync(path.join(__dirname,"../supabase/functions/billy-vision/index.ts"),"utf8");
+ const start=edge.indexOf("function validateManualFlightRows("),end=edge.indexOf("async function flightRegistry(",start);
+ const validate=vm.runInNewContext(edge.slice(start,end)+"\n;validateManualFlightRows");
+ assert.equal(validate({rows:[a,b],preview:true})[1].status,"CHANGED");
+ assert.throws(()=>validate({rows:[a],preview:true,preview_token:"a".repeat(32)}),/Expected/);
+ assert.throws(()=>validate({rows:[a],preview_token:"bad"}),/Expected/);
+ assert.equal(validate({rows:[a],preview_token:"a".repeat(32)})[0].status,"CANCELLED");
+});
