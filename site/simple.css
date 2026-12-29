@@ -1731,32 +1731,14 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 #simpleUploaded .simple-document-status{white-space:normal;text-align:right}
 @media(max-width:720px){#simpleUploaded .simple-document-status{text-align:left}.billy-archive-summary-copy{display:grid;gap:3px}.billy-processing-summary{max-width:210px}}
 
-/* Document workspace: one status strip and compact top controls; preserve category bubbles. */
+/* Keep original category and pending-document bubbles and Organization card.
+   Only the auxiliary inventory and engineering controls are restyled. */
 #simpleUploaded{gap:16px}
 #simpleUploaded[data-billy-doc-view="Home"]{justify-content:flex-start}
-#simpleUploaded .billy-hub-heading-row{margin:0;gap:12px;flex-wrap:nowrap}
-#simpleUploaded .billy-hub-heading-row .simple-heading{flex:1 1 auto;min-height:40px;font-size:clamp(25px,3vw,34px);letter-spacing:-.045em}
+#simpleUploaded .billy-archive-summary{margin:0;padding:8px 0;border:0;border-bottom:1px solid #282b2e;border-radius:0;background:transparent}
+#simpleUploaded .billy-archive-summary-copy{gap:5px 12px}
 #simpleUploaded .billy-hub-refresh{min-height:35px;padding:0 12px!important;background:transparent!important;border:1px solid #34383b!important;white-space:nowrap;flex:none}
 #simpleUploaded .billy-hub-refresh:hover{background:#242729!important}
-.billy-hub-overview{display:flex;align-items:stretch;width:100%;min-width:0;background:#141618;border:1px solid #282b2e;border-radius:12px;box-sizing:border-box}
-.billy-hub-overview>.billy-archive-summary,.billy-hub-overview>.billy-hub-processing-slot,.billy-hub-overview>.billy-hub-attention-slot{flex:1 1 0;min-width:0;margin:0;padding:17px 19px;box-sizing:border-box}
-.billy-hub-overview>.billy-archive-summary{display:block;background:transparent;border:0;border-radius:0}
-.billy-hub-overview>.billy-hub-processing-slot{flex:1.35 1 0;border-left:1px solid #282b2e}
-.billy-hub-overview>.billy-hub-attention-slot{flex:.75 1 0;border-left:1px solid #282b2e}
-.billy-hub-overview .billy-archive-summary-copy,.billy-hub-overview .billy-processing-summary,.billy-hub-overview .billy-hub-attention-copy{display:grid;align-content:start;gap:5px;margin:0;max-width:none;line-height:1.35}
-.billy-hub-overview .billy-hub-metric-label{display:block;color:#a6adb4;font-weight:600;font-size:12px}
-.billy-hub-overview .billy-hub-metric-value{font-size:30px;font-weight:650;letter-spacing:-.035em;line-height:1.15;font-variant-numeric:tabular-nums;color:#f2f3f4}
-.billy-hub-overview .billy-hub-metric-unavailable{font-size:20px;line-height:1.4;color:#d4d7da}
-.billy-hub-overview .billy-hub-metric-detail{display:block;font-size:11px;color:#b9bec3;line-height:1.5}
-.billy-hub-overview small{color:#939ba2;font-size:11px}
-.billy-hub-overview .billy-queue-breakdown{display:flex;flex-wrap:wrap;column-gap:9px;row-gap:2px}
-.billy-queue-breakdown .billy-queue-ready{color:#9bcfba}
-.billy-queue-breakdown .billy-queue-attention{color:#e1c390}
-#simpleUploaded .billy-hub-link{display:block;width:max-content;max-width:100%;color:#e4e6e8!important;background:transparent!important;border:0!important;padding:0!important;margin:8px 0 0!important;min-height:0;font-size:12px;font-weight:650;text-align:left;cursor:pointer}
-#simpleUploaded button.billy-hub-link:hover{text-decoration:underline}
-#simpleUploaded .billy-hub-overview .billy-hub-attention{display:flex;flex-direction:column;align-items:flex-start;gap:0;min-height:0;height:100%;padding:0!important;background:transparent!important;border-radius:4px!important}
-#simpleUploaded .billy-hub-attention:hover .billy-hub-link{text-decoration:underline}
-.billy-hub-overview .billy-processing-popover{z-index:30;width:min(470px,calc(100vw - 32px));max-height:min(580px,65vh);right:auto;left:0}
 .billy-hub-tools{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
 .billy-hub-tools:has(> [hidden]):not(:has(> :not([hidden]))){display:none}
 #simpleUploaded .billy-hub-tools .billy-flight-import{margin:0;padding:0;border:1px solid #292d30;background:transparent;border-radius:8px;max-width:100%;box-sizing:border-box}
@@ -1767,11 +1749,4 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch[hidden]{display:none!important}
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch span{margin-left:7px;color:#92999f}
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch:hover,#simpleUploaded .billy-hub-tools .billy-flight-import:not([open]):hover{background:#191c1e!important}
-@media(max-width:720px){
- #simpleUploaded{gap:12px}
- .billy-hub-overview{flex-direction:column}
- .billy-hub-overview>.billy-archive-summary,.billy-hub-overview>.billy-hub-processing-slot,.billy-hub-overview>.billy-hub-attention-slot{padding:13px 15px;flex:auto;border-left:0}
- .billy-hub-overview>.billy-hub-processing-slot,.billy-hub-overview>.billy-hub-attention-slot{border-top:1px solid #282b2e}
- .billy-hub-overview .billy-hub-metric-value{font-size:26px}
- .billy-hub-overview .billy-processing-popover{left:0;right:auto;width:100%}
-}
+@media(max-width:720px){#simpleUploaded{gap:12px}}

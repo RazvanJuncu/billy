@@ -59,47 +59,33 @@
     const hqVisible=window.BillyApp?.supportsHQReview?.()===true&&window.BillyAccounts?.active?.();
     const hqState=hqVisible?window.BillyHQ?.status?.():"complete";
     if(!items.some(i=>i.key===selectedBubble)&&selectedBubble!=="overflow")selectedBubble=null;
-    if((!items.length||(!hqVisible&&items.length<=3))&&selectedBubble==="overflow")selectedBubble=null;
+    if(items.length<=3&&selectedBubble==="overflow")selectedBubble=null;
     host.replaceChildren();host.hidden=(!items.length&&!hqVisible)||!visible()||document.getElementById("simpleUploaded")?.dataset.billyDocView!=="Home";
     if(host.hidden)return;
     const strip=el("div",null,"billy-processing-strip");
     const toggle=key=>{releasePreview();selectedBubble=selectedBubble===key?null:key;renderBubbles(host);};
-    if(!hqVisible){
-      for(const item of items.slice(0,3)){
-        const b=el("button",null,"billy-processing-bubble");b.type="button";b.dataset.status=item.status;
-        b.setAttribute("aria-label",itemLabel(item)+": "+stageText(item));b.setAttribute("aria-expanded",String(selectedBubble===item.key));
-        b.title=itemLabel(item)+" · "+stageText(item);
-        const dot=el("span",null,"billy-processing-status-dot");dot.setAttribute("aria-hidden","true");
-        b.append(bubbleIcon(item),el("span",null,"billy-processing-ring"),dot);
-        b.addEventListener("click",()=>toggle(item.key));strip.append(b);
-      }
-      if(items.length>3){
-        const b=el("button","+"+(items.length-3),"billy-processing-bubble billy-processing-overflow");b.type="button";
-        b.setAttribute("aria-label","Show "+(items.length-3)+" more documents");b.setAttribute("aria-expanded",String(selectedBubble==="overflow"));
-        b.addEventListener("click",()=>toggle("overflow"));strip.append(b);
-      }
+    for(const item of items.slice(0,3)){
+      const b=el("button",null,"billy-processing-bubble");b.type="button";b.dataset.status=item.status;
+      b.setAttribute("aria-label",itemLabel(item)+": "+stageText(item));b.setAttribute("aria-expanded",String(selectedBubble===item.key));
+      b.title=itemLabel(item)+" · "+stageText(item);
+      const dot=el("span",null,"billy-processing-status-dot");dot.setAttribute("aria-hidden","true");
+      b.append(bubbleIcon(item),el("span",null,"billy-processing-ring"),dot);
+      b.addEventListener("click",()=>toggle(item.key));strip.append(b);
+    }
+    if(items.length>3){
+      const b=el("button","+"+(items.length-3),"billy-processing-bubble billy-processing-overflow");b.type="button";
+      b.setAttribute("aria-label","Show "+(items.length-3)+" more documents");b.setAttribute("aria-expanded",String(selectedBubble==="overflow"));
+      b.addEventListener("click",()=>toggle("overflow"));strip.append(b);
     }
     const queue=window.BillyHQ?.queueSummary?.(window.BillyHQ?.bubbleJobs?.()||[]);
     if(hqVisible&&queue){
       const recap=el("div",null,"billy-processing-summary");
-      recap.append(el("span","Intake jobs","billy-hub-metric-label"));
-      const available=hqState==="complete"||hqState==="partial";
-      const label=available?String(queue.active.length)+(hqState==="partial"?"+":""):hqState==="stale"?"Unavailable":"Loading…";
-      recap.append(el("strong",label,available?"billy-hub-metric-value":"billy-hub-metric-unavailable"));
-      if(available){
-        const detail=el("span",null,"billy-hub-metric-detail billy-queue-breakdown");
-        detail.append(el("span",queue.review+" ready","billy-queue-ready"),el("span",queue.working+" processing/queued"),el("span",queue.attention+" attention",queue.attention?"billy-queue-attention":""));
-        if(queue.archive)detail.append(el("span",queue.archive+" archiving"));
-        recap.append(detail);
-        if(hqState==="partial")recap.append(el("small","Partial queue"));
-      }
+      const label=hqState==="complete"?queue.active.length+" intake jobs":hqState==="partial"?queue.active.length+"+ intake jobs (partial)":hqState==="stale"?"Intake status unavailable":"Loading intake jobs…";
+      recap.append(el("strong",label));
+      if(hqState==="complete"||hqState==="partial")recap.append(el("span",queue.review+" ready · "+queue.working+" processing/queued · "+queue.attention+" attention"+(queue.archive?" · "+queue.archive+" archiving":"")));
       host.append(recap);
     }
-    if(hqVisible&&items.length){
-      const open=el("button",selectedBubble==="overflow"?"Close queue":"Open queue →","billy-hub-link billy-queue-open");
-      open.type="button";open.setAttribute("aria-label","Open processing queue");open.setAttribute("aria-expanded",String(!!selectedBubble));
-      open.addEventListener("click",()=>toggle("overflow"));host.append(open);
-    }else if(!hqVisible)host.append(strip);
+    host.append(strip);
     if(!selectedBubble)return;
     const panel=el("div",null,"billy-processing-popover");panel.setAttribute("role","region");panel.setAttribute("aria-label","Background processing details");
     const top=el("div",null,"billy-processing-popover-head");

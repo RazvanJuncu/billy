@@ -31,7 +31,7 @@ test("Only active extraction shows the prominent spinning loading donut",()=>{
   assert.match(css,/data-status="queued"\] \.billy-processing-ring\{\s*animation:none/);
 });
 
-test("HQ queue action exposes all jobs, including queues smaller than four, without duplicate bubbles",()=>{
+test("HQ restores the original three document bubbles and complete overflow queue",()=>{
  const vm=require("node:vm");
  class Node{
   constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.attrs={};this.listeners={};this.isConnected=true;this.classList={add:c=>{this.className=(this.className||"")+" "+c;}};}
@@ -49,17 +49,21 @@ test("HQ queue action exposes all jobs, including queues smaller than four, with
  vm.runInNewContext(read("site/background-intelligence.js"),{window,document,URL});
  const byClass=c=>host.all().filter(n=>(n.className||"").split(" ").includes(c));
  window.BillyBackground.renderBubbles(host);
- assert.equal(byClass("billy-hub-metric-value")[0].textContent,"154");
- assert.equal(byClass("billy-processing-bubble").length,0);
- byClass("billy-queue-open")[0].listeners.click();
+ assert.equal(byClass("billy-processing-summary")[0].children[0].textContent,"154 intake jobs");
+ assert.equal(byClass("billy-processing-bubble").length,4);
+ assert.equal(byClass("billy-processing-overflow")[0].textContent,"+151");
+ byClass("billy-processing-overflow")[0].listeners.click();
  assert.equal(byClass("billy-processing-preview").length,154);
  byClass("billy-processing-action")[0].listeners.click();
  assert.equal(reviewed,"0");
  jobs=jobs.slice(0,1);window.BillyBackground.renderBubbles(host);
+ assert.equal(byClass("billy-processing-preview").length,0);
+ assert.equal(byClass("billy-processing-overflow").length,0);
+ byClass("billy-processing-bubble")[0].listeners.click();
  assert.equal(byClass("billy-processing-preview").length,1);
  jobs=[];window.BillyBackground.renderBubbles(host);
  assert.equal(byClass("billy-processing-popover").length,0);
- assert.equal(byClass("billy-hub-metric-value")[0].textContent,"0");
+ assert.equal(byClass("billy-processing-summary")[0].children[0].textContent,"0 intake jobs");
  window.BillyApp.supportsHQReview=()=>false;jobs=[{id:"one",status:"ready"}];
  window.BillyBackground.renderBubbles(host);
  assert.equal(byClass("billy-processing-bubble").length,1);
