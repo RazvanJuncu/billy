@@ -524,8 +524,8 @@
     grid.append(tile("Pending Billy records",a.pending_records),tile("Canary candidates",a.counts.canary_candidate||0),
       tile("Proposed repairs",a.counts.repair_then_recheck||0),tile("Need evidence",a.counts.needs_evidence||0),
       tile("Identity review",a.counts.identity_review||0));
-    panel.append(e("h2","Approval readiness"),grid,e("p","No approval or edit occurs. Candidates passed snapshot gates only. Validate three candidates using the real server approval checks without saving anything. Reference-only values are not printed OCR; operational proposals remain separate."));
-    const validate=button("Validate next 3 candidates (read-only)",()=>void validateApprovalCanary());validate.dataset.approvalValidate="1";
+    panel.append(e("h2","Approval readiness"),grid,e("p","No approval or edit occurs. Candidates passed snapshot gates only. Validate up to 25 candidates using the real server approval checks without saving anything. Reference-only values are not printed OCR; operational proposals remain separate."));
+    const validate=button("Validate up to 25 candidates (read-only)",()=>void validateApprovalCanary());validate.dataset.approvalValidate="1";
     validate.disabled=controlBusy||!batchFresh||!a.candidates.some(x=>x.canary_eligible&&!approvalValidation.has(x.record_id));
     panel.append(validate);
     const commit=button("Approve one validated canary",()=>void approveValidatedCanary());commit.dataset.approvalCanary="1";
@@ -542,12 +542,25 @@
     const inventory=e("details");inventory.append(e("summary","Second migration inventory"),table(["Source family state","Count"],Object.entries(a.inventory_counts)),
       e("p",a.second_migration_candidates.length+" new candidates under current automatic admission policy; "+a.second_migration_review.length+" pre-cutoff sources have no candidate but require exclusion of transformed manual originals. Neither list authorizes an upload."),
       table(["Logical IDs","Disposition","Reason"],[...a.second_migration_candidates,...a.second_migration_review].map(x=>[x.source_ids.join(", "),x.disposition,x.reason||x.reasons.join("; ")])));
-    panel.append(inventory);financeBody.append(panel);
+    if(a.overlap_review){
+      const o=a.overlap_review,review=e("details");review.open=true;
+      review.append(e("summary","Pre-cutoff overlap check · "+o.candidate_count+" candidates / "+o.duplicate_review_count+" possible duplicates"),
+        e("p",o.policy),
+        table(["Documents","Disposition","Possible Billy matches"],o.candidates.map(x=>[
+          x.documents.map(d=>[d.vendor,d.date,d.reference,fmt(d.amount_minor)+" "+(d.currency||""),d.source_id].filter(Boolean).join(" · ")).join("; "),
+          x.state.replaceAll("_"," "),x.evidence.map(v=>v.record_id+" · "+v.signals.join(", ")).join("; ")||"None observed"
+        ])));
+      inventory.append(review);
+    }
+    const clusters=new Map();
+    for(const c of a.candidates)for(const p of c.proposals){const key=p.field+" · "+p.provenance;const ids=clusters.get(key)||new Set();ids.add(c.record_id);clusters.set(key,ids);}
+    const grouped=e("details");grouped.append(e("summary","Proposed repair clusters · "+clusters.size),table(["Field and provenance","Affected records"],[...clusters.entries()].sort((a,b)=>b[1].size-a[1].size).map(([k,ids])=>[k,ids.size])));
+    panel.append(grouped,inventory);financeBody.append(panel);
   }
   async function validateApprovalCanary(){
     if(!ready()||!batchFresh||controlBusy||batchBusy||verificationBusy||busy||waiting||!financeReport?.approval_plan)return;
     const runEpoch=epoch,id=batchState?.batch_id,snapshot=financeReport;
-    const targets=snapshot.approval_plan.candidates.filter(x=>x.canary_eligible&&!approvalValidation.has(x.record_id)).slice(0,3);
+    const targets=snapshot.approval_plan.candidates.filter(x=>x.canary_eligible&&!approvalValidation.has(x.record_id)).slice(0,25);
     if(!targets.length)return;
     controlBusy=true;refresh();
     try{

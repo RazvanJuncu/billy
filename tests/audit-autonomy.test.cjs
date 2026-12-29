@@ -349,3 +349,34 @@ test("canary commit requires explicit HQ confirmation, settled paused batch, cur
  assert.equal((await a.auditPipelineControl(request(commit),p)).status,200);assert.equal(committed,1);
  f.b.state="approved";assert.equal((await a.auditPipelineControl(request(commit),p)).status,409);assert.equal(committed,1);
 });
+
+test("hotel settlement offsets require independent charge sum and native paid evidence",()=>{
+ const a=api(),d={grand_total:"55.44",payment_amount:"-55.44",currency:"EUR",transaction_status:"paid",payment_evidence:"PAID",lines:[{gross_amount:"50.00",description:"Room"},{gross_amount:"5.44",description:"Tax"},{gross_amount:"-55.44",description:"Visa"}]};
+ const r=a.auditFinanceMoney(d,"hotel_bill");assert.equal(r.amount_minor,5544);assert.equal(r.settlement_offset.payment_offset_minor,-5544);assert.deepEqual([...r.observed_amounts],[5544,-5544]);
+ for(const x of [{...d,transaction_status:"refunded"},{...d,transaction_type:"refund"},{...d,payment_evidence:"unverified"},{...d,lines:[{gross_amount:"55.44",description:"Room"},{gross_amount:"-55.44",description:"Discount"}]},{...d,lines:[{gross_amount:"55.43",description:"Room"}]}]){
+   assert.equal(a.auditFinanceMoney(x,"hotel_bill").amount_status,"conflicting_amounts");
+ }
+ assert.equal(a.auditFinanceMoney(d,"generic_invoice").amount_status,"conflicting_amounts");
+});
+test("registry resolves deterministic IATA equivalence and explicit MYJ variants, not different flights",()=>{
+ const a=api({BillyAirportIntelligence:{resolve:v=>v==="BBU"||v==="LRBS"?{status:"resolved",airport:{icao:"LRBS"}}:{status:"unresolved"}}});
+ const r=src("one",{registration:"YR-WHO",flight_number:"MYJ802",airport_icao:"LRBS",service_date:"2026-12-20"}).record;
+ const leg={id:"leg",aircraft:"YR-WHO",number:"MYJ0802",mission:"2802",status:"COMPLETED",arrival:{airport:"LRBS",local:{day:"2026-12-20"}}};
+ let b=record(J,{airport_icao:"BBU",flight_number:"GAS MYJ0802"});
+ let x=a.auditFinanceOperation(r,b,[leg]);assert.equal(x.status,"unique_registry_leg");assert.equal(x.raw_observed.airport_icao[0],"BBU");
+ b.extracted_data.flight_number="MYJ802A";assert.equal(a.auditFinanceOperation(r,b,[leg]).status,"context_conflict");
+ b.extracted_data.flight_number="MYJ802";b.extracted_data.airport_icao="XXX";assert.equal(a.auditFinanceOperation(r,b,[leg]).status,"context_conflict");
+});
+test("precutoff review does not mistake missing native dates for proof of absence",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([src("one",{document_date:"2026-12-08",invoice_number:"REF123"})]));
+ const b=record(J,{issue_date:null,invoice_number:null},H2),cache=a.auditBridgeCache();
+ const p=a.auditBridgeBatchPlan(m,[b],[],[],[],"2026-12-09",null,cache);
+ const e=a.auditEngineering(m,p,[b],[],[],[]),f=a.auditFinanceReconciliation(m,p,e,[b],[],[],[]);
+ const r=a.auditApprovalPlan(m,p,e,f,[b],[],[],[],[]);
+ assert.equal(r.overlap_review.duplicate_review_count,1);assert.equal(r.overlap_review.candidate_count,0);
+ assert.ok(r.overlap_review.candidates[0].evidence[0].signals.includes("vendor_and_money_even_if_date_missing"));
+ assert.equal(r.overlap_review.candidates[0].uploads_authorized,false);
+ const p2=a.auditBridgeBatchPlan(m,[],[],[],[],"2026-12-09"),e2=a.auditEngineering(m,p2,[],[],[],[]),f2=a.auditFinanceReconciliation(m,p2,e2,[],[],[],[]);
+ const r2=a.auditApprovalPlan(m,p2,e2,f2,[],[],[],[],[]);
+ assert.equal(r2.overlap_review.candidate_count,1);assert.equal(r2.overlap_review.candidates[0].uploads_authorized,false);assert.equal(r2.second_migration_candidates.length,0);
+});
