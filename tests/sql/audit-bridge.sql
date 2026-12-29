@@ -379,6 +379,7 @@ declare org uuid:='20000000-0000-0000-0000-000000000003'; usr uuid:='10000000-00
 begin
  select batch_id,manifest,token_limit into b,m,budget from public.billy_audit_pipelines where organization_id=org;
  update public.billy_audit_batches set paused=true where id=b;
+ update public.billy_audit_pipelines set token_limit=2000000 where batch_id=b;budget:=2000000;
  select count(*) into n from public.billy_audit_work_items where batch_id=b;
  f:=jsonb_set(m,'{records}',(m->'records')||jsonb_build_array(jsonb_build_object('record',jsonb_build_object('id','fresh','document_date','2026-12-29','status','reviewed','record_kind','line_item'),'source',jsonb_build_object('state','retrieved','sha256',h,'bytes',10,'mime','application/pdf'))));
  groups:=jsonb_build_array(jsonb_build_object('sha256',h,'source_id','fresh','source_ids',jsonb_build_array('fresh'),'bytes',10,'mime','application/pdf'));
@@ -389,7 +390,7 @@ begin
  if res->>'state'<>'manifest_preview' or (select count(*) from public.billy_audit_work_items where batch_id=b)<>n or (select manifest from public.billy_audit_pipelines where batch_id=b) is distinct from m then raise exception 'preview failed or wrote %',res;end if;
  if public.billy_audit_manifest_continue(org,usr,b,'manifest_extend',f,groups,tok,budget+500000,repeat('0',64))->>'state'<>'snapshot_changed' then raise exception 'stale confirmation admitted';end if;
  res:=public.billy_audit_manifest_continue(org,usr,b,'manifest_extend',f,groups,tok,budget+500000,snap);
- if res->>'state'<>'manifest_extended' or (select count(*) from public.billy_audit_work_items where batch_id=b)<>n+1 or (select manifest from public.billy_audit_pipelines where batch_id=b) is distinct from f or not(select paused from public.billy_audit_batches where id=b) or (select previous_manifest from public.billy_audit_manifest_revisions where batch_id=b) is distinct from m then raise exception 'append failed %',res;end if;
+ if res->>'state'<>'manifest_extended' or (select count(*) from public.billy_audit_work_items where batch_id=b)<>n+1 or (select manifest from public.billy_audit_pipelines where batch_id=b) is distinct from f or not(select paused from public.billy_audit_batches where id=b) or (select previous_manifest from public.billy_audit_manifest_revisions where batch_id=b) is distinct from m or (select token_limit from public.billy_audit_pipelines where batch_id=b)<>2500000 then raise exception 'append failed %',res;end if;
 end $$;
 reset role;
 do $$ begin
