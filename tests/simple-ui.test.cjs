@@ -237,7 +237,7 @@ test("Uploaded Documents defaults to a visual hub with no recent documents",()=>
   assert.match(css,/#simpleUploaded\[data-billy-doc-view="Home"\] #simpleDocumentsList/);
   assert.match(hub,/if\(state.mode==="Home"\)/);
   assert.match(hub,/if\(state.mode!=="Aircraft"\)return/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.8-hub/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.9-controls/);
 });
 test("Fleet is explicitly registered; no OCR-constructed aircraft cards",()=>{
   const hub=read("site/documents-hub.js");
@@ -271,7 +271,7 @@ test("Uploaded Documents has neutral headings and only one proper back chevron",
   assert.match(hub,/Airports:\["M20 10c0 5/);
   assert.match(hub,/Vendors:\["M20\.6 13\.1/);
   assert.match(hub,/All:\["M8 3h11/);
-  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.8-hub/);
+  assert.match(read("site/index.html"),/documents-hub\.js\?v=1\.5\.9-controls/);
 });
 
 test("Homepage retains a four-zone hierarchy: greeting, Financial, New, Uploaded",()=>{
@@ -378,12 +378,12 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
   assert.match(css,/body\[data-billy-screen\] \.studio-header\{[\s\S]*?padding:0 max\(24px,5vw\)!important/);
   assert.match(css,/body\[data-billy-screen="home"\] \.billy-artonomy-credit\{[\s\S]*?left:max\(24px,5vw\)/);
   assert.doesNotMatch(css,/\.billy-artonomy-credit\{[\s\S]*?position:static/);
-  assert.match(html,/simple\.css\?v=2\.5\.16-bubbles/);
+  assert.match(html,/simple\.css\?v=2\.5\.17-controls/);
 });
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
   const html=read("site/index.html"),sw=read("site/sw.js");
-  assert.match(html,/documents-hub\.js\?v=1\.5\.8-hub/);
+  assert.match(html,/documents-hub\.js\?v=1\.5\.9-controls/);
   const cache=sw.match(/billydpi-orbit-v(\d+)-/);
   assert.ok(cache&&Number(cache[1])>=162);
 });
@@ -397,7 +397,7 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="3"\],[\s\S]*?\.billy-hub-grid\[data-count="6"\]\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
-  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.16-bubbles/);
+  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.17-controls/);
 });
 
 
