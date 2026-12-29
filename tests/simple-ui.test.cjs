@@ -378,7 +378,7 @@ test("Artonomy footer shares header viewport gutter rather than homepage positio
   assert.match(css,/body\[data-billy-screen\] \.studio-header\{[\s\S]*?padding:0 max\(24px,5vw\)!important/);
   assert.match(css,/body\[data-billy-screen="home"\] \.billy-artonomy-credit\{[\s\S]*?left:max\(24px,5vw\)/);
   assert.doesNotMatch(css,/\.billy-artonomy-credit\{[\s\S]*?position:static/);
-  assert.match(html,/simple\.css\?v=2\.5\.15-hub/);
+  assert.match(html,/simple\.css\?v=2\.5\.16-bubbles/);
 });
 
 test("Flights icon asset is refreshed on the website and PWA",()=>{
@@ -397,7 +397,7 @@ test("Uploaded Documents bubbles center three on a row and four in a 2x2 grid",(
   assert.match(css,/\.billy-hub-grid\[data-count="3"\],[\s\S]*?\.billy-hub-grid\[data-count="6"\]\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css,/\.billy-hub-grid\[data-count="2"\],[\s\S]*?\.billy-hub-grid\[data-count="4"\]\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);max-width:480px\}/);
   assert.match(css,/\.billy-hub-grid\[data-count="5"\]>.billy-hub-app:nth-child\(4\)\{grid-column:2\/span 2\}/);
-  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.15-hub/);
+  assert.match(read("site/index.html"),/simple\.css\?v=2\.5\.16-bubbles/);
 });
 
 
@@ -726,4 +726,12 @@ test("Pending timeline uses provisional extracted dates without rewriting approv
   assert.equal(api.timelineDate(row),"2026-12-29");assert.match(api.dateLabel(row),/^Uploaded /);
   const counts=api.ledgerCounts([{id:"a",state:"approved"},row,row,{id:"b",state:"extracted"}]);
   assert.equal(counts.total,3);assert.equal(counts.approved,1);assert.equal(counts.extracted,2);
+});
+
+test("Category navigation preserves the original circular icon grid on desktop and mobile",()=>{
+  const css=read("site/simple.css");
+  assert.match(css,/\.billy-hub-circle\{[^}]*width:106px;height:106px;[^}]*border-radius:50%/);
+  assert.match(css,/\.billy-hub-app\{display:flex;flex-direction:column/);
+  assert.match(css,/\.billy-hub-circle\{width:83px;height:83px\}/);
+  assert.doesNotMatch(css,/#simpleUploaded\[data-billy-doc-view="Home"\] \.billy-hub-(?:grid|app|circle|symbol|label)/);
 });
