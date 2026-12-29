@@ -311,16 +311,18 @@
     row.__billyDeleteAction=action;
     return row;
   }
-  async function renderUploaded(offset=0,append=false,preserveView=false) {
+  async function renderUploaded(offset=0,append=false,preserveView=false,autoPages=0) {
     // Ignore an older archive request if a newer navigation/refresh has begun.
     const renderVersion=++uploadedRenderVersion;
+    const scope=[window.BillyAccounts?.organizationId?.(),window.BillyAccounts?.userId?.()].join(":");
+    const sameScope=()=>scope===[window.BillyAccounts?.organizationId?.(),window.BillyAccounts?.userId?.()].join(":");
     const list = append?document.createElement("div"):$("simpleDocumentsList");
     if(!append){
       list.replaceChildren();
       window.BillyDocumentsIndex?.start?.(list,preserveView,()=>renderUploaded(0,false,true));
       $("simpleDocumentsEmpty").hidden = sessionFiles.length > 0;
     }
-    $("simpleDocumentsIntro").textContent = "Grouped by approved document date or upload date. Counts and search cover loaded records; load older records to extend the archive. Some older records contain only extracted fields.";
+    $("simpleDocumentsIntro").textContent = "Grouped by approved or provisional extracted document date; when no reliable date is available, upload date is labeled. Extracted dates and amounts are not approved. Records and pending jobs overlap and must not be added together.";
     for (const item of append?[]:sessionFiles) {
       const button = document.createElement("button");
       button.type = "button";
@@ -349,7 +351,7 @@
     const api = window.BILLY_AUTH_CONFIG?.apiUrl;
     if(!api || !window.BillyAccounts?.active?.()){
       window.BillyOrganizer?.clear?.();
-      if(!append)window.BillyDocumentsIndex?.end(list);return;
+      if(!append)window.BillyDocumentsIndex?.end(list,false,"unavailable");return;
     }
     const title=document.createElement("strong");
     title.className="simple-document-name";
@@ -360,8 +362,9 @@
       const reply=await fetch(api+"/api/vision/records?offset="+offset,{headers,cache:"no-store"});
       if(!reply.ok)throw Error("Team records could not be loaded");
       const result=await reply.json();
-      if(renderVersion!==uploadedRenderVersion||body.dataset.billyScreen!=="uploaded")return;
-      const rows=Array.isArray(result.records)?result.records:[];
+      if(renderVersion!==uploadedRenderVersion||body.dataset.billyScreen!=="uploaded"||!sameScope())return;
+      if(!Array.isArray(result.records)||typeof result.has_more!=="boolean")throw Error("Invalid archive page.");
+      const rows=result.records;
       const extra=Array.isArray(result.parent_records)?result.parent_records:[];
       const rowIds=new Set(rows.map(row=>row.id));
       const family=[...rows,...extra.filter(row=>row&&typeof row.id==="string"&&!rowIds.has(row.id))];
@@ -383,7 +386,7 @@
         button.className="simple-document-item";
         const name=document.createElement("span");
         name.className="simple-document-name";
-        const archiveDay=window.BillyDocumentsIndex?.archiveDate?.(record);
+        const archiveDay=window.BillyDocumentsIndex?.timelineDate?.(record)||window.BillyDocumentsIndex?.archiveDate?.(record);
         const date=archiveDay?new Date(archiveDay+"T00:00:00Z"):new Date(record.created_at);
         const when=Number.isNaN(date.valueOf())?"":date.toLocaleDateString(undefined,archiveDay?{timeZone:"UTC"}:undefined);
         name.textContent=window.BillyDocumentsIndex?.label(record)||
@@ -391,9 +394,10 @@
         if(record.parent_document_id)button.classList.add("billy-nested-child");
         const status=document.createElement("span");
         status.className="simple-document-status";
-        status.textContent=(record.state==="approved"?"✓":"○")+
+        status.textContent=(window.BillyDocumentsIndex?.recordStatus?.(record)||(record.state==="approved"?"Approved":"Awaiting approval"))+
           (record.nested_children.length?" · "+record.nested_children.length+" attached":"")+
-          (record.parent_document_id?" · Nested":"")+" · "+(record.state==="approved"&&!window.BillyDocumentsIndex?.documentDate?.(record)?"Uploaded ":"")+when;
+          (record.parent_document_id?" · Nested":"")+" · "+(window.BillyDocumentsIndex?.dateLabel?.(record)||"Uploaded "+when);
+        status.dataset.state=record.state;
         button.append(name,status);
         if((record.state==="approved" && record.reviewed_data)||record.extracted_data){
           button.addEventListener("click",()=>window.BillyDocumentPreview?.open(record));
@@ -422,7 +426,8 @@
       // Load additional pages cumulatively, keeping the active archive view and family groups.
       const navigation=document.createElement("div");
       navigation.className="simple-documents-pagination";
-      if(result.has_more&&Number.isInteger(result.next_offset)&&result.next_offset>offset){
+      const hasNext=result.has_more===true&&Number.isInteger(result.next_offset)&&result.next_offset>offset;
+      if(hasNext){
         const older=document.createElement("button");
         older.type="button";older.className="simple-secondary-action";
         older.textContent="Load older records";
@@ -435,25 +440,33 @@
         navigation.appendChild(older);
       }
       if(navigation.children.length)list.appendChild(navigation);
-      if(window.BillyDocumentsIndex)window.BillyDocumentsIndex.end(list,append);
+      if(window.BillyDocumentsIndex)window.BillyDocumentsIndex.end(list,append,result.has_more? "partial":"complete");
       else if(append){
         const target=$("simpleDocumentsList");
         const previous=[...target.children].filter(node=>node.className!=="simple-documents-pagination");
         target.replaceChildren(...previous,...list.children);
       }
       // Fetch all approved unassigned root records independently of archive pagination.
-      void window.BillyOrganizer?.load?.();
+      if(!append)void window.BillyOrganizer?.load?.();
+      // Automatically complete normal-sized archives. Keep the existing manual
+      // continuation when a larger archive or a network failure needs attention.
+      if(window.BillyDocumentsIndex&&hasNext&&autoPages<9&&sameScope()&&renderVersion===uploadedRenderVersion){
+        if(navigation.children[0]){navigation.children[0].disabled=true;navigation.children[0].textContent="Loading archive…";}
+        await renderUploaded(result.next_offset,true,true,autoPages+1);
+        if(navigation.children[0]){navigation.children[0].disabled=false;navigation.children[0].textContent="Load older records";}
+      }
     }catch(error){
-      if(renderVersion!==uploadedRenderVersion||body.dataset.billyScreen!=="uploaded")return;
+      if(renderVersion!==uploadedRenderVersion||body.dataset.billyScreen!=="uploaded"||!sameScope())return;
       if(append){
         $("simpleDocumentsIntro").textContent="Older records could not be loaded. Existing results are unchanged; try Load older records again.";
+        window.BillyDocumentsIndex?.setArchiveStatus?.("partial");
         $("simpleDocumentsIntro").hidden=false;
         return;
       }
       const info=document.createElement("p");
       info.textContent="Cloud history unavailable. Check the AI engine connection and team membership.";
       list.appendChild(info);
-      window.BillyDocumentsIndex?.end(list);
+      window.BillyDocumentsIndex?.end(list,false,"unavailable");
     }
   }
 
@@ -624,6 +637,7 @@
   window.addEventListener("billy:account-ready",event => {
     chooseGreeting(String(event.detail?.firstName || "").trim().slice(0,32));
     if (body.dataset.billyScreen === "process") updateProcess();
+    if (body.dataset.billyScreen === "uploaded") void renderUploaded(0,false,true);
   });
   window.addEventListener("billy:document-approved",(event) => {
     const approvedFile=activeFile;

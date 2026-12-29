@@ -9274,7 +9274,7 @@ async function listRecords(principal,req) {
   const offset=Number(raw);
   const rows=await database(principal,"GET","document_records",{
     select:"id,created_by,document_type,state,created_at,approved_at,model_name,source_sha256,extracted_data,reviewed_data,review_metadata,regions_data,validation_warnings,translation_metadata,original_storage_key,original_mime,original_bytes,original_saved_at,parent_document_id,relationship_type",
-    organization_id:"eq."+principal.organization_id,...(principal.role==="operator"?{or:"(state.eq.approved,review_metadata->>intake_submission_id.is.null)"}:{}),order:"created_at.desc",offset:String(offset),limit:"51"
+    organization_id:"eq."+principal.organization_id,...(principal.role==="operator"?{or:"(state.eq.approved,review_metadata->>intake_submission_id.is.null)"}:{}),order:"created_at.desc,id.desc",offset:String(offset),limit:"51"
   });
   const page=rows.slice(0,50);
   const hasMore=rows.length>50;
@@ -10409,19 +10409,26 @@ function createIntakeHandler({database,mimeOf,sha256,b64,safeFileName,maxBytes,j
     if(req.method==="GET"){
       // Operators can see their own submission status, not the HQ work queue.
       const listScope=canReviewIntake(principal)?{organization_id:scope.organization_id}:scope;
-      const jobs=await database(principal,"GET",INTAKE_TABLE,{select:INTAKE_PUBLIC_FIELDS,...listScope,
-        status:"not.in.(done,split)",order:"created_at.asc,id.asc",limit:"100"});
-      // One bounded metadata lookup, only for ready jobs visible to HQ.
+      // Larger workloads must not silently disappear behind the original 100-job cap.
+      // Return metadata only, with bounded pages and deterministic ordering.
+      const raw=new URL(req.url).searchParams.get("offset")||"0";
+      if(!/^\d{1,6}$/.test(raw))return error("Invalid intake offset.",400);
+      const offset=Number(raw),pageSize=250;
+      const rows=await database(principal,"GET",INTAKE_TABLE,{select:INTAKE_PUBLIC_FIELDS,...listScope,
+        status:"not.in.(done,split)",order:"created_at.asc,id.asc",offset:String(offset),limit:String(pageSize+1)});
+      const jobs=rows.slice(0,pageSize),hasMore=rows.length>pageSize;
+      // Chunk the approved-record check to keep the request URL bounded.
       const ready=canReviewIntake(principal)?jobs.filter(j=>j.status==="ready"&&INTAKE_UUID.test(j.id)):[];
-      if(ready.length){
+      for(let i=0;i<ready.length;i+=100){
+        const chunk=ready.slice(i,i+100);
         const approved=await database(principal,"GET","document_records",{
           select:"id,created_by,source_sha256,parent_document_id",organization_id:scope.organization_id,
-          id:"in.("+ready.map(j=>j.id).join(",")+")",state:"eq.approved"
+          id:"in.("+chunk.map(j=>j.id).join(",")+")",state:"eq.approved"
         });
-        for(const job of ready)if(approved.some(r=>r.id===job.id&&r.created_by===job.created_by&&
+        for(const job of chunk)if(approved.some(r=>r.id===job.id&&r.created_by===job.created_by&&
           r.source_sha256===job.source_sha256&&(r.parent_document_id||null)===(job.nested_parent_id||null)))job.archive_pending=true;
       }
-      return json({jobs,can_review:canReviewIntake(principal),has_more:jobs.length===100});
+      return json({jobs,can_review:canReviewIntake(principal),has_more:hasMore,next_offset:hasMore?offset+jobs.length:null});
     }
     if(req.method!=="POST")return error("Method not allowed.",405);
     if(!(req.headers.get("content-type")||"").startsWith("multipart/form-data"))

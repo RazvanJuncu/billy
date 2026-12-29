@@ -2,7 +2,7 @@
    authorized reviewer selects a ready job. No extraction runs in this view. */
 (()=>{
   "use strict";
-  let generation=0,timer=null,opening=false,jobsSnapshot=[],snapshotScope=null;
+  let generation=0,timer=null,opening=false,jobsSnapshot=[],snapshotScope=null,queueState="loading";
   const recovery=new Map();
   let recovering=false;
   const root=()=>document.getElementById("simpleHQPending");
@@ -20,6 +20,23 @@
     return {queued:"Queued",running:"Processing",ready:"Ready for review",needs_type:"Needs attention",failed:"Processing failed"}[job.status]||"Pending";
   }
   function publish(jobs){jobsSnapshot=jobs;snapshotScope=currentScope();window.BillyBackground?.updateBubbles?.();}
+  const status=()=>visible()&&snapshotScope===currentScope()?queueState:"loading";
+  async function loadQueue(fetchPage,isCurrent){
+    const unique=new Map();
+    let offset=0;
+    for(let page=0;page<20;page++){
+      const data=await fetchPage(offset?"?offset="+offset:"");
+      if(!isCurrent())return null;
+      if(!data.can_review)return {jobs:[],complete:true,can_review:false};
+      if(!Array.isArray(data.jobs))throw Error("Invalid queue response.");
+      for(const job of data.jobs)if(typeof job?.id==="string")unique.set(job.id,job);
+      if(!data.has_more)return {jobs:[...unique.values()],complete:true,can_review:true};
+      // Older backends only expose has_more; show the result as partial.
+      if(!Number.isInteger(data.next_offset)||data.next_offset<=offset)return {jobs:[...unique.values()],complete:false,can_review:true};
+      offset=data.next_offset;
+    }
+    return {jobs:[...unique.values()],complete:false,can_review:true};
+  }
   const el=(tag,label,cls)=>{const n=document.createElement(tag);if(label!=null)n.textContent=label;if(cls)n.className=cls;return n;};
   const button=(label,fn)=>{const n=el("button",label,"simple-secondary-action");n.type="button";n.addEventListener("click",fn);return n;};
   async function get(query="",body=null){
@@ -403,24 +420,26 @@
   async function refresh(){
     clearTimeout(timer);
     const panel=root();if(!panel)return;
-    if(!visible()){generation++;panel.hidden=true;panel.replaceChildren();publish([]);return;}
+    if(!visible()){generation++;queueState="loading";panel.hidden=true;panel.replaceChildren();publish([]);return;}
     if(opening)return;
     const version=++generation,scope=currentScope();
     try{
-      const data=await get();
-      if(version!==generation||scope!==currentScope()||!visible())return;
-      if(!data.can_review){panel.hidden=true;panel.replaceChildren();publish([]);return;}
+      const data=await loadQueue(get,()=>version===generation&&scope===currentScope()&&visible());
+      if(!data||version!==generation||scope!==currentScope()||!visible())return;
+      if(!data.can_review){queueState="complete";panel.hidden=true;panel.replaceChildren();publish([]);return;}
       const jobs=Array.isArray(data.jobs)?data.jobs:[];
-      render(jobs,data.has_more===true);
+      queueState=data.complete?"complete":"partial";
+      render(jobs,!data.complete);
       void recover(jobs,scope);
     }catch(error){
       if(version!==generation||scope!==currentScope()||!visible())return;
+      queueState="stale";snapshotScope=currentScope();window.BillyBackground?.updateBubbles?.();
       panel.hidden=false;panel.replaceChildren(el("p","Pending documents unavailable. "+error.message,"simple-subline"),button("Retry",()=>void refresh()));
     }finally{if(version===generation&&visible())timer=setTimeout(()=>void refresh(),10000);}
   }
-  window.addEventListener("billy:account-ready",()=>{generation++;opening=false;recovery.clear();publish([]);void refresh();});
+  window.addEventListener("billy:account-ready",()=>{generation++;opening=false;recovery.clear();queueState="loading";publish([]);void refresh();});
   window.addEventListener("billy:engine-updated",()=>void refresh());
   window.addEventListener("billy:original-archived",()=>void refresh());
   document.addEventListener("visibilitychange",()=>void refresh());
-  window.BillyHQ={refresh,bubbleJobs,stageText,openBubble};
+  window.BillyHQ={refresh,bubbleJobs,stageText,openBubble,status,loadQueue,queueSummary};
 })();
