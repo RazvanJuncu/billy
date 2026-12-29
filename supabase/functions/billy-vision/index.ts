@@ -12921,7 +12921,7 @@ function auditEngineering(manifest,plan,records,jobs,background,ledger=[],links=
    Do not treat imported/context values, money agreement, or metadata similarity
    as approval. Source occurrence, expense accounting and payment evidence are
    independent axes. A full reference inventory is not a verified final ledger. */
-const AUDIT_FINANCE_VERSION="1.0";
+const AUDIT_FINANCE_VERSION="1.1";
 function auditFinanceCategory(value){
  const s=typeof value==="string"?value.trim().toLowerCase().replace(/[\s-]+/g,"_"):"";
  return ["fuel","handling","taxi","public_transport","city_tax","catering","hotel","pax_gifts","parking","crew_expenses","aircraft_supplies","other"].includes(s)?s:null;
@@ -12931,13 +12931,40 @@ function auditFinanceCurrency(value){
  const c=auditBridgeCurrency(value).toUpperCase();
  return ISO_CURRENCIES.has(c)?c:null;
 }
-function auditFinanceMoney(data){
+// An explicit paid hotel folio may print settlement as a negative offset.
+// Only accept this semantic interpretation when positive charge lines independently
+// add to the total and all negative lines are explicitly labelled settlement.
+function auditFinanceSettlementOffset(d,profile){
+ if(profile!=="hotel_bill"||auditBridgeNorm(d.transaction_status)!=="paid"||
+    !/\b(?:paid|pagado|placeno)\b/i.test(String(d.payment_evidence||"").normalize("NFKD").replace(/\p{M}/gu,""))||
+    /refund|reversal|chargeback|creditnote|cancel/.test(auditBridgeNorm(d.transaction_type)))return null;
+ const total=auditBridgeAmount(d.grand_total),payment=auditBridgeAmount(d.payment_amount);
+ if(!(total>0)||payment!==-total||!Array.isArray(d.lines)||!d.lines.length)return null;
+ let charges=0,offsets=0;
+ for(const line of d.lines){
+   const amount=auditBridgeAmount(line.gross_amount);
+   if(amount===null)return null;
+   const desc=auditBridgeNorm(line.description);
+   if(/refund|reversal|creditnote|chargeback|discount|cancel/.test(desc))return null;
+   if(amount<0){
+     if(!/^(?:mobilevisa|movilvisa|visa|mastercard|cardpayment|payment|paid|pagado|placeno|settlement)$/.test(desc))return null;
+     offsets+=amount;
+   }else charges+=amount;
+ }
+ if(charges!==total||(offsets!==0&&offsets!==payment))return null;
+ return {amount_minor:total,payment_offset_minor:payment,charge_sum_minor:charges,
+   provenance:"native_paid_label_and_independent_positive_charge_sum"};
+}
+function auditFinanceMoney(data,profile=null){
  const d=data||{},parse=v=>auditBridgeAmount(v),present=v=>v!=null&&String(v).trim()!=="";
  const raw=[d.grand_total,d.payment_amount].filter(present),values=[...new Set(raw.map(parse).filter(v=>v!==null))];
  const currency=auditFinanceCurrency(d.currency);
  // A valid amount must not conceal a malformed, contradictory or opposite signed field.
  const amountStatus=values.length>1?"conflicting_amounts":raw.some(v=>parse(v)===null)?"unparseable_amount":values.length===1?"known":"missing_amount";
- return {amount_minor:amountStatus==="known"?values[0]:null,currency,amount_status:amountStatus,currency_status:currency?"known":present(d.currency)?"unrecognized_currency":"missing_currency",observed_amounts:values};
+ const settlement=amountStatus==="conflicting_amounts"?auditFinanceSettlementOffset(d,profile):null;
+ return {amount_minor:settlement?.amount_minor??(amountStatus==="known"?values[0]:null),currency,
+   amount_status:settlement?"known":amountStatus,currency_status:currency?"known":present(d.currency)?"unrecognized_currency":"missing_currency",
+   observed_amounts:values,...(settlement?{settlement_offset:settlement}:{})};
 }
 function auditFinanceReferenceRole(r){
  if(r.status!=="reviewed"||r.attached_to||r.duplicate_of||r.duplicate_state==="confirmed")return "excluded_reference";
@@ -12985,24 +13012,40 @@ function auditFinanceCategoryState(r,b){
  const reviewed=auditFinanceCategory(b?.review_metadata?.organization_overrides?.service)||native;
  return {expected,native,reviewed,status:!expected?"not_comparable":!reviewed?"missing":expected===reviewed?"agreement":"difference"};
 }
+// Only deterministic equivalent forms, never fuzzy matching a different trip.
+function auditOperationAirport(value){
+ const raw=typeof value==="string"?value.trim():"";
+ if(!raw)return "";
+ const result=globalThis.BillyAirportIntelligence?.resolve(raw);
+ return result?.status==="resolved"&&result.airport.icao?auditBridgeNorm(result.airport.icao):auditBridgeNorm(raw);
+}
+function auditOperationFlight(value){
+ const raw=typeof value==="string"?value.trim().toUpperCase():"";
+ // A fuel-ticket vendor prefix is not part of an explicitly printed MYJ number.
+ // Other codes (e.g. GAS 123, 123A or a registration) are not silently rewritten.
+ const match=raw.match(/^(?:GAS\s+)?MYJ[\s-]*0*(\d+)([A-Z]?)$/);
+ return match?"myj"+match[1]+match[2].toLowerCase():auditBridgeNorm(raw);
+}
 function auditFinanceOperation(r,b,legs){
  // Never equate scheduled flights or invoice issue dates with operated service.
- const role=auditFinanceReferenceRole(r),tail=auditBridgeNorm(r.registration),flight=auditBridgeNorm(r.flight_number),airport=auditBridgeNorm(r.airport_icao);
+ const role=auditFinanceReferenceRole(r),tail=auditBridgeNorm(r.registration),flight=auditOperationFlight(r.flight_number),airport=auditOperationAirport(r.airport_icao);
  const date=auditBridgeDate(r.service_date);
  const reference={registration:r.registration||null,flight_number:r.flight_number||null,airport_icao:r.airport_icao||null,service_date:date};
  if(!["expense","nonmonetary_fuel"].includes(role))return {status:"not_applicable",reference,candidate_leg_ids:[]};
  if(!tail||!flight||!airport||!date)return {status:"insufficient_reference_context",reference,candidate_leg_ids:[]};
- const candidates=legs.filter(l=>l.status==="COMPLETED"&&auditBridgeNorm(l.aircraft)===tail&&auditBridgeNorm(l.number)===flight&&
-   [l.departure,l.arrival].some(e=>e&&auditBridgeNorm(e.airport)===airport&&e.local?.day===date));
+ const candidates=legs.filter(l=>l.status==="COMPLETED"&&auditBridgeNorm(l.aircraft)===tail&&auditOperationFlight(l.number)===flight&&
+   [l.departure,l.arrival].some(e=>e&&auditOperationAirport(e.airport)===airport&&e.local?.day===date));
  const missions=[...new Set(candidates.map(l=>l.mission).filter(Boolean))];
  const context={...reference,mission_number:missions.length===1&&candidates.every(l=>l.mission)?missions[0]:null};
  const data=b?.reviewed_data||b?.extracted_data||{},f=auditBridgeFields(data),m=b?.review_metadata||{},confirmed=m.flight_context||{},over=m.organization_overrides||{};
  const expected={registration:tail,flight_number:flight,airport_icao:airport};
  const observed={
    registration:[...f.registration,auditBridgeNorm(over.aircraft),auditBridgeNorm(confirmed.aircraft_registration)].filter(Boolean),
-   flight_number:[...f.flight_number,auditBridgeNorm(confirmed.flight_number)].filter(Boolean),
-   airport_icao:[...f.airport_icao,auditBridgeNorm(over.airport),auditBridgeNorm(confirmed.airport_icao)].filter(Boolean)
+   flight_number:[...new Set([data.flight_number,data.flight_reference,confirmed.flight_number].map(auditOperationFlight).filter(Boolean))],
+   airport_icao:[...new Set([data.airport_icao,data.airport,over.airport,confirmed.airport_icao].map(auditOperationAirport).filter(Boolean))]
  };
+ const raw_observed={flight_number:[data.flight_number,data.flight_reference,confirmed.flight_number].filter(Boolean),
+   airport_icao:[data.airport_icao,data.airport,over.airport,confirmed.airport_icao].filter(Boolean)};
  const conflicts=Object.keys(expected).filter(k=>observed[k].some(v=>v!==expected[k]));
  if(confirmed.mission_number&&context.mission_number&&confirmed.mission_number!==context.mission_number)conflicts.push("mission_number");
  if(Array.isArray(confirmed.leg_ids)&&confirmed.leg_ids.length&&candidates.length&&!confirmed.leg_ids.some(id=>candidates.some(l=>l.id===id)))conflicts.push("leg_ids");
@@ -13012,7 +13055,7 @@ function auditFinanceOperation(r,b,legs){
  if(!dateValues.length)missing.push("service_date");
  const status=conflicts.length?"context_conflict":!candidates.length?"no_completed_registry_match":candidates.length===1?"unique_registry_leg":
     context.mission_number?"multiple_legs_one_mission":"ambiguous_registry";
- return {status,reference,context,candidate_leg_ids:candidates.map(l=>l.id),conflicts,missing,observed,
+ return {status,reference,context,candidate_leg_ids:candidates.map(l=>l.id),conflicts,missing,observed,raw_observed,
    provenance:"jetread_reviewed_context_plus_imported_completed_registry_local_date",writes_authorized:false};
 }
 function auditFinanceManifestDelta(saved,incoming){
@@ -13078,7 +13121,8 @@ function auditFinanceReconciliation(manifest,plan,engineering,records,links,work
      g?.existing_family_ids?.some(id=>byId.has(id))?"physical_family_unmapped":g?.disposition==="possible_existing"?"possible_existing":g?.disposition||"unresolved";
    const jet_money={amount_minor:auditBridgeAmount(r.amount),currency:auditFinanceCurrency(r.currency)};
    const data=b?.state==="approved"&&b.reviewed_data?b.reviewed_data:b?.extracted_data;
-   const observed=auditFinanceMoney(data),native=auditFinanceMoney(b?.extracted_data),approved=approvedById.get(b?.id);
+   const profile=b?.review_metadata?.classification?.profile;
+   const observed=auditFinanceMoney(data,profile),native=auditFinanceMoney(b?.extracted_data,profile),approved=approvedById.get(b?.id);
    const billyRole=auditFinanceBillyRole(b,activePayments);
    // Approved expenses must use the exact canonical ledger, never raw OCR.
    const effective=b?.state==="approved"&&role==="expense"?
@@ -13156,7 +13200,54 @@ function auditFinanceReconciliation(manifest,plan,engineering,records,links,work
 /* Assisted approval planning v1. Read-only evidence tiers. No synthetic human
    confirmations; audit proposals are not OCR, not committed financial entries,
    and not authorization to approve. */
-const AUDIT_APPROVAL_VERSION="1.0";
+const AUDIT_APPROVAL_VERSION="1.1";
+// A transformed manual upload can have a different hash and a missing date.
+// Broad overlap evidence is intentionally biased against re-importing it. It is
+// NOT a verified identity and does not add money to the comparable ledger.
+function auditOverlapEvidence(r,b,cache){
+ const ref=cache.reference(r);
+ const roles=[b.reviewed_data,b.extracted_data].filter(Boolean);
+ const result=new Set();
+ for(const data of roles){
+   const f=cache.fields(data);
+   const vendor=ref.vendor.length>=5&&[...f.vendor].some(x=>x.length>=5&&(x.includes(ref.vendor)||ref.vendor.includes(x)));
+   const money=ref.amount!==null&&ref.currency&&f.amount.has(ref.amount)&&f.currency.has(ref.currency);
+   const day=[ref.document_date,ref.service_date].some(x=>x&&(f.document_date.has(x)||f.service_date.has(x)));
+   const sameRef=ref.reference.length>=4&&f.reference.has(ref.reference);
+   if(sameRef)result.add("printed_reference");
+   if(vendor&&money)result.add("vendor_and_money_even_if_date_missing");
+   if(day&&money)result.add("date_and_money_even_if_vendor_missing");
+   if(auditFinanceReferenceRole(r)==="nonmonetary_fuel"){
+     if(ref.reference.length>=5&&[...f.reference].some(x=>auditFuelRefCollision(ref.reference,x)))result.add("fuel_reference_variant");
+     if(vendor&&day&&ref.registration&&f.registration.has(ref.registration))result.add("fuel_vendor_date_aircraft");
+   }
+ }
+ return [...result];
+}
+function auditOverlapReview(manifest,plan,records,work,cache){
+ const src=new Map(manifest.records.map(x=>[x.record.id,x.record]));
+ const used=new Set(work.map(x=>x.source_sha256));
+ const candidates=[];
+ for(const g of plan.groups){
+   if(g.disposition!=="hold"||g.reasons.length!==1||g.reasons[0]!=="manual_upload_overlap_period"||
+     !g.sha256||used.has(g.sha256)||g.existing_family_ids.length||g.potential_record_ids.length||g.mappings.some(x=>x.candidates.length))continue;
+   const evidence=[];
+   for(const id of g.source_ids){
+     const r=src.get(id);
+     for(const b of records){
+       const signals=auditOverlapEvidence(r,b,cache);
+       if(signals.length)evidence.push({source_id:id,record_id:b.id,record_state:b.state,signals});
+     }
+   }
+   candidates.push({sha256:g.sha256,source_ids:g.source_ids,state:evidence.length?"possible_manual_duplicate":"no_observed_overlap",
+     evidence,documents:g.source_ids.map(id=>{const r=src.get(id);return {source_id:id,vendor:r.vendor,date:r.document_date,
+       reference:r.invoice_number,category:r.category,amount_minor:auditBridgeAmount(r.amount),currency:auditFinanceCurrency(r.currency)};}),
+     uploads_authorized:false});
+ }
+ return {mode:"read_only",candidate_count:candidates.filter(x=>x.state==="no_observed_overlap").length,
+   duplicate_review_count:candidates.filter(x=>x.state==="possible_manual_duplicate").length,candidates,
+   policy:"No observed overlap is not proof of absence. Exclude transformed manual originals and require explicit reviewed continuation before transfer."};
+}
 function auditApprovalPlan(manifest,plan,engineering,finance,records,jobs,links,ledger,work,verified=[]){
  const src=new Map(manifest.records.map(x=>[x.record.id,x.record]));
  const financeBySource=new Map(finance.rows.map(r=>[r.source_id,r]));
@@ -13364,11 +13455,12 @@ function auditApprovalPlan(manifest,plan,engineering,finance,records,jobs,links,
    paymentGroups.push({payment_source_id:p.source_id,expense_source_id:target?.source_id||null,record_ids:members,state,blockers,payment_money:p.jetread_money,
      proposed_expense_contribution:target?.jetread_money||null,provenance:"reviewed_reference_relationship_and_exact_logical_correspondence",writes_authorized:false});
  }
+ const overlapReview=auditOverlapReview(manifest,plan,records,work,cache);
  const migrationReview=familyCandidates.filter(g=>g.disposition==="hold"&&g.reasons.length===1&&g.reasons[0]==="manual_upload_overlap_period"&&g.exact_record_ids.length===0&&g.metadata_record_ids.length===0).map(g=>({...g,reason:"No source hash or metadata candidate; transformed manual originals still need exclusion. Not authorized for import."}));
  return {version:AUDIT_APPROVAL_VERSION,mode:"read_only",automatic_approval_enabled:false,approvals_authorized:false,paid_calls:0,
    pending_records:candidates.length,counts,projected_expenses:[...projected.values()].sort((a,b)=>a.currency.localeCompare(b.currency)),
    blockers:[...clusters].map(([code,ids])=>({code,count:ids.size,record_ids:[...ids]})).sort((a,b)=>b.count-a.count||a.code.localeCompare(b.code)),
-   candidates,inventory_counts,source_families:familyCandidates,payment_groups:paymentGroups,second_migration_review:migrationReview,
+   candidates,inventory_counts,source_families:familyCandidates,payment_groups:paymentGroups,second_migration_review:migrationReview,overlap_review:overlapReview,
    second_migration_candidates:familyCandidates.filter(g=>g.state==="new_candidate"),
    policy:"Canary candidates passed snapshot gates only. Validation is read-only. One explicit HQ-confirmed canary can approve unchanged native evidence only after migration settles; unattended approvals and enrichment writes are disabled."};
 }
