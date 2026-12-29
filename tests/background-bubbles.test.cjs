@@ -30,3 +30,38 @@ test("Only active extraction shows the prominent spinning loading donut",()=>{
   assert.match(css,/animation:billy-processing-orbit \.95s linear infinite/);
   assert.match(css,/data-status="queued"\] \.billy-processing-ring\{\s*animation:none/);
 });
+
+test("HQ queue action exposes all jobs, including queues smaller than four, without duplicate bubbles",()=>{
+ const vm=require("node:vm");
+ class Node{
+  constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.attrs={};this.listeners={};this.isConnected=true;this.classList={add:c=>{this.className=(this.className||"")+" "+c;}};}
+  append(...children){this.children.push(...children);}
+  replaceChildren(...children){this.children=children;}
+  setAttribute(k,v){this.attrs[k]=v;}
+  addEventListener(k,v){this.listeners[k]=v;}
+  all(){return [this,...this.children.flatMap(n=>n.all?.()||[])];}
+ }
+ const host=new Node("div"),section={dataset:{billyDocView:"Home"}};
+ let jobs=Array.from({length:154},(_,i)=>({id:String(i),filename:"Synthetic "+i,status:i<140?"ready":i===140?"queued":"needs_type"}));
+ let reviewed=null;
+ const window={BillyAccounts:{active:()=>true},BillyApp:{supportsHQReview:()=>true},BillyHQ:{status:()=>"complete",bubbleJobs:()=>jobs,queueSummary:rows=>({active:rows,review:rows.filter(r=>r.status==="ready").length,working:rows.filter(r=>r.status==="queued").length,attention:rows.filter(r=>r.status==="needs_type").length,archive:0}),openBubble:j=>{reviewed=j.id;}},addEventListener(){}};
+ const document={body:{dataset:{billyScreen:"uploaded"}},getElementById:()=>section,createElement:t=>new Node(t),addEventListener(){}};
+ vm.runInNewContext(read("site/background-intelligence.js"),{window,document,URL});
+ const byClass=c=>host.all().filter(n=>(n.className||"").split(" ").includes(c));
+ window.BillyBackground.renderBubbles(host);
+ assert.equal(byClass("billy-hub-metric-value")[0].textContent,"154");
+ assert.equal(byClass("billy-processing-bubble").length,0);
+ byClass("billy-queue-open")[0].listeners.click();
+ assert.equal(byClass("billy-processing-preview").length,154);
+ byClass("billy-processing-action")[0].listeners.click();
+ assert.equal(reviewed,"0");
+ jobs=jobs.slice(0,1);window.BillyBackground.renderBubbles(host);
+ assert.equal(byClass("billy-processing-preview").length,1);
+ jobs=[];window.BillyBackground.renderBubbles(host);
+ assert.equal(byClass("billy-processing-popover").length,0);
+ assert.equal(byClass("billy-hub-metric-value")[0].textContent,"0");
+ window.BillyApp.supportsHQReview=()=>false;jobs=[{id:"one",status:"ready"}];
+ window.BillyBackground.renderBubbles(host);
+ assert.equal(byClass("billy-processing-bubble").length,1);
+ assert.equal(byClass("billy-queue-open").length,0);
+});
