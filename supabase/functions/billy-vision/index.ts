@@ -13615,6 +13615,19 @@ function auditPipelineOrder(plan){
  return [...new Set([rows.find(g=>g.source_ids.length===1&&g.mime!=="application/pdf"),rows.find(g=>g.source_ids.length>1),rows.find(g=>g.mime==="application/pdf"),...rows].filter(Boolean))]
    .map(g=>({sha256:g.sha256,source_id:g.source_ids[0],bytes:g.bytes,mime:g.mime}));
 }
+// A fresh snapshot may add wholly new physical families only. Existing records,
+// including reviewed metadata, must remain identical; a new logical member of
+// an old source is a separate reconciliation problem, not an intake candidate.
+function auditManifestContinuation(saved,incoming,plan){
+ const delta=auditFinanceManifestDelta(saved,incoming);
+ if(!delta||incoming.month!==saved.month||incoming.records.some(x=>x.source.state!=="retrieved")||delta.rows.some(x=>!["unchanged","new_logical_source"].includes(x.status)))return null;
+ const oldIds=new Set(saved.records.map(x=>x.record.id)),oldHashes=new Set(saved.records.map(x=>x.source.sha256));
+ const added=incoming.records.filter(x=>!oldIds.has(x.record.id));
+ if(!added.length||added.some(x=>oldHashes.has(x.source.sha256)))return null;
+ const newGroups=plan.groups.filter(g=>!oldHashes.has(g.sha256));
+ const groups=newGroups.filter(g=>g.disposition==="new_candidate").map(g=>({sha256:g.sha256,source_id:g.source_ids[0],source_ids:g.source_ids,bytes:g.bytes,mime:g.mime}));
+ return {groups,held:newGroups.filter(g=>g.disposition!=="new_candidate").map(g=>({source_ids:g.source_ids,disposition:g.disposition,reasons:g.reasons})),delta};
+}
 async function auditPipelineBody(req,limit=2*1024*1024){
  if(!(req.headers.get("content-type")||"").startsWith("application/json")||Number(req.headers.get("content-length")||0)>limit)throw Error("Invalid body.");
  const reader=req.body.getReader(),decoder=new TextDecoder();let n=0,raw="";
@@ -13632,11 +13645,26 @@ async function auditPipelineLoad(principal,id){
 async function auditPipelineControl(req,principal){
  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
  let d;
- try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend","overlap_preview","overlap_extend","finance_report","approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action))throw Error("Invalid action.");}
+ try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend","overlap_preview","overlap_extend","manifest_preview","manifest_extend","finance_report","approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action))throw Error("Invalid action.");}
  catch{return error("Invalid pipeline request.",400);}
  if(["configure","claim"].includes(d.action)&&!await intakeEnabled(principal))return error("HQ intake is not enabled.",503);
  if(d.action==="report"||d.action==="verify")return await auditPipelineReport(principal,d);
  if(["finance_report","approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action))return await auditPipelineFinanceReport(principal,d);
+ if(["manifest_preview","manifest_extend"].includes(d.action)){
+   const p=await auditPipelineLoad(principal,d.batch_id);
+   if(!p||!p.batch.paused||!p.batch.bulk_enabled)return json({state:"pause_required"},409);
+   if(d.action==="manifest_extend"&&(d.confirmed!==true||!AUDIT_BRIDGE_HASH.test(d.reason||"")))return error("Explicit review confirmation and current snapshot required.",400);
+   let incoming;try{incoming=auditBridgeManifest(d.manifest);if(!Number.isInteger(d.token_limit)||d.token_limit<p.token_limit||d.token_limit>Math.min(2500000,p.token_limit+500000))throw Error("Invalid budget");}catch{return error("Invalid fresh manifest or bounded budget.",400);}
+   const rev=await database(principal,"POST","rpc/billy_audit_overlap_inventory",{},{p_org:principal.organization_id,p_user:principal.user_id});
+   if(rev?.state!=="inventory"||!AUDIT_BRIDGE_HASH.test(rev.token||""))return error("Inventory token unavailable.",409);
+   const [records,jobs,background,ledger]=await auditBridgeBatchInventory(principal);
+   const plan=auditBridgeBatchPlan(incoming,records,jobs,background,ledger,p.batch.cutoff);
+   const proposal=auditManifestContinuation(p.manifest,incoming,plan);
+   if(!proposal)return json({state:"not_append_only"},409);
+   if(!proposal.groups.length)return json({state:"no_candidates",count:0,held:proposal.held},200);
+   const result=await database(principal,"POST","rpc/billy_audit_manifest_continue",{},{p_org:principal.organization_id,p_user:principal.user_id,p_batch:d.batch_id,p_action:d.action,p_manifest:incoming,p_groups:proposal.groups,p_inventory:rev.token,p_budget:d.token_limit,p_snapshot:d.reason||null});
+   return json({...result,...(d.action==="manifest_preview"?{held:proposal.held}: {})},result?.state==="forbidden"?403:200);
+ }
  if(["overlap_preview","overlap_extend"].includes(d.action)){
    const p=await auditPipelineLoad(principal,d.batch_id);
    if(!p||!p.batch.paused||!p.batch.bulk_enabled)return json({state:"pause_required"},409);

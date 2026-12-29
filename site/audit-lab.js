@@ -54,18 +54,19 @@
   const attentionSummary=e("p","No attention snapshot loaded."),attentionList=e("div");
   const acknowledge=button("Acknowledge current exceptions",()=>void acknowledgeAttention());
   const fuelContinue=button("Preview fuel-release continuation",()=>void extendFuel());
+  const manifestContinue=button("Preview fresh-manifest continuation",()=>void extendManifest());
   const overlapContinue=button("Preview reviewed pre-cutoff continuation",()=>void extendOverlap());
   const retryFailed=button("Retry failed transfers once",()=>void retryPipeline());
   const auditButton=button("Refresh engineering audit",()=>void engineeringAudit());
   const verifyButton=button("Verify disputed fields with AI",()=>void verifyDisputes());
   const exportIssues=button("Export regression candidates",exportEngineering);
-  const tokenBudget=e("input");tokenBudget.type="number";tokenBudget.min="100000";tokenBudget.max="2000000";tokenBudget.step="100000";tokenBudget.value="500000";tokenBudget.setAttribute("aria-label","Recorded native extraction token threshold");
+  const tokenBudget=e("input");tokenBudget.type="number";tokenBudget.min="100000";tokenBudget.max="2500000";tokenBudget.step="100000";tokenBudget.value="500000";tokenBudget.setAttribute("aria-label","Recorded native extraction token threshold");
   const budgetLabel=e("label","Recorded extraction-token stop threshold ");budgetLabel.append(tokenBudget);
   const raiseBudget=button("Raise threshold",()=>void raisePipelineBudget());
   const engineBody=e("div"),financeBody=e("div");
   const financeButton=button("Refresh financial reconciliation",()=>void reconcileFinance()),financeExport=button("Export reconciliation",exportFinance);
   safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup,
-    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,overlapContinue,
+    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,overlapContinue,manifestContinue,
     e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
     e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
   actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,connection,status,actions,safety,
@@ -114,9 +115,10 @@
       (matches?"":" · Batch uses cutoff "+batchState.cutoff)+". "+Object.entries(batchState.job_statuses||{}).map(([k,v])=>v+" "+k).join(" · ")+". Recorded extraction tokens: "+(batchState.recorded_extraction_tokens??0)+" (not total provider usage). Pausing stops new admission; existing AI jobs may finish.":"No active migration batch loaded. Existing documents are not part of cleanup.";
     const configured=pipelineState?.state==="configured";
     pipelineSummary.textContent=configured?Object.entries(pipelineState.counts||{}).map(([k,v])=>v+" "+k).join(" · ")+" · persisted on server":"No persistent work list loaded.";
-    tokenBudget.disabled=locked;raiseBudget.disabled=!safe||!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit;
+    tokenBudget.disabled=locked;raiseBudget.disabled=!safe||!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit||Number(tokenBudget.value)>2000000;
     fuelContinue.disabled=!safe||!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||pipelineState?.items?.some(x=>["pending","leased","failed"].includes(x.state));
     overlapContinue.disabled=fuelContinue.disabled;
+    manifestContinue.disabled=fuelContinue.disabled||!bridgeActive||!manifest;
     retryFailed.disabled=!safe||!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
     const exceptions=pipelineState?.attention||[],unack=exceptions.filter(x=>!x.acknowledged_at);
     const newRoots=new Set(unack.map(x=>x.root_id)),heldRoots=new Set(exceptions.filter(x=>x.acknowledged_at&&!newRoots.has(x.root_id)).map(x=>x.root_id));
@@ -370,6 +372,23 @@
       await pipelineRequest("status");
       status.textContent=result.count+" fuel sources appended. Admission remains paused. Check token threshold and provider balance before resuming.";
     }catch(err){if(runEpoch===epoch){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}}
+    finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
+  }
+  async function extendManifest(){
+    if(manifestContinue.disabled)return;
+    const runEpoch=epoch;controlBusy=true;refresh();
+    try{
+      const token_limit=Math.min(2500000,pipelineState.token_limit+500000),fields={manifest,token_limit};
+      const data=await pipelineRequest("manifest_preview",fields);
+      if(runEpoch!==epoch)return;
+      if(data.state!=="manifest_preview"){status.textContent="Fresh manifest not extended: "+data.state;return;}
+      if(!confirm("Append "+data.count+" eligible new source families ("+data.previous_count+" → "+data.new_count+" reference records)? "+(data.held?.length||0)+" new families remain held. Prior records and work stay unchanged. Recorded extraction-token ceiling: "+token_limit+" (not a provider billing cap). Admission stays paused until you resume."))return;
+      const result=await pipelineRequest("manifest_extend",{...fields,reason:data.snapshot,confirmed:true});
+      if(runEpoch!==epoch)return;
+      if(result.state!=="manifest_extended")throw Error(result.state);
+      await pipelineRequest("status");financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
+      status.textContent=result.count+" verified new source families appended. Admission remains paused. Resume only when ready.";
+    }catch(err){if(runEpoch===epoch)status.textContent=err.message;}
     finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
   }
   async function extendOverlap(){
