@@ -11,7 +11,7 @@ function api(over={}){
  ISO_CURRENCIES:new Set(["EUR","RON","USD","DKK","RSD","CZK","CHF","PLN","TRY"]),MODEL:"test-model",providerKey:()=>"test-key",b64:bytes=>Buffer.from(bytes).toString("base64"),
  sha256:async bytes=>crypto.createHash("sha256").update(bytes).digest("hex"),
  json:(v,status=200)=>Response.json(v,{status}),error:(detail,status)=>Response.json({detail},{status}),database:async()=>[],...over});
- vm.runInContext(helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings};",ctx);return ctx.api;
+ vm.runInContext(backend.slice(backend.indexOf("function financialTransactionStatus("),backend.indexOf("function financialCardLast4("))+helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings,auditBulkReconciliation,auditBulkRepairCandidate,auditBulkSettled,financialTransactionStatus};",ctx);return ctx.api;
 }
 const plan=(a,m,rs,js=[],bg=[],ledger=[])=>a.auditBridgeBatchPlan(a.auditBridgeManifest(m),rs,js,bg,ledger,"2026-12-09");
 function eng(m,rs,js=[],bg=[],l=[]){const a=api();return a.auditEngineering(a.auditBridgeManifest(m),plan(a,m,rs,js,bg,l),rs,js,bg,l);}
@@ -413,4 +413,68 @@ test("precutoff transfer rechecks live overlap and sends only to receipt-bound s
  assert.equal((await a.auditPipelineStage(req(),p)).status,200);assert.equal(staged,1);
  records.push(record(J,{issue_date:null,invoice_number:null},H2));
  assert.equal((await a.auditPipelineStage(req(),p)).status,409);assert.equal(staged,1);
+});
+
+test("corroborated transformed metadata is a separate money tier, requires exact vendor and native money, and never authorizes import",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([src("one")])),b=record(J,{},H2),cache=a.auditBridgeCache();
+ const run=rs=>{const p=a.auditBridgeBatchPlan(m,rs,[],[],[],"2026-12-09"),e=a.auditEngineering(m,p,rs,[],[]),f=a.auditFinanceReconciliation(m,p,e,rs,[],[],[]);
+  return {f,b:a.auditBulkReconciliation(m,f,{candidates:[]},rs,[],{available:false,quarantined_child_ids:[]})};};
+ let x=run([b]);assert.equal(x.f.financial_counts.identity_unverified,1);assert.equal(x.f.reference_expense_money[0].comparable_count,0);
+ assert.equal(x.b.metadata_correspondence.length,1);assert.equal(x.b.additional_expense_comparison[0].billy_minor,4000);assert.equal(x.b.approvals_authorized,false);
+ b.extracted_data.grand_total="40.01";assert.equal(run([b]).b.metadata_correspondence.length,0);
+ b.extracted_data.grand_total="40";b.extracted_data.supplier_name="Example Company Branch";assert.equal(run([b]).b.metadata_correspondence.length,0);
+ b.extracted_data.supplier_name="Example Company";assert.equal(run([b,record(J2,{},"c".repeat(64))]).b.metadata_correspondence.length,0);
+});
+test("only genuinely quarantined queued children are isolated from bulk approval",()=>{
+ const a=api(),batch={paused:true},parent={id:J,status:"needs_type"},child={id:J2,status:"queued",nested_parent_id:J};
+ const state=(jobs,work=[],bg=[])=>a.auditBulkSettled(batch,work,jobs,bg);
+ assert.equal(state([parent,child]).available,true);assert.equal(state([parent,child]).quarantined_child_ids[0],J2);
+ for(const jobs of [[child],[{...parent,status:"done"},child],[{...parent,status:"running"},child],[parent,{...child,nested_parent_id:null}]])assert.equal(state(jobs).available,false);
+ assert.equal(state([parent,child],[{state:"pending"}]).available,false);assert.equal(state([parent,child],[],[{status:"running"}]).available,false);
+ assert.equal(a.auditBulkSettled({paused:false},[],[parent,child]).available,false);
+});
+test("bulk category repair allows accounting context only, rejects any unrelated blocker and prior human category",()=>{
+ const f=approvalFixture(),b=f.b,row={identity_status:"exact_source_correspondence",billy_role:"expense",reference_role:"expense",financial_status:"agreement",category:{expected:"handling"},jetread_money:{amount_minor:4000,currency:"EUR"},native_money:{amount_minor:4000,currency:"EUR"}};
+ const c={blockers:[{code:"category:difference"}],canary_eligible:false};
+ assert.equal(f.a.auditBulkRepairCandidate(c,row,b).category,"handling");
+ assert.equal(f.a.auditBulkRepairCandidate({...c,blockers:[...c.blockers,{code:"normalization:vat_total"}]},row,b),null);
+ b.review_metadata.category_review={source:"operator_verified"};assert.equal(f.a.auditBulkRepairCandidate(c,row,b),null);
+ delete b.review_metadata.category_review;assert.equal(f.a.auditBulkRepairCandidate(c,{...row,identity_status:"metadata_supported_review"},b),null);
+});
+test("bulk standalone POS needs native affirmative settlement, explicitly recognized sale, exact money, no conflicting links or other blocks",()=>{
+ const f=approvalFixture(),b=f.b,a=f.a;b.review_metadata.classification.profile="payment_slip";b.extracted_data.transaction_status="APPROVATA";b.extracted_data.transaction_type="DEBIT";
+ const money={amount_minor:4000,currency:"EUR"},row={identity_status:"exact_source_correspondence",reference_role:"expense",billy_role:"payment_evidence",category:{expected:"city_tax"},jetread_money:money,native_money:money,billy_money:money};
+ const c={canary_eligible:false,blockers:["classification:role_difference","finance:role_difference","payment:explicit_treatment_required"].map(code=>({code}))};
+ assert.equal(a.auditBulkRepairCandidate(c,row,b).financial_treatment,"standalone_expense");
+ assert.equal(a.auditBulkRepairCandidate(c,row,b,[{payment_document_id:b.id}]),null);
+ assert.equal(a.auditBulkRepairCandidate({...c,blockers:[...c.blockers,{code:"finance:potential_duplicate"}]},row,b),null);
+ assert.equal(a.auditBulkRepairCandidate(c,{...row,billy_money:{...money,currency:"USD"}},b),null);
+ b.extracted_data.transaction_type="RIMBORSO";assert.equal(a.auditBulkRepairCandidate(c,row,b),null);
+ b.extracted_data.transaction_type="DEBIT";b.extracted_data.transaction_status="Autorisierung erfolgt";assert.equal(a.auditBulkRepairCandidate(c,row,b),null);
+ assert.equal(a.financialTransactionStatus({reviewed_data:{transaction_status:"ODOBRENO",transaction_type:"PRODAJA"}}),"confirmed");
+ assert.equal(a.financialTransactionStatus({reviewed_data:{transaction_status:"Transazione eseguita",transaction_type:"refund"}}),"failed");
+});
+test("bulk approval endpoint uses server repair, no manual claims, action-specific evidence token and blocks stale evidence",async()=>{
+ const f=approvalFixture();f.b.review_metadata.classification.expense_category="taxi";let writes=0,validated=0;
+ const a=api({loadFlightShadowLegs:async()=>[],financialOperations:()=>({ledger:[],records_truncated:false}),approve:async(req,p,internal)=>{
+  const data=await req.json();assert.deepEqual(data.manual_confirmations,[]);assert.equal(data.reviewed_category,"hotel");assert.equal(internal.repair.kind,"reviewed_accounting_category");assert.equal(internal.bulk_mode,true);
+  if(internal.commit){writes++;return Response.json({status:"approved",approved:true,mode:"assisted_bulk"});}validated++;return Response.json({state:"validation_passed",approved:false,mode:"read_only"});
+ },database:async(_p,method,table,q)=>{assert.equal(method,"GET");assert.equal(q.organization_id,"eq.org");return ({billy_audit_pipelines:[{manifest:f.m,manifest_sha256:H}],billy_audit_batches:[{id:J2,cutoff:"2026-12-09",paused:true}],document_records:[f.b],billy_intake_jobs:f.jobs,billy_audit_sources:f.ledger,billy_audit_work_items:f.work})[table]||[];}});
+ const req=over=>new Request("https://test.invalid",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"bulk_approval_validate",batch_id:J2,record_id:J,source_id:"one",manifest_sha256:H,...over})}),p={role:"reviewer",organization_id:"org",user_id:"reviewer1"};
+ const result=await a.auditPipelineControl(req({reviewed_category:"fuel"}),p);assert.equal(result.status,200);const dry=await result.json();assert.equal(validated,1);assert.equal(writes,0);
+ const commit={action:"bulk_approval_commit",confirmed:true,evidence_key:dry.evidence_key};assert.equal((await a.auditPipelineControl(req({...commit,confirmed:false}),p)).status,400);
+ f.b.extracted_data.grand_total="42";assert.equal((await a.auditPipelineControl(req(commit),p)).status,409);assert.equal(writes,0);
+ f.b.extracted_data.grand_total="40.00";assert.equal((await a.auditPipelineControl(req(commit),p)).status,200);assert.equal(writes,1);
+ f.b.state="approved";assert.equal((await a.auditPipelineControl(req(commit),p)).status,409);assert.equal(writes,1);
+});
+
+test("full payment proposals require one reviewed relationship, matching native monies and card; never double count or persist links",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([src("invoice",{},H),src("slip",{record_kind:"payment",invoice_number:"PAY555",pays_state:"confirmed",pays_document_id:"invoice",card_last4:"1234"},H2)]));
+ const b=record(J),pay=record(J2,{invoice_number:"PAY555",card_last4:"1234",transaction_type:"sale",transaction_status:"approved"},H2);pay.review_metadata.classification.profile="payment_slip";
+ const run=(links=[])=>{const rs=[b,pay],p=a.auditBridgeBatchPlan(m,rs,[],[],[],"2026-12-09"),e=a.auditEngineering(m,p,rs,[],[],[],links),f=a.auditFinanceReconciliation(m,p,e,rs,links,[],[]);return a.auditBulkReconciliation(m,f,{candidates:[]},rs,links,{available:true,quarantined_child_ids:[]}).payment_groups[0];};
+ let x=run();assert.equal(x.state,"full_payment_proposal");assert.equal(x.expense_contribution,0);assert.equal(x.writes_authorized,false);
+ pay.extracted_data.grand_total="39.99";assert.equal(run().state,"needs_evidence");pay.extracted_data.grand_total="40.00";
+ pay.extracted_data.card_last4="4321";assert.equal(run().state,"needs_evidence");pay.extracted_data.card_last4="1234";
+ assert.equal(run([{id:"link",state:"active",payment_document_id:J2,expense_document_id:"other",currency:"EUR",amount_minor:4000}]).state,"needs_evidence");
+ m.records[1].record.pays_document_ids=["other"];assert.equal(run().state,"needs_evidence");
 });

@@ -6486,7 +6486,8 @@ async function approve(req,principal){
   if(auditDryRun&&(!intakeAccess||!canReviewIntake(principal)||source.id!==auditDryRun.record_id||
       source.source_sha256!==auditDryRun.source_sha256||
       !sameApprovalEvidence(source.extracted_data,auditDryRun.native)||
-      !sameApprovalEvidence(source.review_metadata,auditDryRun.metadata)))
+      !sameApprovalEvidence(source.review_metadata,auditDryRun.metadata)||
+      !sameApprovalEvidence(source.validation_warnings,auditDryRun.validation_warnings)))
     return error("Approval evidence changed or intake access unavailable. Refresh the audit plan.",409);
   if(source.document_type!==data.document_type)return error("Document type mismatch.",400);
   if(source.state!=="extracted")return json({detail:"This document was already approved. Reopen it to finish archival; no new edits were saved.",code:"already_approved",approval_id:source.id},409);
@@ -6756,14 +6757,23 @@ async function approve(req,principal){
     const sameMoney=auditDryRun.role==="nonmonetary_fuel"?!finalMoney:
       !!finalMoney&&finalMoney.minor===expected?.amount_minor&&finalMoney.currency===expected?.currency;
     const noEdits=sameApprovalEvidence(checked,cleanDoc(source.extracted_data,source.document_type));
-    const passed=!warnings.length&&sameMoney&&noEdits;
+    const expectedCategory=auditDryRun.repair?.category;
+    const categoryValid=!expectedCategory||reviewMetadata.classification?.expense_category===expectedCategory&&
+      !source.review_metadata?.category_review&&!source.review_metadata?.organization_overrides?.service;
+    const treatment=auditDryRun.repair?.financial_treatment;
+    const treatmentValid=!treatment||treatment==="standalone_expense"&&reviewMetadata.financial_treatment?.kind===treatment&&
+      financialTransactionStatus({...source,reviewed_data:checked})==="confirmed"&&
+      auditFinanceBillyRole({...source,review_metadata:reviewMetadata},new Set())==="expense";
+    const passed=!warnings.length&&sameMoney&&noEdits&&categoryValid&&treatmentValid;
     if(auditDryRun.commit!==true||!passed)return json({state:passed?"validation_passed":"validation_blocked",
       mode:"read_only",record_id:source.id,warning_count:warnings.length,warnings,
       canonical_money:finalMoney,reference_money:expected||null,unmodified_native:noEdits,
-      financial_agreement:sameMoney,approved:false,paid_calls:0},auditDryRun.commit===true?409:200);
-    reviewMetadata.origin="hq_assisted_audit_canary";
+      financial_agreement:sameMoney,category_agreement:categoryValid,treatment_agreement:treatmentValid,approved:false,paid_calls:0},auditDryRun.commit===true?409:200);
+    if(expectedCategory)reviewMetadata.category_review={...reviewMetadata.category_review,source:"hq_confirmed_bulk_reference_category",reference_source_id:auditDryRun.source_id};
+    if(treatment)reviewMetadata.financial_treatment={...reviewMetadata.financial_treatment,source:"hq_confirmed",audit_provenance:"reviewed_reference_plus_confirmed_native_receipt",reference_source_id:auditDryRun.source_id};
+    reviewMetadata.origin=auditDryRun.bulk_mode?"hq_assisted_audit_bulk":"hq_assisted_audit_canary";
     reviewMetadata.verification_policy="reviewed_reference_native_server_checks_no_manual_field_claims";
-    reviewMetadata.audit_assisted_approval={version:AUDIT_APPROVAL_VERSION,source:"explicit_hq_canary_confirmation",
+    reviewMetadata.audit_assisted_approval={version:AUDIT_APPROVAL_VERSION,source:auditDryRun.bulk_mode?"explicit_hq_bulk_confirmation":"explicit_hq_canary_confirmation",repair:auditDryRun.repair||null,
       batch_id:auditDryRun.batch_id,source_id:auditDryRun.source_id,source_sha256:auditDryRun.source_sha256,
       manifest_sha256:auditDryRun.manifest_sha256,evidence_key:auditDryRun.evidence_key,
       reference_money:expected,role:auditDryRun.role,confirmed_by:principal.user_id,confirmed_at:new Date().toISOString(),
@@ -6830,7 +6840,7 @@ async function approve(req,principal){
     catch{console.warn("Billy staged original archival deferred (approval saved).");}
   }
   return json({status:"approved",approval_id:source.id,document_type:data.document_type,
-    ...(auditDryRun?.commit?{mode:"assisted_canary",approved:true,paid_calls:0}:{}),
+    ...(auditDryRun?.commit?{mode:auditDryRun.bulk_mode?"assisted_bulk":"assisted_canary",approved:true,paid_calls:0}:{}),
     original_archive:originalArchive,
     vendor_registration:vendorRegistration,financial_linking:financialLinking,
     correction_count:corrections,validation_warnings:warnings,
@@ -7283,8 +7293,8 @@ function separatePosTransactionType(doc,regions){
 }
 function financialTransactionStatus(record){
   const raw=String(record?.reviewed_data?.transaction_status||"").trim().toLowerCase();
-  if(/^(?:refund|refunded|reversal|reversed|void|voided|cr[ée]dit)$/i.test(String(record?.reviewed_data?.transaction_type||"").trim()))return "failed";
-  if(/^(?:paid|approved|successful|success|completed|accepted|settled|genehmigt|verarbeitung ok|tranzactie aprobata)$/.test(raw.normalize("NFKD").replace(/\p{M}/gu,"").replace(/\s+/g," ")))return "confirmed";
+  if(/^(?:refund|refunded|reversal|reversed|void|voided|credit|rimborso|storno|povrat|povracaj|rambursare|retur|annullamento|stornierung)$/.test(String(record?.reviewed_data?.transaction_type||"").trim().toLowerCase().normalize("NFKD").replace(/\p{M}/gu,"")))return "failed";
+  if(/^(?:paid|approved|successful|success|completed|accepted|settled|genehmigt|verarbeitung ok|tranzactie aprobata|transazione eseguita|approvata|approvato|odobreno)$/.test(raw.normalize("NFKD").replace(/\p{M}/gu,"").replace(/\s+/g," ")))return "confirmed";
   // DEBIT alone is not evidence of success. Require a reviewed POS receipt,
   // affirmative authorization, verified masked-card evidence and explicit operator confirmation of the debit status.
   const d=record?.reviewed_data||{},meta=record?.review_metadata||{};
@@ -13201,7 +13211,7 @@ function auditFinanceReconciliation(manifest,plan,engineering,records,links,work
 /* Assisted approval planning v1. Read-only evidence tiers. No synthetic human
    confirmations; audit proposals are not OCR, not committed financial entries,
    and not authorization to approve. */
-const AUDIT_APPROVAL_VERSION="1.1";
+const AUDIT_APPROVAL_VERSION="1.2";
 // A transformed manual upload can have a different hash and a missing date.
 // Broad overlap evidence is intentionally biased against re-importing it. It is
 // NOT a verified identity and does not add money to the comparable ledger.
@@ -13465,6 +13475,125 @@ function auditApprovalPlan(manifest,plan,engineering,finance,records,jobs,links,
    second_migration_candidates:familyCandidates.filter(g=>g.state==="new_candidate"),
    policy:"Canary candidates passed snapshot gates only. Validation is read-only. One explicit HQ-confirmed canary can approve unchanged native evidence only after migration settles; unattended approvals and enrichment writes are disabled."};
 }
+/* Bulk audit v1: logical corroboration is deliberately a separate tier from
+   fingerprint correspondence. No inferred financial record, source import,
+   OCR edit, payment link or approval follows from this report. */
+const AUDIT_BULK_VERSION="1.0";
+function auditBulkMoneyEqual(a,b){
+ return Number.isSafeInteger(a?.amount_minor)&&a.amount_minor>0&&a.amount_minor===b?.amount_minor&&!!a.currency&&a.currency===b?.currency;
+}
+function auditBulkSettled(batch,work,jobs,background=[]){
+ const map=new Map(jobs.map(j=>[j.id,j]));
+ // The intake claim RPC requires a nested parent to be done. A child of a
+ // quarantined parent cannot run; no root or independently claimable job may
+ // be outstanding. An unknown/missing parent must NOT be assumed blocked.
+ const quarantined=jobs.filter(j=>j.status==="queued"&&j.nested_parent_id&&["needs_type","failed"].includes(map.get(j.nested_parent_id)?.status));
+ const blocked=new Set(quarantined.map(j=>j.id));
+ return {available:!!batch.paused&&!work.some(w=>["pending","leased","failed"].includes(w.state))&&
+   !jobs.some(j=>j.status==="running"||j.status==="queued"&&!blocked.has(j.id))&&
+   !background.some(j=>["queued","running"].includes(j.status)),quarantined_child_ids:[...blocked]};
+}
+function auditBulkRepairCandidate(candidate,row,b,activeLinks=[]){
+ if(!candidate||!row||!b||b.state!=="extracted"||row.identity_status!=="exact_source_correspondence")return null;
+ if(candidate.canary_eligible)return {kind:"unchanged_native",category:null,financial_treatment:null};
+ // Explicit reviewed category is accounting context, not a printed field.
+ // Never override a prior organization/human category or change profile/role.
+ // Only category is repairable in this release; all other existing gates stay.
+ const meta=b.review_metadata||{},expected=row.category?.expected;
+ if(row.reference_role==="expense"&&row.billy_role==="payment_evidence"&&b.document_type==="invoice"&&meta.classification?.profile==="payment_slip"){
+   const allowed=new Set(["classification:role_difference","finance:role_difference","category:missing","category:difference","payment:explicit_treatment_required"]);
+   // A reviewed JetRead standalone expense is evidence of accounting intent,
+   // never proof of payment by itself. Require confirmed native settlement,
+   // equal canonical money, positive amount, no links and no other blocker.
+   if(!expected||!auditFinanceCategory(expected)||b.parent_document_id||meta.financial_treatment||meta.category_review||meta.organization_overrides?.service||
+      activeLinks.some(l=>l.payment_document_id===b.id||l.expense_document_id===b.id)||
+      !auditBulkMoneyEqual(row.jetread_money,row.native_money)||!auditBulkMoneyEqual(row.jetread_money,row.billy_money)||
+      financialTransactionStatus({...b,reviewed_data:b.extracted_data})!=="confirmed"||
+      !["sale","purchase","acquisto","prodaja","vanzare","debit","payment","pagamento","kauf","verkauf"].includes(auditBridgeNorm(b.extracted_data?.transaction_type))||
+      !candidate.blockers.some(x=>x.code==="payment:explicit_treatment_required")||!candidate.blockers.every(x=>allowed.has(x.code)))return null;
+   return {kind:"reviewed_standalone_pos_expense",category:expected,financial_treatment:"standalone_expense"};
+ }
+ if(row.reference_role!=="expense"||row.billy_role!=="expense"||row.financial_status!=="agreement"||
+    !auditBulkMoneyEqual(row.jetread_money,row.native_money)||!expected||!auditFinanceCategory(expected)||
+    b.document_type!=="invoice"||!meta.classification||["payment_slip","supplier_statement","generic_document","unknown"].includes(meta.classification.profile)||
+    meta.category_review||meta.organization_overrides?.service||
+    !candidate.blockers.length||!candidate.blockers.every(x=>["category:missing","category:difference"].includes(x.code)))return null;
+ return {kind:"reviewed_accounting_category",category:expected,financial_treatment:null};
+}
+function auditBulkReconciliation(manifest,finance,approval,records,links,settled){
+ const src=new Map(manifest.records.map(x=>[x.record.id,x.record])),byId=new Map(records.map(x=>[x.id,x])),rows=new Map(finance.rows.map(x=>[x.source_id,x]));
+ const identity=new Map(),resolutions=[],totals=new Map(),active=links.filter(l=>l.state==="active"&&!l.revoked_at);
+ const cache=auditBridgeCache();
+ // Additional independent correspondence tier: exact printed identifier,
+ // vendor, date, one-to-one global metadata identity and canonical money.
+ // Old transformed uploads can have different hashes; never mark them as
+ // fingerprint matches or add their money to the strict comparable totals.
+ for(const row of finance.rows){
+   if(row.identity_status==="exact_source_correspondence"){identity.set(row.source_id,"exact_source");continue;}
+   if(row.identity_status!=="metadata_supported_review")continue;
+   const r=src.get(row.source_id),b=byId.get(row.record_id),candidate=row.metadata_candidates?.[0];
+   if(!r||!b||!candidate||row.metadata_candidates.length!==1||!['approved','extracted'].includes(b.state)||
+      row.reference_role!==row.billy_role||!['expense','payment_evidence','nonmonetary_fuel'].includes(row.reference_role))continue;
+   const data=candidate.stage==="reviewed"&&b.state==="approved"?b.reviewed_data:b.extracted_data;
+   const f=cache.fields(data),ref=cache.reference(r);
+   const exactReference=ref.reference.length>=5&&f.reference.has(ref.reference);
+   const exactVendor=ref.vendor.length>=5&&f.vendor.has(ref.vendor);
+   const day=[ref.document_date,ref.service_date].some(d=>d&&(f.document_date.has(d)||f.service_date.has(d)));
+   if(!exactVendor||!day)continue;
+   let proof;
+   if(row.reference_role==="nonmonetary_fuel"){
+     if(!ref.registration||!ref.airport_icao||!f.registration.has(ref.registration)||!f.airport_icao.has(ref.airport_icao)||
+        !(exactReference||candidate.signals.includes("fuel_reference_variant"))||row.jetread_money.amount_minor!==null||row.native_money.amount_status!=="missing_amount"||
+        row.observed_money.amount_status!=="missing_amount"||row.jetread_money.currency)continue;
+     proof=["vendor","date","registration","airport",exactReference?"printed_reference":"fuel_reference_variant"];
+   }else{
+     if(!exactReference||!auditBulkMoneyEqual(row.jetread_money,row.billy_money)||!auditBulkMoneyEqual(row.jetread_money,row.observed_money)||
+        !auditBulkMoneyEqual(row.jetread_money,row.native_money))continue;
+     if(row.reference_role==="payment_evidence"&&ref.card_last4&&(!f.card_last4.has(ref.card_last4)||f.card_last4.size!==1))continue;
+     proof=["printed_reference","vendor","date","native_and_effective_amount_currency","accounting_role"];
+   }
+   identity.set(row.source_id,"corroborated_metadata");
+   resolutions.push({source_id:row.source_id,record_id:row.record_id,record_state:row.record_state,role:row.reference_role,stage:candidate.stage,
+      proof,money:row.jetread_money,category:row.category,status:"corroborated_logical_identity_not_source_hash"});
+   if(row.reference_role==="expense"){
+     const m=row.jetread_money,t=totals.get(m.currency)||{currency:m.currency,count:0,reference_minor:0,billy_minor:0};
+     t.count++;t.reference_minor+=m.amount_minor;t.billy_minor+=row.billy_money.amount_minor;totals.set(m.currency,t);
+   }
+ }
+ const targetUses=new Map();
+ for(const r of src.values())if(r.status==="reviewed"&&r.record_kind==="payment"&&!r.duplicate_of&&!r.attached_to&&r.duplicate_state!=="confirmed"){
+   for(const id of new Set([r.pays_document_id,...(r.pays_document_ids||[])].filter(Boolean)))targetUses.set(id,(targetUses.get(id)||0)+1);
+ }
+ const payments=[];
+ for(const p of finance.rows.filter(x=>x.reference_role==="payment_evidence")){
+   const pr=src.get(p.source_id),ids=p.payment_link?.jetread_target_ids||[],target=ids.length===1?rows.get(ids[0]):null;
+   const blockers=[],pb=byId.get(p.record_id),eb=byId.get(target?.record_id);
+   if(pr?.pays_state!=="confirmed"||!target||target.reference_role!=="expense"||targetUses.get(target.source_id)!==1)blockers.push("reference_relationship_not_unique_full_payment");
+   if(!identity.has(p.source_id)||!identity.has(target?.source_id)||!pb||!eb||pb.id===eb.id||p.billy_role!=="payment_evidence"||target?.billy_role!=="expense")blockers.push("identity_or_role_unverified");
+   if(!auditBulkMoneyEqual(p.jetread_money,target?.jetread_money)||!auditBulkMoneyEqual(p.jetread_money,p.billy_money)||!auditBulkMoneyEqual(p.jetread_money,p.native_money)||
+      !auditBulkMoneyEqual(target?.jetread_money,target?.billy_money)||!auditBulkMoneyEqual(target?.jetread_money,target?.native_money))blockers.push("money_unverified_or_partial");
+   const related=active.filter(l=>l.payment_document_id===pb?.id||l.expense_document_id===eb?.id||l.expense_document_id===pb?.id||l.payment_document_id===eb?.id);
+   const matching=related.length===1&&related[0].payment_document_id===pb?.id&&related[0].expense_document_id===eb?.id&&
+      related[0].currency===p.jetread_money.currency&&Number(related[0].amount_minor)===p.jetread_money.amount_minor;
+   if(related.length&&!matching)blockers.push("existing_link_conflict");
+   if(pb&&eb){
+     const pd=pb.state==="approved"?pb.reviewed_data:pb.extracted_data,ed=eb.state==="approved"?eb.reviewed_data:eb.extracted_data;
+     const pf=cache.fields(pd),ef=cache.fields(ed),ref=cache.reference(pr);
+     if(![...pf.vendor].some(v=>v.length>=5&&ef.vendor.has(v)))blockers.push("merchant_not_exactly_corroborated");
+     if(![...pf.document_date].some(day=>ef.document_date.has(day)||ef.service_date.has(day)))blockers.push("transaction_date_not_corroborated");
+     if(!ref.card_last4||!/^\d{4}$/.test(ref.card_last4)||pf.card_last4.size!==1||!pf.card_last4.has(ref.card_last4))blockers.push("card_not_corroborated");
+     if(financialTransactionStatus({...pb,reviewed_data:pd})!=="confirmed")blockers.push("payment_outcome_unconfirmed");
+     if(pb.parent_document_id&&pb.parent_document_id!==eb.id)blockers.push("attachment_parent_conflict");
+   }
+   payments.push({payment_source_id:p.source_id,expense_source_id:target?.source_id||null,payment_record_id:pb?.id||null,expense_record_id:eb?.id||null,
+     state:matching&&!blockers.length?"already_linked":blockers.length?"needs_evidence":"full_payment_proposal",blockers,money:p.jetread_money,
+     expense_contribution:0,provenance:"unique_reviewed_relationship_native_money_merchant_date_card_and_confirmed_outcome",writes_authorized:false});
+ }
+ const exactByRecord=new Map(finance.rows.filter(r=>r.identity_status==="exact_source_correspondence").map(r=>[r.record_id,r]));
+ const eligible=approval.candidates.flatMap(c=>{const repair=auditBulkRepairCandidate(c,exactByRecord.get(c.record_id),byId.get(c.record_id),active);return repair?[{record_id:c.record_id,source_id:c.source_id,role:c.role,money:c.money,vendor:c.vendor,date:c.date,reference:c.reference,repair}]:[];});
+ return {version:AUDIT_BULK_VERSION,mode:"read_only",strict_totals_unchanged:true,metadata_correspondence:resolutions,additional_expense_comparison:[...totals.values()].sort((a,b)=>a.currency.localeCompare(b.currency)),
+   payment_groups:payments,approval_candidates:eligible,approval_available:settled.available,quarantined_child_ids:settled.quarantined_child_ids,paid_calls:0,approvals_authorized:false};
+}
 async function auditApprovalCurrentReadings(history,engineering,records,manifest){
  const result=[],byId=new Map(records.map(r=>[r.id,r])),src=new Map(manifest.records.map(x=>[x.record.id,x.record]));
  for(const v of history){
@@ -13503,11 +13632,11 @@ async function auditPipelineLoad(principal,id){
 async function auditPipelineControl(req,principal){
  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
  let d;
- try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend","overlap_preview","overlap_extend","finance_report","approval_validate","approval_canary"].includes(d.action))throw Error("Invalid action.");}
+ try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend","overlap_preview","overlap_extend","finance_report","approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action))throw Error("Invalid action.");}
  catch{return error("Invalid pipeline request.",400);}
  if(["configure","claim"].includes(d.action)&&!await intakeEnabled(principal))return error("HQ intake is not enabled.",503);
  if(d.action==="report"||d.action==="verify")return await auditPipelineReport(principal,d);
- if(["finance_report","approval_validate","approval_canary"].includes(d.action))return await auditPipelineFinanceReport(principal,d);
+ if(["finance_report","approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action))return await auditPipelineFinanceReport(principal,d);
  if(["overlap_preview","overlap_extend"].includes(d.action)){
    const p=await auditPipelineLoad(principal,d.batch_id);
    if(!p||!p.batch.paused||!p.batch.bulk_enabled)return json({state:"pause_required"},409);
@@ -13620,23 +13749,26 @@ async function auditPipelineFinanceReport(principal,d){
  const result=auditFinanceReconciliation(p.manifest,plan,engineering,records,links,work,legs,finance.ledger,finance.records_truncated,cache);
  const verified=await auditApprovalCurrentReadings(history,engineering,records,p.manifest);
  const approvalPlan=auditApprovalPlan(p.manifest,plan,engineering,result,records,jobs,links,ledger.filter(l=>l.migration_batch_id===d.batch_id),work,verified);
- approvalPlan.assisted_canary_available=!!p.batch.paused&&!work.some(w=>["pending","leased","failed"].includes(w.state))&&!jobs.some(j=>["queued","running"].includes(j.status));
- if(["approval_validate","approval_canary"].includes(d.action)){
-   const commit=d.action==="approval_canary";
+ const settled=auditBulkSettled(p.batch,work,jobs,background);
+ approvalPlan.assisted_canary_available=settled.available;
+ const bulk=auditBulkReconciliation(p.manifest,result,approvalPlan,records,links,settled);
+ if(["approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action)){
+   const bulkMode=d.action.startsWith("bulk_"),commit=["approval_canary","bulk_approval_commit"].includes(d.action);
    if(!INTAKE_UUID.test(d.record_id||"")||!AUDIT_BRIDGE_ID.test(d.source_id||"")||d.manifest_sha256!==p.manifest_sha256)return error("Refresh the approval plan before validation.",409);
    if(commit&&(d.confirmed!==true||!AUDIT_BRIDGE_HASH.test(d.evidence_key||"")))return error("Explicit HQ confirmation of the validated canary is required.",400);
-   if(commit&&(!p.batch.paused||work.some(w=>["pending","leased","failed"].includes(w.state))||jobs.some(j=>["queued","running"].includes(j.status))))
+   if(commit&&!settled.available)
      return error("Pause and settle migration processing before a canary approval.",409);
-   const candidate=approvalPlan.candidates.find(x=>x.record_id===d.record_id&&x.source_id===d.source_id&&x.canary_eligible);
+   const bulkCandidate=bulkMode?bulk.approval_candidates.find(x=>x.record_id===d.record_id&&x.source_id===d.source_id):null;
+   const candidate=approvalPlan.candidates.find(x=>x.record_id===d.record_id&&x.source_id===d.source_id&&(bulkMode?!!bulkCandidate:x.canary_eligible));
    if(!candidate)return json({state:"candidate_no_longer_eligible",mode:"read_only",approved:false},409);
    const b=records.find(r=>r.id===candidate.record_id);
    const evidence_key=await sha256(new TextEncoder().encode(JSON.stringify([AUDIT_APPROVAL_VERSION,p.manifest_sha256,d.batch_id,principal.organization_id,principal.user_id,
-     b.id,b.source_sha256,b.extracted_data,b.review_metadata,b.validation_warnings,candidate])));
+     b.id,b.source_sha256,b.extracted_data,b.review_metadata,b.validation_warnings,candidate,bulkMode?bulkCandidate.repair:null])));
    if(commit&&evidence_key!==d.evidence_key)return error("Canary evidence changed. Run read-only validation again.",409);
    const response=await approve(new Request("https://billy.invalid/approval-validation",{method:"POST",
-     body:JSON.stringify({confirmed:true,extraction_id:b.id,document_type:b.document_type,document:b.extracted_data,manual_confirmations:[]})}),principal,
-     {record_id:b.id,source_sha256:b.source_sha256,native:b.extracted_data,metadata:b.review_metadata,money:candidate.money,role:candidate.role,
-       commit,evidence_key,batch_id:d.batch_id,source_id:d.source_id,manifest_sha256:p.manifest_sha256,followups:candidate.followups,
+     body:JSON.stringify({confirmed:true,extraction_id:b.id,document_type:b.document_type,document:b.extracted_data,manual_confirmations:[],...(bulkCandidate?.repair.category?{reviewed_category:bulkCandidate.repair.category}:{}),...(bulkCandidate?.repair.financial_treatment?{financial_treatment:bulkCandidate.repair.financial_treatment}:{})})}),principal,
+     {record_id:b.id,source_sha256:b.source_sha256,native:b.extracted_data,metadata:b.review_metadata,validation_warnings:b.validation_warnings,money:candidate.money,role:candidate.role,
+       commit,evidence_key,batch_id:d.batch_id,source_id:d.source_id,manifest_sha256:p.manifest_sha256,followups:candidate.followups,bulk_mode:bulkMode,repair:bulkCandidate?.repair||null,
        proposals:candidate.proposals.filter(x=>x.kind==="operational_context")});
    if(commit||!response.ok)return response;
    const body=await response.json();
@@ -13650,7 +13782,7 @@ async function auditPipelineFinanceReport(principal,d){
    delta.changed_family_preview=preview.groups.filter(g=>g.source_ids.some(id=>changed.has(id))).map(g=>({source_ids:g.source_ids,sha256:g.sha256,disposition:g.disposition,reasons:g.reasons,
      proposed_new_source:g.disposition==="new_candidate"&&!g.source_ids.some(id=>delta.rows.find(x=>x.source_id===id)?.status!=="new_logical_source")&&!work.some(w=>w.source_sha256===g.sha256)}));
  }
- return json({state:"finance_report",mode:"read_only",manifest_sha256:p.manifest_sha256,generated_at:new Date().toISOString(),reconciliation:result,approval_plan:approvalPlan,manifest_delta:delta,
+ return json({state:"finance_report",mode:"read_only",manifest_sha256:p.manifest_sha256,generated_at:new Date().toISOString(),reconciliation:result,approval_plan:approvalPlan,bulk_automation:bulk,manifest_delta:delta,
    observation:"Paged live inventory; revalidate before any later mutation."});
 }
 async function auditPipelineReport(principal,d){

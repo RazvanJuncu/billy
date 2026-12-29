@@ -27,7 +27,7 @@
   const e=(tag,txt,cls)=>{const n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n};
   const button=(txt,fn)=>{const n=e("button",txt,"simple-secondary-action");n.type="button";n.addEventListener("click",fn);return n};
   const names={exact_source_candidate:"Exact source candidate",source_family_attention:"Source family needs review",metadata_candidate:"Metadata candidate",multiple_candidates:"Multiple candidates",unresolved:"Unresolved identity",source_unavailable:"Source unavailable"};
-  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false,pipelineState=null,verificationBusy=false,engineeringReport=null,verificationHistory=[],financeReport=null,epoch=0,attentionKey=null,restoreView=null,lastReady=false,batchFresh=false,approvalValidation=new Map(),pollAfter=0;
+  let savedScope=null,manifest=null,report=null,waiting=false,busy=false,generation=0,controller=null,autoOpened=false,waitingTimer,wirePending=null,batchBusy=false,pauseRequested=false,bridgeActive=false,batchState=null,controlBusy=false,pipelineState=null,verificationBusy=false,engineeringReport=null,verificationHistory=[],financeReport=null,epoch=0,attentionKey=null,restoreView=null,lastReady=false,batchFresh=false,approvalValidation=new Map(),bulkValidation=new Map(),pollAfter=0;
   const launch=document.getElementById("billyAuditLabLaunch");
   const dialog=e("dialog",null,"billy-audit-dialog");dialog.setAttribute("aria-label","Billy Audit Lab");
   const header=e("header"),heading=e("h1","Audit Lab"),close=button("Close",()=>{if(batchBusy||verificationBusy){pauseRequested=true;status.textContent="Pausing after current source…";return;}savePrefs({open:false});dialog.close();});
@@ -74,11 +74,11 @@
   const style=e("style");style.textContent=".billy-audit-dialog{box-sizing:border-box;width:min(960px,95vw);max-height:88vh;overflow:auto;background:var(--surface,#121719);color:var(--text,#edf1f3);border:1px solid #48545a;border-radius:14px;padding:20px;text-align:left}.billy-audit-dialog::backdrop{background:#0009}.billy-audit-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.billy-audit-dialog h1{font-size:23px;margin:0}.billy-audit-dialog h2{font-size:16px;margin:18px 0 8px}.billy-audit-dialog p{font-size:13px;line-height:1.55}.billy-audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.billy-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.billy-audit-tile{border:1px solid #48545a;padding:10px;border-radius:8px;font-size:12px;overflow-wrap:anywhere}.billy-audit-tile strong{display:block;font-size:22px}.billy-audit-dialog table{width:100%;border-collapse:collapse;font-size:12px}.billy-audit-dialog th,.billy-audit-dialog td{text-align:left;padding:7px;vertical-align:top;border-bottom:1px solid #48545a;overflow-wrap:anywhere}.billy-audit-scroll{overflow:auto;max-height:45vh}.billy-audit-dialog select{max-width:100%;font:inherit;margin:8px 0;padding:5px}.billy-audit-dialog details{margin:12px 0}.billy-audit-status{min-height:1.5em;color:#a6bbc9}";document.head.append(style);
   function resetMonth(){
     batchFresh=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];report=null;financeReport=null;attentionKey=null;
-    approvalValidation.clear();financeBody.replaceChildren();engineBody.replaceChildren();body.replaceChildren();
+    approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();engineBody.replaceChildren();body.replaceChildren();
   }
   function invalidate(){
     if(savedScope===scope())return;
-    epoch++;controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();financeReport=null;approvalValidation.clear();financeBody.replaceChildren();
+    epoch++;controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
     attentionKey=null;lastReady=false;batchFresh=false;autoOpened=false;restoreView=null;
     if(dialog.open)dialog.close();
     if(savedScope){
@@ -137,6 +137,8 @@
     financeButton.disabled=!configured||locked;financeExport.disabled=!financeReport||locked;
     const approvalButton=financeBody.querySelector("[data-approval-validate]");if(approvalButton)approvalButton.disabled=!safe||!configured||locked||!financeReport?.approval_plan?.candidates.some(x=>x.canary_eligible&&!approvalValidation.has(x.record_id));
     const approveButton=financeBody.querySelector("[data-approval-canary]");if(approveButton)approveButton.disabled=!safe||!configured||locked||!batchState?.paused||!financeReport?.approval_plan?.assisted_canary_available||![...approvalValidation.values()].some(v=>v.state==="validation_passed"&&v.evidence_key);
+    const bulkValidate=financeBody.querySelector("[data-bulk-validate]");if(bulkValidate)bulkValidate.disabled=!safe||!configured||locked||!financeReport?.bulk_automation?.approval_candidates.some(x=>!bulkValidation.has(x.record_id));
+    const bulkApprove=financeBody.querySelector("[data-bulk-approve]");if(bulkApprove)bulkApprove.disabled=!safe||!configured||locked||!batchState?.paused||!financeReport?.bulk_automation?.approval_available||!bulkValidatedTargets(financeReport).length;
     pause.hidden=!batchBusy&&!verificationBusy;pause.disabled=pauseRequested;
     if(connected&&!autoOpened&&(validChallenge||restoreView?.open)){
       autoOpened=true;void open();
@@ -208,7 +210,7 @@
     const encoded=JSON.stringify(value);
     if(!encoded||new TextEncoder().encode(encoded).byteLength>LIMIT||value?.schema!==PROTOCOL||!Array.isArray(value.records)||value.records.length>500)
       throw Error("Invalid or oversized manifest.");
-    manifest=value;report=null;financeReport=null;approvalValidation.clear();financeBody.replaceChildren();
+    manifest=value;report=null;financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
     if(cutoff.value.slice(0,7)!==value.month){resetMonth();cutoff.value=value.month+"-01";savePrefs({cutoff:cutoff.value,finance:false,engineering:false});}
     status.textContent="Received "+value.records.length+" source records for "+value.month+". Ready for read-only reconciliation.";
     body.replaceChildren();refresh();
@@ -312,10 +314,10 @@
       const result=await res.json().catch(()=>({}));
       if(account!==scope()||runEpoch!==epoch||day!==cutoff.value)return null;
       if(!res.ok){if(res.status===546)pollAfter=Date.now()+60000;throw Error((result.state||result.detail||result.code||result.message||"Batch control failed (HTTP "+res.status+").")+(result.blockers?.length?": "+result.blockers.join(", "):""));}
-      if(batchState?.batch_id!==result.batch_id&&result.state==="active"){pipelineState=null;financeReport=null;approvalValidation.clear();financeBody.replaceChildren();engineeringReport=null;engineBody.replaceChildren();}
+      if(batchState?.batch_id!==result.batch_id&&result.state==="active"){pipelineState=null;financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();engineeringReport=null;engineBody.replaceChildren();}
       batchState=result.state==="active"?result:null;batchFresh=true;
       if(action==="status"&&batchState){try{await pipelineRequest("status");}catch(err){if(runEpoch===epoch){batchFresh=false;status.textContent="Batch loaded; work-list refresh failed: "+err.message;}}}
-      if(!batchState){pipelineState=null;financeReport=null;approvalValidation.clear();financeBody.replaceChildren();if(action==="rollback"){engineeringReport=null;verificationHistory=[];engineBody.replaceChildren();}}
+      if(!batchState){pipelineState=null;financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();if(action==="rollback"){engineeringReport=null;verificationHistory=[];engineBody.replaceChildren();}}
       if(action==="rollback")status.textContent="Cleanup complete: "+result.sources+" sources, "+result.jobs+" jobs and "+result.records+" unapproved records removed. Earlier records untouched. Source receipt retained.";
       else if(action!=="status")status.textContent=action==="pause"?"New admission paused. Existing AI jobs may finish.":action==="unlock"?"Bulk admission unlocked. Approval remains manual.":"Batch "+action+" confirmed.";
       return result;
@@ -384,7 +386,7 @@
       const result=await pipelineRequest("overlap_extend",{reason:data.snapshot,confirmed:true});
       if(runEpoch!==epoch||id!==batchState?.batch_id)return;
       if(result.state!=="overlap_extended")throw Error(result.state);
-      await pipelineRequest("status");financeReport=null;approvalValidation.clear();financeBody.replaceChildren();
+      await pipelineRequest("status");financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
       status.textContent=result.count+" reviewed sources appended. Admission remains paused. Verify the budget and resume the existing bulk pipeline when ready.";
     }catch(err){if(runEpoch===epoch){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}}
     finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
@@ -510,6 +512,7 @@
     const fmt=v=>Number.isSafeInteger(v)?(v/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):"—";
     const moneyTable=items=>table(["Group","Currency","JetRead total","Comparable records","JetRead comparable","Billy comparable","Billy − JetRead","JetRead not comparable"],items.map(x=>[x.group,x.currency,fmt(x.reference_minor),x.comparable_count+"/"+x.reference_count,fmt(x.comparable_jetread_minor),fmt(x.comparable_billy_minor),fmt(x.comparable_delta_minor),fmt(x.noncomparable_reference_minor)]));
     financeBody.append(e("h2","Expense reconciliation"),moneyTable(r.reference_expense_money));
+    if(financeReport.bulk_automation)renderBulkAutomation(financeReport.bulk_automation,fmt);
     if(financeReport.approval_plan)renderApprovalPlan(financeReport.approval_plan,fmt);
     const dimension=e("select"),dimOut=e("div");
     for(const k of ["category","aircraft","mission","vendor"]){const o=e("option",k);o.value=k;dimension.append(o);}
@@ -539,6 +542,70 @@
       [x.operation.status,x.operation.context?.mission_number,x.operation.candidate_leg_ids?.length+" legs"].filter(Boolean).join(" · "),x.issues.join("; ")])));
     filter.addEventListener("change",showRows);detail.append(filter,list);showRows();financeBody.append(detail);
     const orphan=e("details");orphan.append(e("summary","Billy records without exact logical correspondence · "+r.unmapped_billy_records.length),table(["Billy ID","State","Profile","Metadata candidate sources"],r.unmapped_billy_records.map(x=>[x.record_id,x.state,x.profile,x.candidate_sources.join(", ")])));financeBody.append(orphan);
+  }
+  function bulkValidatedTargets(snapshot){
+    return (snapshot?.bulk_automation?.approval_candidates||[]).filter(x=>bulkValidation.get(x.record_id)?.state==="validation_passed"&&bulkValidation.get(x.record_id)?.evidence_key).slice(0,25);
+  }
+  function bulkMoneySummary(targets,fmt){
+    const map=new Map();for(const x of targets){if(x.role!=="expense"||!Number.isSafeInteger(x.money?.amount_minor)||!x.money.currency)continue;map.set(x.money.currency,(map.get(x.money.currency)||0)+x.money.amount_minor);}
+    return [...map.entries()].sort().map(([c,a])=>fmt(a)+" "+c).join(" · ")||"No monetary expenses";
+  }
+  function renderBulkAutomation(b,fmt){
+    const panel=e("section"),grid=e("div",null,"billy-audit-grid");
+    grid.append(tile("Corroborated metadata identities",b.metadata_correspondence.length),tile("Full payment proposals",b.payment_groups.filter(x=>x.state==="full_payment_proposal").length),tile("Bulk approval candidates",b.approval_candidates.length),tile("Validated",bulkValidatedTargets(financeReport).length));
+    panel.append(e("h2","Bulk reconciliation & repair"),grid,e("p","Additional logical matches are automatically recomputed from independent metadata and money. They are NOT source-hash matches and do not change the strict totals or authorize imports. Payment proposals are read-only and add no expense."));
+    panel.append(table(["Currency","Additional expense records","JetRead amount","Billy amount"],b.additional_expense_comparison.map(x=>[x.currency,x.count,fmt(x.reference_minor),fmt(x.billy_minor)])));
+    const identities=e("details");identities.append(e("summary","Corroborated logical correspondence · "+b.metadata_correspondence.length),table(["Reference source","Billy record","Role / state","Proof"],b.metadata_correspondence.map(x=>[x.source_id,x.record_id,x.role+" · "+x.record_state,x.proof.join("; ")])));panel.append(identities);
+    const payments=e("details");payments.append(e("summary","Payment proposals and residual blockers · "+b.payment_groups.length),table(["Payment source","Expense source","State","Amount","Blockers"],b.payment_groups.map(x=>[x.payment_source_id,x.expense_source_id,x.state,fmt(x.money.amount_minor)+" "+(x.money.currency||""),x.blockers.join("; ")])));panel.append(payments);
+    const validate=button("Validate next 25 bulk candidates (read-only)",()=>void validateBulk());validate.dataset.bulkValidate="1";
+    const apply=button("Approve validated batch (up to 25)",()=>void approveBulk());apply.dataset.bulkApprove="1";
+    panel.append(validate,apply,e("p","Explicit HQ confirmation only. Native fields and source bytes are preserved; permitted accounting repairs are a reviewed category or a confirmed standalone POS expense. Other conflicts remain pending. A post-approval archive problem stops further approval until checked."));
+    if(b.quarantined_child_ids.length)panel.append(e("p",b.quarantined_child_ids.length+" queued child item(s) are isolated behind quarantined parents; their families remain unresolved."));
+    if(!b.approval_available)panel.append(e("p","Approval is unavailable: pause and settle claimable migration work first."));
+    const candidates=e("details");candidates.open=true;candidates.append(e("summary","Bulk candidates · "+b.approval_candidates.length),table(["Document","Role","Reference amount","Repair","Validation"],b.approval_candidates.map(x=>[[x.vendor,x.date,x.reference,x.record_id].filter(Boolean).join(" · "),x.role,fmt(x.money?.amount_minor)+" "+(x.money?.currency||""),[x.repair.kind,x.repair.category].filter(Boolean).join(" · "),bulkValidation.get(x.record_id)?.detail||bulkValidation.get(x.record_id)?.state||"Not validated"])));panel.append(candidates);
+    panel.append(e("p","Validated incremental expense total (not posted): "+bulkMoneySummary(bulkValidatedTargets(financeReport),fmt)));financeBody.append(panel);
+  }
+  async function validateBulk(){
+    if(!ready()||!batchFresh||controlBusy||batchBusy||verificationBusy||busy||waiting||!financeReport?.bulk_automation)return;
+    const snapshot=financeReport,runEpoch=epoch,id=batchState?.batch_id,targets=snapshot.bulk_automation.approval_candidates.filter(x=>!bulkValidation.has(x.record_id)).slice(0,25);
+    if(!targets.length)return;controlBusy=true;refresh();
+    try{for(let i=0;i<targets.length;i++){
+      const x=targets[i];if(runEpoch!==epoch||id!==batchState?.batch_id||financeReport!==snapshot)break;
+      status.textContent="Bulk validation "+(i+1)+"/"+targets.length+" · no paid AI or writes.";
+      try{
+        const r=await pipelineRequest("bulk_approval_validate",{record_id:x.record_id,source_id:x.source_id,manifest_sha256:snapshot.manifest_sha256});
+        if(runEpoch!==epoch||financeReport!==snapshot)break;
+        if(r.mode!=="read_only"||r.approved!==false)throw Error("Unexpected validation response.");
+        bulkValidation.set(x.record_id,{state:r.state,evidence_key:r.evidence_key||null,detail:r.state==="validation_passed"?"Validated — not approved":(r.warnings||[]).join("; ")||"Server gate blocked this candidate."});
+      }catch(err){if(runEpoch!==epoch||financeReport!==snapshot)break;bulkValidation.set(x.record_id,{state:"validation_blocked",detail:err.message});if(/WORKER_RESOURCE_LIMIT|HTTP 546/i.test(err.message))break;}
+    }
+    if(runEpoch===epoch&&financeReport===snapshot){renderFinance();status.textContent="Bulk validation finished. No document was changed or approved.";}}
+    finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
+  }
+  async function approveBulk(){
+    if(!ready()||!batchFresh||controlBusy||batchBusy||verificationBusy||busy||waiting||!batchState?.paused||!financeReport?.bulk_automation?.approval_available)return;
+    const snapshot=financeReport,runEpoch=epoch,id=batchState.batch_id,targets=bulkValidatedTargets(snapshot),fmt=v=>Number.isSafeInteger(v)?(v/100).toFixed(2):"—";
+    if(!targets.length)return;
+    const list=targets.map(x=>[x.vendor,x.reference,x.role,fmt(x.money?.amount_minor)+" "+(x.money?.currency||""),x.repair.kind,x.repair.category,x.record_id].filter(Boolean).join(" · ")).join("\n");
+    if(!window.confirm("Approve "+targets.length+" individually validated documents?\nIncremental expenses: "+bulkMoneySummary(targets,fmt)+"\n\n"+list+"\n\nEach record is independently revalidated before approval. No OCR changes or payment links. Stale candidates are skipped; uncertain results stop the batch."))return;
+    if(runEpoch!==epoch||financeReport!==snapshot||id!==batchState?.batch_id)return;
+    controlBusy=true;refresh();let confirmed=0,skipped=0,stopped="";
+    try{for(let i=0;i<targets.length;i++){
+      const x=targets[i];if(runEpoch!==epoch||id!==batchState?.batch_id||financeReport!==snapshot){stopped="Session changed.";break;}
+      status.textContent="Approving validated documents "+(i+1)+"/"+targets.length+" · "+confirmed+" confirmed.";
+      try{
+        const r=await pipelineRequest("bulk_approval_commit",{record_id:x.record_id,source_id:x.source_id,manifest_sha256:snapshot.manifest_sha256,evidence_key:bulkValidation.get(x.record_id).evidence_key,confirmed:true});
+        if(runEpoch!==epoch||financeReport!==snapshot)break;
+        if(r.mode!=="assisted_bulk"||r.approved!==true||r.approval_id!==x.record_id)throw Error("Unexpected approval receipt.");
+        confirmed++;
+        if(r.original_archive!=="stored"){stopped="Approval saved, original archival needs checking.";break;}
+      }catch(err){
+        if(runEpoch!==epoch||financeReport!==snapshot)break;
+        // These explicit server responses guarantee no approval for this request.
+        if(["candidate_no_longer_eligible","validation_blocked"].includes(err.message)||err.message.includes("Canary evidence changed")){skipped++;continue;}
+        stopped="Uncertain or blocked response: "+err.message+". Refresh saved state before retrying.";break;
+      }
+    }}finally{if(runEpoch===epoch&&id===batchState?.batch_id){financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();controlBusy=false;batchFresh=false;status.textContent="Bulk approval: "+confirmed+" confirmed · "+skipped+" skipped · "+(targets.length-confirmed-skipped)+" not confirmed. "+stopped+" Refresh batch and financial reconciliation.";refresh();}}
   }
   function renderApprovalPlan(a,fmt){
     const panel=e("section"),grid=e("div",null,"billy-audit-grid");
@@ -621,7 +688,7 @@
       if(runEpoch!==epoch||id!==batchState?.batch_id)return;
       message="Canary response not confirmed. Do not retry blindly; refresh batch and financial reconciliation to check the saved state. "+err.message;
     }finally{
-      if(runEpoch===epoch&&id===batchState?.batch_id){financeReport=null;approvalValidation.clear();financeBody.replaceChildren();controlBusy=false;batchFresh=false;status.textContent=message||"Refresh reconciliation.";refresh();}
+      if(runEpoch===epoch&&id===batchState?.batch_id){financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();controlBusy=false;batchFresh=false;status.textContent=message||"Refresh reconciliation.";refresh();}
     }
   }
   async function reconcileFinance(){
@@ -631,7 +698,7 @@
       const data=await pipelineRequest("finance_report",manifest?{manifest}:{});
       if(account!==scope()||runEpoch!==epoch||day!==cutoff.value)return;
       if(data.state!=="finance_report"||data.mode!=="read_only")throw Error("Unexpected reconciliation response.");
-      financeReport=data;approvalValidation.clear();renderFinance();savePrefs({finance:true});status.textContent="Financial reconciliation complete. No uploads, approvals, or paid AI calls.";
+      financeReport=data;approvalValidation.clear();bulkValidation.clear();renderFinance();savePrefs({finance:true});status.textContent="Financial reconciliation complete. No uploads, approvals, or paid AI calls.";
     }catch(err){if(account===scope()&&runEpoch===epoch)status.textContent="Financial refresh failed; previous report retained. "+err.message;}
     finally{if(account===scope()&&runEpoch===epoch){controlBusy=false;refresh();}}
   }
