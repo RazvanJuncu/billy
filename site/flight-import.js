@@ -60,7 +60,7 @@
         const r={
           atl_number:ident(get("A"),/^[A-Z0-9-]{1,32}$/,true),
           mission_number:ident(get("B"),/^[A-Z0-9-]{1,32}$/),
-          status:ident(get("C"),/^(?:READY|OPEN|DELAYED|ACTIVE|TERMINATED|COMPLETED|CANCELLED)$/),
+          status:ident(get("C"),/^(?:READY|OPEN|DELAYED|ACTIVE|TERMINATED|COMPLETED|CANCELLED|CANCELED|CHANGED)$/).replace(/^CANCELED$/, "CANCELLED"),
           aircraft_registration:ident(get("D"),/^[A-Z0-9-]{2,12}$/),
           flight_number:ident(get("E"),/^[A-Z0-9]{2,12}$/),category:str(get("F"),80),
           scheduled_date:date(get("G")),scheduled_obt:clock(get("H")),
@@ -189,15 +189,18 @@
   const $=id=>root.document.getElementById(id);
   const panel=$("billyFlightImport"),file=$("billyFlightFile"),paste=$("billyFlightPaste"),preview=$("billyFlightPreview"),feedback=$("billyFlightFeedback"),commit=$("billyFlightCommit"),read=$("billyFlightRead"),summary=$("billyFlightSummary");
   if(!panel||!file||!paste||!preview||!feedback||!commit||!read||!summary)return;
-  let parsed=null,scope=null,epoch=0,busy=false;
-  function clear(){epoch++;parsed=null;file.value="";paste.value="";preview.replaceChildren();feedback.textContent="";summary.textContent="";commit.disabled=true;busy=false;read.disabled=false;file.disabled=false;paste.disabled=false;}
-  function invalidate(){parsed=null;preview.replaceChildren();commit.disabled=true;}
-  function showRows(rows){
+  let parsed=null,previewToken=null,scope=null,epoch=0,busy=false;
+  function clear(){epoch++;parsed=null;previewToken=null;file.value="";paste.value="";preview.replaceChildren();feedback.textContent="";summary.textContent="";commit.disabled=true;busy=false;read.disabled=false;file.disabled=false;paste.disabled=false;}
+  function invalidate(){parsed=null;previewToken=null;preview.replaceChildren();commit.disabled=true;}
+  function showRows(rows,plan){
     parsed=rows;preview.replaceChildren();
     const d=root.document,head=d.createElement("p");
     const dates=rows.map(r=>r.scheduled_date).sort(),aircraft=new Set(rows.map(r=>r.aircraft_registration));
     head.textContent=rows.length+" flight legs · "+aircraft.size+" aircraft · "+dates[0]+" to "+dates.at(-1)+" UTC";
     preview.append(head);
+    const summary=d.createElement("p");summary.textContent=`${plan.inserted} new · ${plan.updated} updates · ${plan.unchanged} unchanged · ${plan.revisions.length} schedule revisions · ${plan.absent.length} existing legs not in export (retained)`;preview.append(summary);
+    for(const entry of [...plan.revisions,...plan.absent]){const detail=d.createElement("p");detail.textContent=entry.label;preview.append(detail);}
+    previewToken=plan.preview_token;
     const table=d.createElement("table"),thead=d.createElement("thead"),tr=d.createElement("tr");
     for(const label of ["Flight","Aircraft","Route","Scheduled UTC","Status"]){const th=d.createElement("th");th.textContent=label;tr.append(th);}
     thead.append(tr);table.append(thead);const body=d.createElement("tbody");
@@ -241,18 +244,18 @@
     if(busy||!scope)return;invalidate();busy=true;read.disabled=true;file.disabled=true;paste.disabled=true;const token=epoch;
     try{
       const rows=file.files?.[0]?await workbookRows(await file.files[0].arrayBuffer()):pasteRows(paste.value);
-      if(token!==epoch)return;showRows(parseRows(rows));feedback.textContent="Preview ready. Confirm to import.";
+      if(token!==epoch)return;const parsedRows=parseRows(rows);const plan=await request("POST",{rows:parsedRows,preview:true});if(token!==epoch)return;if(plan.status!=="preview"||!plan.preview_token)throw Error(plan.reason||"Server preview unavailable.");showRows(parsedRows,plan);feedback.textContent="Server preview ready. Confirm to import; absent legs are retained.";
     }catch(e){if(token===epoch)feedback.textContent=e.message;}
     finally{if(token===epoch){busy=false;read.disabled=false;file.disabled=false;paste.disabled=false;}}
   });
   commit.addEventListener("click",async()=>{
     if(busy||!parsed||!scope)return;busy=true;commit.disabled=true;read.disabled=true;file.disabled=true;paste.disabled=true;const token=epoch;
     try{
-      const r=await request("POST",{rows:parsed});if(token!==epoch)return;
+      const r=await request("POST",{rows:parsed,preview_token:previewToken});if(token!==epoch)return;
       if(r.status!=="imported")throw Error(r.reason||"Import rejected.");
       feedback.textContent=r.inserted+" added · "+r.updated+" updated · "+r.unchanged+" unchanged · "+r.registry_count+" registry legs";
-      parsed=null;file.value="";paste.value="";preview.replaceChildren();void load();
-    }catch(e){if(token===epoch){feedback.textContent=e.message;commit.disabled=!parsed;}}
+      parsed=null;previewToken=null;file.value="";paste.value="";preview.replaceChildren();void load();
+    }catch(e){if(token===epoch){feedback.textContent=e.message;invalidate();}}
     finally{if(token===epoch){busy=false;read.disabled=false;file.disabled=false;paste.disabled=false;}}
   });
 })(typeof window!=="undefined"?window:globalThis);

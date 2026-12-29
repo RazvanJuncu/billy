@@ -11985,11 +11985,12 @@ async function runIntakeJob(owner,job){
 // Manual Skylegs adapter: the browser sends only allowlisted typed operational
 // fields. Never retain the workbook or trust an organization/actor from JSON.
 function validateManualFlightRows(body){
-  if(!body||typeof body!=="object"||Object.keys(body).some(k=>k!=="rows")||
+  if(!body||typeof body!=="object"||Object.keys(body).some(k=>!["rows","preview","preview_token"].includes(k))||
+    (body.preview!==undefined&&body.preview!==true)||(body.preview_token!==undefined&&(typeof body.preview_token!=="string"||!/^([a-f0-9]{32})$/.test(body.preview_token)))||(body.preview===true&&body.preview_token!==undefined)||
     !Array.isArray(body.rows)||body.rows.length<1||body.rows.length>2000)throw Error("Expected 1–2,000 flight rows.");
   const patterns={
     mission_number:/^[A-Z0-9-]{1,32}$/,flight_number:/^[A-Z0-9]{2,12}$/,aircraft_registration:/^[A-Z0-9-]{2,12}$/,
-    departure_icao:/^[A-Z]{4}$/,arrival_icao:/^[A-Z]{4}$/,status:/^(?:READY|OPEN|DELAYED|ACTIVE|TERMINATED|COMPLETED|CANCELLED)$/,
+    departure_icao:/^[A-Z]{4}$/,arrival_icao:/^[A-Z]{4}$/,status:/^(?:READY|OPEN|DELAYED|ACTIVE|TERMINATED|COMPLETED|CANCELLED|CHANGED)$/,
     atl_number:/^[A-Z0-9-]{1,32}$/,actual_departure_icao:/^[A-Z]{4}$/,actual_arrival_icao:/^[A-Z]{4}$/
   };
   const dates=["scheduled_date","estimated_date","actual_date"];
@@ -12035,7 +12036,7 @@ async function flightRegistry(req,principal){
     ]);
     return json({manual_enabled:settings[0]?.manual_enabled!==false,last_import:history[0]||null});
   }
-  let rows;
+  let rows,requestBody;
   try{
     const declared=Number(req.headers.get("content-length")||0);
     if(declared>2e6)return error("Flight import exceeds size limit.",413);
@@ -12047,12 +12048,14 @@ async function flightRegistry(req,principal){
       chunks.push(decoder.decode(value,{stream:true}));}}
     finally{reader.releaseLock();}
     chunks.push(decoder.decode());
-    rows=validateManualFlightRows(JSON.parse(chunks.join("")));
+    requestBody=JSON.parse(chunks.join(""));rows=validateManualFlightRows(requestBody);
+    if(requestBody.preview!==true&&!requestBody.preview_token)return error("Run the server import preview before confirming.",409);
   }catch(e){return error(e instanceof SyntaxError?"Invalid flight import JSON.":e.message,400);}
-  const result=await database(principal,"POST","rpc/billy_ingest_manual_flights",{},
-    {p_org:principal.organization_id,p_actor:principal.user_id,p_rows:rows});
+  const result=await database(principal,"POST","rpc/billy_sync_manual_flights",{},
+    {p_org:principal.organization_id,p_actor:principal.user_id,p_rows:rows,p_preview_token:requestBody.preview_token??null});
   if(result?.status==="disabled")return error("Manual flight ingestion has been disabled.",409);
   if(result?.status==="conflict")return error(result.reason||"Flight identity conflict.",409);
+  if(result?.status==="preview"&&requestBody.preview===true)return json(result);
   if(result?.status!=="imported")return error("Flight import did not complete.",503);
   return json(result);
 }
