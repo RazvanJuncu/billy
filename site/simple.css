@@ -1731,7 +1731,7 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 #simpleUploaded .simple-document-status{white-space:normal;text-align:right}
 @media(max-width:720px){#simpleUploaded .simple-document-status{text-align:left}.billy-archive-summary-copy{display:grid;gap:3px}.billy-processing-summary{max-width:210px}}
 
-/* Document workspace: one status strip, task actions and compact archive navigation. */
+/* Document workspace: one status strip and compact top controls; preserve category bubbles. */
 #simpleUploaded{gap:16px}
 #simpleUploaded[data-billy-doc-view="Home"]{justify-content:flex-start}
 #simpleUploaded .billy-hub-heading-row{margin:0;gap:12px;flex-wrap:nowrap}
@@ -1767,13 +1767,6 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch[hidden]{display:none!important}
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch span{margin-left:7px;color:#92999f}
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch:hover,#simpleUploaded .billy-hub-tools .billy-flight-import:not([open]):hover{background:#191c1e!important}
-#simpleUploaded[data-billy-doc-view="Home"] .billy-hub-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:none;margin:7px 0 20px;justify-items:stretch}
-#simpleUploaded[data-billy-doc-view="Home"] .billy-hub-grid>.billy-hub-app{display:flex;flex-direction:row;align-items:center;gap:13px;width:100%;max-width:none;min-height:76px;padding:12px!important;border:1px solid #292d30!important;border-radius:10px;background:#141618!important;text-align:left;box-sizing:border-box}
-#simpleUploaded[data-billy-doc-view="Home"] .billy-hub-app:hover{background:#1d2022!important;border-color:#44494e!important}
-#simpleUploaded[data-billy-doc-view="Home"] .billy-hub-circle{width:42px;height:42px;flex:none;border-radius:10px;background:#24282b;transform:none;box-shadow:none}
-#simpleUploaded[data-billy-doc-view="Home"] .billy-hub-symbol{width:23px;height:23px}
-#simpleUploaded[data-billy-doc-view="Home"] .billy-hub-label{font-size:14px;white-space:normal}
-#simpleUploaded[data-billy-doc-view="Home"] .billy-hub-app::after{content:"›";margin-left:auto;color:#8e969c;font-size:20px;line-height:1}
 @media(max-width:720px){
  #simpleUploaded{gap:12px}
  .billy-hub-overview{flex-direction:column}
@@ -1781,8 +1774,4 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
  .billy-hub-overview>.billy-hub-processing-slot,.billy-hub-overview>.billy-hub-attention-slot{border-top:1px solid #282b2e}
  .billy-hub-overview .billy-hub-metric-value{font-size:26px}
  .billy-hub-overview .billy-processing-popover{left:0;right:auto;width:100%}
- #simpleUploaded[data-billy-doc-view="Home"] .billy-hub-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
- #simpleUploaded[data-billy-doc-view="Home"] .billy-hub-grid>.billy-hub-app{min-height:64px;gap:8px;padding:9px!important}
- #simpleUploaded[data-billy-doc-view="Home"] .billy-hub-circle{width:34px;height:34px}
- #simpleUploaded[data-billy-doc-view="Home"] .billy-hub-label{font-size:12px}
 }
