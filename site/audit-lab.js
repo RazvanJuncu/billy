@@ -54,6 +54,7 @@
   const attentionSummary=e("p","No attention snapshot loaded."),attentionList=e("div");
   const acknowledge=button("Acknowledge current exceptions",()=>void acknowledgeAttention());
   const fuelContinue=button("Preview fuel-release continuation",()=>void extendFuel());
+  const overlapContinue=button("Preview reviewed pre-cutoff continuation",()=>void extendOverlap());
   const retryFailed=button("Retry failed transfers once",()=>void retryPipeline());
   const auditButton=button("Refresh engineering audit",()=>void engineeringAudit());
   const verifyButton=button("Verify disputed fields with AI",()=>void verifyDisputes());
@@ -64,7 +65,7 @@
   const engineBody=e("div"),financeBody=e("div");
   const financeButton=button("Refresh financial reconciliation",()=>void reconcileFinance()),financeExport=button("Export reconciliation",exportFinance);
   safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup,
-    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,
+    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,overlapContinue,
     e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
     e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
   actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,connection,status,actions,safety,
@@ -115,6 +116,7 @@
     pipelineSummary.textContent=configured?Object.entries(pipelineState.counts||{}).map(([k,v])=>v+" "+k).join(" · ")+" · persisted on server":"No persistent work list loaded.";
     tokenBudget.disabled=locked;raiseBudget.disabled=!safe||!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit;
     fuelContinue.disabled=!safe||!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||pipelineState?.items?.some(x=>["pending","leased","failed"].includes(x.state));
+    overlapContinue.disabled=fuelContinue.disabled;
     retryFailed.disabled=!safe||!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
     const exceptions=pipelineState?.attention||[],unack=exceptions.filter(x=>!x.acknowledged_at);
     const newRoots=new Set(unack.map(x=>x.root_id)),heldRoots=new Set(exceptions.filter(x=>x.acknowledged_at&&!newRoots.has(x.root_id)).map(x=>x.root_id));
@@ -365,6 +367,25 @@
       if(result.state!=="fuel_extended")throw Error(result.state);
       await pipelineRequest("status");
       status.textContent=result.count+" fuel sources appended. Admission remains paused. Check token threshold and provider balance before resuming.";
+    }catch(err){if(runEpoch===epoch){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}}
+    finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
+  }
+  async function extendOverlap(){
+    if(overlapContinue.disabled)return;
+    const runEpoch=epoch,id=batchState?.batch_id;controlBusy=true;refresh();
+    try{
+      const data=await pipelineRequest("overlap_preview");
+      if(runEpoch!==epoch||id!==batchState?.batch_id)return;
+      if(data.state!=="overlap_preview"){status.textContent=data.state==="no_candidates"?"No additional pre-cutoff candidates without observed overlap.":data.state;return;}
+      const candidates=data.review.candidates.filter(x=>x.state==="no_observed_overlap");
+      const details=candidates.flatMap(x=>x.documents.map(d=>[d.date,d.vendor,d.reference,d.amount_minor==null?"Nonmonetary":(d.amount_minor/100).toFixed(2)+" "+d.currency,d.source_id].filter(Boolean).join(" · "))).join("\n");
+      if(!window.confirm("Append "+data.count+" pre-cutoff source families?\nThe audit found no matching Billy record; transformed originals can still exist. Confirm only after excluding your manual uploads. Possible duplicates remain held. The original cutoff remains unchanged. No processing starts until you resume.\n\n"+details))return;
+      if(runEpoch!==epoch||id!==batchState?.batch_id)return;
+      const result=await pipelineRequest("overlap_extend",{reason:data.snapshot,confirmed:true});
+      if(runEpoch!==epoch||id!==batchState?.batch_id)return;
+      if(result.state!=="overlap_extended")throw Error(result.state);
+      await pipelineRequest("status");financeReport=null;approvalValidation.clear();financeBody.replaceChildren();
+      status.textContent=result.count+" reviewed sources appended. Admission remains paused. Verify the budget and resume the existing bulk pipeline when ready.";
     }catch(err){if(runEpoch===epoch){status.textContent=err.message;try{await pipelineRequest("status");}catch{}}}
     finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
   }

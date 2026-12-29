@@ -12936,6 +12936,7 @@ function auditFinanceCurrency(value){
 // add to the total and all negative lines are explicitly labelled settlement.
 function auditFinanceSettlementOffset(d,profile){
  if(profile!=="hotel_bill"||auditBridgeNorm(d.transaction_status)!=="paid"||
+    /\b(?:unpaid|not\s+paid|payment\s+due|outstanding|no\s+pagado)\b/i.test(String(d.payment_evidence||""))||
     !/\b(?:paid|pagado|placeno)\b/i.test(String(d.payment_evidence||"").normalize("NFKD").replace(/\p{M}/gu,""))||
     /refund|reversal|chargeback|creditnote|cancel/.test(auditBridgeNorm(d.transaction_type)))return null;
  const total=auditBridgeAmount(d.grand_total),payment=auditBridgeAmount(d.payment_amount);
@@ -13502,11 +13503,31 @@ async function auditPipelineLoad(principal,id){
 async function auditPipelineControl(req,principal){
  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
  let d;
- try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend","finance_report","approval_validate","approval_canary"].includes(d.action))throw Error("Invalid action.");}
+ try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend","overlap_preview","overlap_extend","finance_report","approval_validate","approval_canary"].includes(d.action))throw Error("Invalid action.");}
  catch{return error("Invalid pipeline request.",400);}
  if(["configure","claim"].includes(d.action)&&!await intakeEnabled(principal))return error("HQ intake is not enabled.",503);
  if(d.action==="report"||d.action==="verify")return await auditPipelineReport(principal,d);
  if(["finance_report","approval_validate","approval_canary"].includes(d.action))return await auditPipelineFinanceReport(principal,d);
+ if(["overlap_preview","overlap_extend"].includes(d.action)){
+   const p=await auditPipelineLoad(principal,d.batch_id);
+   if(!p||!p.batch.paused||!p.batch.bulk_enabled)return json({state:"pause_required"},409);
+   if(d.action==="overlap_extend"&&(d.confirmed!==true||!AUDIT_BRIDGE_HASH.test(d.reason||"")))return error("Explicit review confirmation and current snapshot required.",400);
+   const rev=await database(principal,"POST","rpc/billy_audit_overlap_inventory",{},{p_org:principal.organization_id,p_user:principal.user_id});
+   if(rev?.state!=="inventory"||!AUDIT_BRIDGE_HASH.test(rev.token||""))return error("Inventory token unavailable.",409);
+   const [inventory,work]=await Promise.all([auditBridgeBatchInventory(principal),
+     database(principal,"GET","billy_audit_work_items",{organization_id:"eq."+principal.organization_id,batch_id:"eq."+d.batch_id,select:"source_sha256",limit:"501"})]);
+   if(!Array.isArray(work)||work.length>500)return error("Incomplete work inventory.",409);
+   const [records,jobs,background,ledger]=inventory,cache=auditBridgeCache();
+   const plan=auditBridgeBatchPlan(p.manifest,records,jobs,background,ledger,p.batch.cutoff,null,cache);
+   const review=auditOverlapReview(p.manifest,plan,records,work,cache);
+   const groups=review.candidates.filter(x=>x.state==="no_observed_overlap").map(x=>{
+     const g=plan.groups.find(g=>g.sha256===x.sha256);
+     return {kind:"reviewed_overlap",sha256:g.sha256,source_id:g.source_ids[0],source_ids:g.source_ids,bytes:g.bytes,mime:g.mime};
+   });
+   const result=await database(principal,"POST","rpc/billy_audit_overlap_continuation",{},{p_org:principal.organization_id,p_user:principal.user_id,
+     p_batch:d.batch_id,p_action:d.action,p_groups:groups,p_inventory:rev.token,p_snapshot:d.reason||null});
+   return json({...result,...(d.action==="overlap_preview"?{review}: {})},result?.state==="forbidden"?403:200);
+ }
  if(["fuel_preview","fuel_extend"].includes(d.action)){
    const p=await auditPipelineLoad(principal,d.batch_id);
    if(!p||!p.batch.paused||!p.batch.bulk_enabled)return json({state:"pause_required"},409);
@@ -13555,14 +13576,28 @@ async function auditPipelineStage(req,principal){
  }catch{return error("Invalid pipeline source.",400);}
  const p=await auditPipelineLoad(principal,batchId);if(!p||p.batch.paused)return json({state:"batch_unavailable"},409);
  const manifest=p.manifest;
+ const preCutoff=manifest.records.some(x=>x.source.sha256===hash&&x.record.document_date<=p.batch.cutoff);
+ let inventoryToken=null;
+ if(preCutoff){
+   const rev=await database(principal,"POST","rpc/billy_audit_overlap_inventory",{},{p_org:principal.organization_id,p_user:principal.user_id});
+   if(rev?.state!=="inventory"||!AUDIT_BRIDGE_HASH.test(rev.token||""))return json({state:"inventory_changed"},409);
+   inventoryToken=rev.token;
+ }
  const [records,jobs,background,ledger]=await auditBridgeBatchInventory(principal);
  const plan=auditBridgeBatchPlan(manifest,records,jobs,background,ledger,p.batch.cutoff,hash),g=plan.groups[0];
  if(!g||g.sha256!==hash||g.bytes!==file.size)return json({state:"source_changed"},409);
  let mime;try{mime=mimeOf(file.name,bytes);}catch{return json({state:"source_changed"},409);}
  if(mime!==g.mime)return json({state:"source_changed"},409);
- if(!["new_candidate","already_staged"].includes(g.disposition))return json({state:"held",disposition:g.disposition,reasons:g.reasons},409);
- const result=await database(principal,"POST","rpc/billy_audit_pipeline_stage",{},{p_org:principal.organization_id,p_user:principal.user_id,p_batch:batchId,
-   p_hash:hash,p_lease:lease,p_mime:mime,p_bytes:bytes.byteLength,p_b64:b64(bytes),p_filename:safeFileName(file.name)});
+ let reviewedOverlap=false;
+ if(preCutoff&&g.disposition==="hold"){
+   // Only the receipt-bound SQL path can admit this exception. Recompute the
+   // same conservative screening against all current Billy records at transfer.
+   const review=auditOverlapReview(manifest,plan,records,[],auditBridgeCache());
+   reviewedOverlap=review.candidates.some(x=>x.sha256===hash&&x.state==="no_observed_overlap");
+ }
+ if(!reviewedOverlap&&!["new_candidate","already_staged"].includes(g.disposition))return json({state:"held",disposition:g.disposition,reasons:g.reasons},409);
+ const result=await database(principal,"POST",reviewedOverlap?"rpc/billy_audit_overlap_stage":"rpc/billy_audit_pipeline_stage",{},{p_org:principal.organization_id,p_user:principal.user_id,p_batch:batchId,
+   p_hash:hash,p_lease:lease,p_mime:mime,p_bytes:bytes.byteLength,p_b64:b64(bytes),p_filename:safeFileName(file.name),...(reviewedOverlap?{p_inventory:inventoryToken}:{})});
  return json(result,["queued","already_staged"].includes(result?.state)?200:409);
 }
 async function auditPipelineFinanceReport(principal,d){
