@@ -1733,8 +1733,6 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 
 /* Keep original category and pending-document bubbles and Organization card.
    Only the auxiliary inventory and engineering controls are restyled. */
-#simpleUploaded{gap:16px}
-#simpleUploaded[data-billy-doc-view="Home"]{justify-content:flex-start}
 #simpleUploaded .billy-archive-summary{margin:0;padding:8px 0;border:0;border-bottom:1px solid #282b2e;border-radius:0;background:transparent}
 #simpleUploaded .billy-archive-summary-copy{gap:5px 12px}
 #simpleUploaded .billy-hub-refresh{min-height:35px;padding:0 12px!important;background:transparent!important;border:1px solid #34383b!important;white-space:nowrap;flex:none}
@@ -1749,4 +1747,3 @@ html[data-billy-mobile="1"] body:not(.billy-functions-revealed) .billy-artonomy-
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch[hidden]{display:none!important}
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch span{margin-left:7px;color:#92999f}
 #simpleUploaded .billy-hub-tools #billyAuditLabLaunch:hover,#simpleUploaded .billy-hub-tools .billy-flight-import:not([open]):hover{background:#191c1e!important}
-@media(max-width:720px){#simpleUploaded{gap:12px}}
