@@ -11,7 +11,7 @@ function api(over={}){
  ISO_CURRENCIES:new Set(["EUR","RON","USD","DKK","RSD","CZK","CHF","PLN","TRY"]),MODEL:"test-model",providerKey:()=>"test-key",b64:bytes=>Buffer.from(bytes).toString("base64"),
  sha256:async bytes=>crypto.createHash("sha256").update(bytes).digest("hex"),
  json:(v,status=200)=>Response.json(v,{status}),error:(detail,status)=>Response.json({detail},{status}),database:async()=>[],...over});
- vm.runInContext(backend.slice(backend.indexOf("function financialTransactionStatus("),backend.indexOf("function financialCardLast4("))+helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditManifestContinuation,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings,auditBulkReconciliation,auditBulkRepairCandidate,auditBulkSettled,financialTransactionStatus};",ctx);return ctx.api;
+ vm.runInContext(backend.slice(backend.indexOf("function financialTransactionStatus("),backend.indexOf("function financialCardLast4("))+helper+"\nthis.api={auditSourceReviewWorklist,auditSourceReviewAmount,auditSourceReviewCurrency,auditSourceReviewMoney,auditBridgeAmount,auditFinanceCurrency,auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditManifestContinuation,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings,auditBulkReconciliation,auditBulkRepairCandidate,auditBulkSettled,financialTransactionStatus};",ctx);return ctx.api;
 }
 const plan=(a,m,rs,js=[],bg=[],ledger=[])=>a.auditBridgeBatchPlan(a.auditBridgeManifest(m),rs,js,bg,ledger,"2026-12-09");
 function eng(m,rs,js=[],bg=[],l=[]){const a=api();return a.auditEngineering(a.auditBridgeManifest(m),plan(a,m,rs,js,bg,l),rs,js,bg,l);}
@@ -502,4 +502,44 @@ test("identical complete fresh preview is a read-only no-op before matcher or RP
  const response=await a.auditPipelineControl(req,{role:"owner",organization_id:J,user_id:J2});
  assert.equal(response.status,200);assert.deepEqual(await response.json(),{state:"no_changes",count:0,previous_count:2,new_count:2,mode:"read_only",uploads_authorized:false});
  assert.equal(calls.length,2);
+});
+test("source review classifies unmatched hashes only; globally claimed or repeated candidates remain unverified",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([
+  src("one",{invoice_number:"INV111"},H),
+  src("two",{invoice_number:"INV222"},H2),
+  src("three",{invoice_number:"INV333"},"c".repeat(64)),
+  src("exact",{invoice_number:"INV333"},"d".repeat(64)),
+  src("collision",{invoice_number:"INV222"},"e".repeat(64)),
+  src("intake",{invoice_number:"INV444"},"f".repeat(64))
+ ]));
+ const rs=[record(J,{invoice_number:"INV111"},"9".repeat(64)),record(J2,{invoice_number:"INV222"},"8".repeat(64)),record("claimed",{invoice_number:"INV333"},"d".repeat(64))];
+ const jobs=[{id:"job",source_sha256:"f".repeat(64),status:"ready"}];
+ const p=a.auditBridgeBatchPlan(m,rs,jobs,[],[],"2026-12-09"),report=a.auditSourceReviewWorklist(m,p,rs,jobs,[]);
+ assert.equal(report.source_families,4);
+ assert.equal(report.counts.complete_metadata_support,1);
+ assert.equal(report.groups.find(x=>x.source_ids[0]==="one").logical[0].unique_support.record_id,J);
+ assert.equal(report.groups.find(x=>x.source_ids[0]==="two").logical[0].unique_support,null);
+ assert.equal(report.groups.find(x=>x.source_ids[0]==="three").logical[0].strong_candidates[0].claimed,true);
+ assert.equal(report.uploads_authorized,false);
+ assert.equal(p.groups.find(x=>x.source_ids[0]==="one").disposition,"possible_existing");
+});
+test("mixed physical family remains partial, no logical child is assumed matched",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([src("supported"),src("unmatched",{invoice_number:"DIFFERENT"})]));
+ const rs=[record(J,{},"9".repeat(64))],p=a.auditBridgeBatchPlan(m,rs,[],[],[],"2026-12-09");
+ const r=a.auditSourceReviewWorklist(m,p,rs,[],[]);
+ assert.equal(r.counts.partial_metadata_support,1);assert.equal(r.logical_records,2);
+});
+test("display-only monetary normalization handles TL and strict Swiss grouping without changing migration gates",()=>{
+ const a=api();
+ assert.equal(a.auditSourceReviewAmount("1'241.80"),124180);
+ assert.equal(a.auditSourceReviewAmount("−1'241.80"),null);
+ assert.equal(a.auditSourceReviewAmount("-1’241.80"),-124180);
+ for(const x of ["12'41.80","1'241","1'241,80","1’234'567.89","1'241.801"])assert.equal(a.auditSourceReviewAmount(x),null);
+ assert.equal(a.auditSourceReviewCurrency("TL"),"TRY");
+ assert.equal(a.auditSourceReviewCurrency("tl"),"TRY");
+ assert.equal(a.auditSourceReviewCurrency("T.L."),null);
+ assert.equal(a.auditBridgeAmount("1'241.80"),null);
+ assert.equal(a.auditFinanceCurrency("TL"),null);
+ assert.equal(a.auditSourceReviewMoney({amount:"1'241.80",currency:"TL"},{grand_total:1241.8,currency:"TRY"}).status,"agreement");
+ assert.equal(a.auditSourceReviewMoney({amount:40,currency:"TL"},{grand_total:40,payment_amount:-40,currency:"TRY"}).status,"not_comparable");
 });
