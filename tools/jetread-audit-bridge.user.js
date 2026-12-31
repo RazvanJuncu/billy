@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Billy Audit Bridge
 // @namespace    billy.audit.bridge
-// @version      0.5.0
+// @version      0.5.1
 // @description  JetRead inventory and authorized one-file-at-a-time HQ transfer.
 // @match        https://myjet.jetread.io/*
 // @match        https://billy-dpi.pages.dev/*
@@ -171,7 +171,44 @@
       x.reasons.includes("undated_or_invalid_date")||x.reasons.includes("recent_timestamp")||x.metadata_state==="changed"||x.reasons.includes("new_inventory_id")||
       (x.reasons.includes("dated_month")&&x.source.state!=="historical_only")));
   }
-  if(typeof module!=="undefined"&&module.exports){module.exports={normalizeRecord,signature,boundedBytes,createManifest,inventory,sourceInfo,discoveryReport,discoveryHashCandidates,timestamp};return;}
+  const MAX_TARGETS=50;
+  function selectDiscoveryTargets(report,input){
+    // Validate the entire selection before allowing any photo GET. No fallback
+    // to the broad candidate list, even if an ID is unknown or malformed.
+    if(!report||report.schema!==DISCOVERY||report.mode!=="read_only_discovery"||!Array.isArray(report.records))throw Error("Run Discover inventory first.");
+    if(typeof input!=="string"||input.length>MAX_TARGETS*130)throw Error("Target list too long.");
+    const tokens=input.trim().split(/[\s,;]+/).filter(Boolean);
+    if(!tokens.length)throw Error("Enter at least one source ID.");
+    if(tokens.some(id=>!ID.test(id)))throw Error("Invalid source ID. Separate IDs with spaces, commas or newlines.");
+    const ids=[...new Set(tokens)];
+    if(ids.length>MAX_TARGETS)throw Error("Select at most 50 unique source IDs.");
+    const byId=new Map(report.records.map(row=>[row.record.id,row]));
+    if(ids.some(id=>!byId.has(id)))throw Error("Some source IDs are not in the current discovery report. Rescan or check the IDs; no sources retrieved.");
+    const rows=ids.map(id=>byId.get(id));
+    return {selected:rows.length,alreadyVerified:rows.filter(row=>row.source.state==="verified_discovery").length,
+      candidates:rows.filter(row=>row.source.state!=="verified_discovery")};
+  }
+  async function hashDiscoveryRows(candidates,signal,onProgress=()=>{},readSource=sourceInfo,delay=sleep){
+    let attempted=0,verified=0,failed=0;
+    for(const row of candidates){
+      if(signal.aborted)break;
+      onProgress(++attempted,candidates.length);
+      try{
+        const source=fingerprint(await readSource(row.record.id,signal));
+        if(!source)throw Error("Invalid source fingerprint.");
+        if(signal.aborted)break;
+        row.source={...source,state:"verified_discovery",verified_at:new Date().toISOString()};
+        verified++;
+      }catch(err){
+        if(signal.aborted)break;
+        if(err.fatal)throw err;
+        row.source={state:"failed"};failed++;
+      }
+      if(attempted<candidates.length&&!signal.aborted)await delay(250);
+    }
+    return {attempted,verified,failed};
+  }
+  if(typeof module!=="undefined"&&module.exports){module.exports={normalizeRecord,signature,boundedBytes,createManifest,inventory,sourceInfo,discoveryReport,discoveryHashCandidates,selectDiscoveryTargets,hashDiscoveryRows,timestamp};return;}
   // Tampermonkey-owned, challenge-scoped mailbox avoids window.opener/COOP.
   // Never transmit an authenticated Billy header or JetRead cookie.
   const WIRE="billy-audit-mailbox/3", PREFIX="billy-audit-v3:", LIFE=4*60*60*1000;
@@ -274,9 +311,15 @@
   const discoveryDetails=el("details"),discoverySummary=el("summary","Inventory Discovery · read-only"),discoveryStatus=el("p","Find undated, unreviewed and recently changed records. No transfer authorization.");
   const since=el("input");since.type="date";since.value=new Date(Date.now()-7*86400000).toISOString().slice(0,10);since.setAttribute("aria-label","Recent timestamp since (UTC)");
   const discover=btn("Discover inventory",()=>void discoverInventory()),hashDiscover=btn("Hash discovery candidates",()=>void hashDiscovery()),saveDiscover=btn("Save discovery report",()=>saveJson(discovery,"billy-discovery-"+discovery.month+".json"));
+  const targetLabel=el("label","Target source IDs (up to 50)");
+  const targetIds=el("textarea");targetIds.rows=2;targetIds.maxLength=MAX_TARGETS*130;targetIds.placeholder="Paste exact source IDs, separated by commas or newlines";targetIds.setAttribute("aria-label","Target source IDs");
+  targetIds.style.cssText="box-sizing:border-box;width:100%;margin:4px 0;resize:vertical;font:inherit";
+  targetLabel.append(targetIds);
+  const hashTargets=btn("Hash selected IDs",()=>void hashDiscovery(true));
+  targetIds.addEventListener("input",()=>paint());
   const discoveryFile=el("input");discoveryFile.type="file";discoveryFile.accept=".json,application/json";discoveryFile.hidden=true;
   const loadDiscover=btn("Load previous discovery",()=>discoveryFile.click());
-  discoveryDetails.append(discoverySummary,el("p","Recent timestamps since (UTC)"),since,discoveryStatus,discover,hashDiscover,saveDiscover,loadDiscover,discoveryFile);
+  discoveryDetails.append(discoverySummary,el("p","Recent timestamps since (UTC)"),since,discoveryStatus,discover,targetLabel,hashTargets,hashDiscover,saveDiscover,loadDiscover,discoveryFile);
   box.append(title,month,status,bar,details,scan,resume,stop,save,handoff,revoke,discoveryDetails);root.append(box);document.body.append(wrap);
   function paint(message){
     if(message) status.textContent=message;
@@ -286,6 +329,8 @@
     month.disabled=!!controller||sourceBusy;scan.disabled=!!controller||sourceBusy;resume.disabled=!!controller||sourceBusy||!manifest||done===records.length;
     discover.disabled=!!controller||sourceBusy;since.disabled=!!controller||sourceBusy;loadDiscover.disabled=!!controller||sourceBusy;
     hashDiscover.disabled=!!controller||sourceBusy||!discovery||!discoveryHashCandidates(discovery).length;
+    targetIds.disabled=!!controller||sourceBusy;
+    hashTargets.disabled=!!controller||sourceBusy||!discovery||!targetIds.value.trim();
     saveDiscover.disabled=!!controller||!discovery;
     stop.disabled=!controller;save.disabled=!manifest||!!controller;handoff.disabled=!manifest||!!controller||sourceBusy;revoke.disabled=!invitation;
   }
@@ -304,21 +349,25 @@
     }catch(err){discoveryStatus.textContent=c.signal.aborted?"Discovery paused; scan again.":String(err.message||"Discovery failed");}
     finally{controller=null;paint();}
   }
-  async function hashDiscovery(){
+  async function hashDiscovery(targeted=false){
     if(controller||sourceBusy||!discovery)return;
-    const candidates=discoveryHashCandidates(discovery);
+    let selection;
+    try{
+      if(targeted){
+        if(discovery.month!==month.value||discovery.since_utc!==since.value)throw Error("Discovery scope changed. Run Discover inventory again.");
+        selection=selectDiscoveryTargets(discovery,targetIds.value);
+      }
+    }catch(err){discoveryStatus.textContent=err.message;return;}
+    const candidates=targeted?selection.candidates:discoveryHashCandidates(discovery);
     if(candidates.length>MAX_RECORDS){discoveryStatus.textContent="Over 500 candidates; use the metadata report for review.";return;}
+    if(targeted&&!candidates.length){discoveryStatus.textContent="All "+selection.selected+" selected source IDs already verified in this scan. No sources retrieved. "+discoveryMessage();return;}
     const c=new AbortController();controller=c;paint();
     try{
-      let i=0;
-      for(const row of candidates){
-        if(c.signal.aborted)break;
-        discoveryStatus.textContent="Hashing discovery candidates "+(++i)+"/"+candidates.length+"…";
-        try{const source=await sourceInfo(row.record.id,c.signal);row.source={...source,state:"verified_discovery",verified_at:new Date().toISOString()};}
-        catch(err){if(c.signal.aborted)break;if(err.fatal)throw err;row.source={state:"failed"};}
-        await sleep(250);
-      }
-      discoveryStatus.textContent=(c.signal.aborted?"Paused. ":"")+discoveryMessage();
+      const result=await hashDiscoveryRows(candidates,c.signal,(i,n)=>{
+        discoveryStatus.textContent=(targeted?"Hashing selected IDs ":"Hashing discovery candidates ")+i+"/"+n+"…";
+      });
+      const summary=targeted?"Selected "+selection.selected+" · "+result.verified+" newly verified · "+selection.alreadyVerified+" already verified · "+result.failed+" failed · "+(candidates.length-result.verified-result.failed)+" remaining. ":"";
+      discoveryStatus.textContent=(c.signal.aborted?"Paused. ":"")+summary+discoveryMessage();
     }catch(err){discoveryStatus.textContent=String(err.message||"Hashing stopped")+". "+discoveryMessage();}
     finally{controller=null;paint();}
   }
