@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Billy Audit Bridge
 // @namespace    billy.audit.bridge
-// @version      0.5.1
+// @version      0.5.2
 // @description  JetRead inventory and authorized one-file-at-a-time HQ transfer.
 // @match        https://myjet.jetread.io/*
 // @match        https://billy-dpi.pages.dev/*
@@ -208,7 +208,66 @@
     }
     return {attempted,verified,failed};
   }
-  if(typeof module!=="undefined"&&module.exports){module.exports={normalizeRecord,signature,boundedBytes,createManifest,inventory,sourceInfo,discoveryReport,discoveryHashCandidates,selectDiscoveryTargets,hashDiscoveryRows,timestamp};return;}
+  // Evidence export is separate from the migration mailbox. Every selected ID
+  // must be in the current discovery scope and pinned to expected bytes.
+  function selectEvidenceTargets(report,input){
+    if(typeof input!=="string"||input.length>MAX_TARGETS*196)throw Error("Evidence target list too long.");
+    const lines=input.trim().split(/\r?\n/).filter(x=>x.trim());
+    if(!lines.length||lines.length>MAX_TARGETS)throw Error("Enter 1–50 lines: source ID and SHA-256.");
+    const pins=new Map();
+    for(const line of lines){
+      const m=line.trim().match(/^([A-Za-z0-9_-]{1,128})\s+([a-f0-9]{64})$/);
+      if(!m)throw Error("Each line must contain an exact source ID and expected SHA-256.");
+      if(pins.has(m[1])&&pins.get(m[1])!==m[2])throw Error("Conflicting fingerprints for one source ID.");
+      pins.set(m[1],m[2]);
+    }
+    selectDiscoveryTargets(report,[...pins.keys()].join("\n"));
+    const byId=new Map(report.records.map(x=>[x.record.id,x]));
+    return [...pins].map(([id,sha256])=>{
+      const prior=byId.get(id).source;
+      if(["historical_only","verified_discovery"].includes(prior.state)&&prior.sha256!==sha256)
+        throw Error("Fingerprint differs from the current discovery report. Review the ID before export.");
+      return {id,sha256};
+    });
+  }
+  const MAX_EVIDENCE_BYTES=100*1024*1024;
+  async function collectEvidence(targets,signal,onProgress=()=>{},readSource=sourcePayload,delay=sleep){
+    const files=[];let total=0;
+    for(const target of targets){
+      if(signal.aborted)throw Error("Evidence export paused; no archive created.");
+      onProgress(files.length+1,targets.length);
+      const payload=await readSource(target.id,signal),info=fingerprint(payload.info);
+      if(signal.aborted)throw Error("Evidence export paused; no archive created.");
+      if(!info||info.sha256!==target.sha256||payload.bytes.length!==info.bytes||signature(payload.bytes)!==info.mime)
+        throw Error("Source changed or invalid: "+target.id+". No archive created. Rescan and review.");
+      total+=info.bytes;if(total>MAX_EVIDENCE_BYTES)throw Error("Evidence exceeds 100 MiB. Select a smaller batch.");
+      const ext={"image/jpeg":"jpg","image/png":"png","image/webp":"webp","application/pdf":"pdf"}[info.mime];
+      files.push({name:target.id+"."+ext,bytes:payload.bytes,info:{id:target.id,...info}});
+      if(files.length<targets.length)await delay(250);
+    }
+    return files;
+  }
+  // ZIP32 store (no compression). All names are validated ASCII IDs; no paths.
+  // Local and central headers include CRC32 and the same exact byte lengths.
+  const crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;});
+  function evidenceZip(files,month){
+    const index={schema:"billy-audit-source-evidence/1",mode:"local_review_only",month,created_at:new Date().toISOString(),sources:files.map(x=>({...x.info,filename:x.name}))};
+    const encoder=new TextEncoder(),entries=[...files,{name:"evidence-index.json",bytes:encoder.encode(JSON.stringify(index,null,2))}];
+    const parts=[],central=[];let offset=0,centralSize=0;
+    for(const {name,bytes} of entries){
+      const fn=encoder.encode(name);let crc=0xffffffff;
+      for(const b of bytes)crc=crcTable[(crc^b)&255]^(crc>>>8);crc=(crc^0xffffffff)>>>0;
+      const local=new Uint8Array(30),l=new DataView(local.buffer);
+      l.setUint32(0,0x04034b50,true);l.setUint16(4,20,true);l.setUint16(12,33,true);l.setUint32(14,crc,true);l.setUint32(18,bytes.length,true);l.setUint32(22,bytes.length,true);l.setUint16(26,fn.length,true);
+      const dir=new Uint8Array(46),d=new DataView(dir.buffer);
+      d.setUint32(0,0x02014b50,true);d.setUint16(4,20,true);d.setUint16(6,20,true);d.setUint16(14,33,true);d.setUint32(16,crc,true);d.setUint32(20,bytes.length,true);d.setUint32(24,bytes.length,true);d.setUint16(28,fn.length,true);d.setUint32(42,offset,true);
+      parts.push(local,fn,bytes);central.push(dir,fn);offset+=local.length+fn.length+bytes.length;centralSize+=dir.length+fn.length;
+    }
+    const end=new Uint8Array(22),e=new DataView(end.buffer);
+    e.setUint32(0,0x06054b50,true);e.setUint16(8,entries.length,true);e.setUint16(10,entries.length,true);e.setUint32(12,centralSize,true);e.setUint32(16,offset,true);
+    return new Blob([...parts,...central,end],{type:"application/zip"});
+  }
+  if(typeof module!=="undefined"&&module.exports){module.exports={normalizeRecord,signature,boundedBytes,createManifest,inventory,sourceInfo,discoveryReport,discoveryHashCandidates,selectDiscoveryTargets,hashDiscoveryRows,selectEvidenceTargets,collectEvidence,evidenceZip,timestamp};return;}
   // Tampermonkey-owned, challenge-scoped mailbox avoids window.opener/COOP.
   // Never transmit an authenticated Billy header or JetRead cookie.
   const WIRE="billy-audit-mailbox/3", PREFIX="billy-audit-v3:", LIFE=4*60*60*1000;
@@ -317,9 +376,15 @@
   targetLabel.append(targetIds);
   const hashTargets=btn("Hash selected IDs",()=>void hashDiscovery(true));
   targetIds.addEventListener("input",()=>paint());
+  const evidenceLabel=el("label","Source image evidence (ID + SHA-256, one pair per line)");
+  const evidenceIds=el("textarea");evidenceIds.rows=3;evidenceIds.maxLength=MAX_TARGETS*196;evidenceIds.setAttribute("aria-label","Evidence source IDs and hashes");
+  evidenceIds.style.cssText=targetIds.style.cssText;evidenceLabel.append(evidenceIds);
+  const exportEvidence=btn("Export selected source images (ZIP)",()=>void exportSourceEvidence());
+  evidenceIds.addEventListener("input",()=>paint());
+
   const discoveryFile=el("input");discoveryFile.type="file";discoveryFile.accept=".json,application/json";discoveryFile.hidden=true;
   const loadDiscover=btn("Load previous discovery",()=>discoveryFile.click());
-  discoveryDetails.append(discoverySummary,el("p","Recent timestamps since (UTC)"),since,discoveryStatus,discover,targetLabel,hashTargets,hashDiscover,saveDiscover,loadDiscover,discoveryFile);
+  discoveryDetails.append(discoverySummary,el("p","Recent timestamps since (UTC)"),since,discoveryStatus,discover,targetLabel,hashTargets,hashDiscover,saveDiscover,loadDiscover,discoveryFile,evidenceLabel,exportEvidence);
   box.append(title,month,status,bar,details,scan,resume,stop,save,handoff,revoke,discoveryDetails);root.append(box);document.body.append(wrap);
   function paint(message){
     if(message) status.textContent=message;
@@ -331,6 +396,7 @@
     hashDiscover.disabled=!!controller||sourceBusy||!discovery||!discoveryHashCandidates(discovery).length;
     targetIds.disabled=!!controller||sourceBusy;
     hashTargets.disabled=!!controller||sourceBusy||!discovery||!targetIds.value.trim();
+    evidenceIds.disabled=!!controller||sourceBusy;exportEvidence.disabled=!!controller||sourceBusy||!discovery||!evidenceIds.value.trim();
     saveDiscover.disabled=!!controller||!discovery;
     stop.disabled=!controller;save.disabled=!manifest||!!controller;handoff.disabled=!manifest||!!controller||sourceBusy;revoke.disabled=!invitation;
   }
@@ -369,6 +435,23 @@
       const summary=targeted?"Selected "+selection.selected+" · "+result.verified+" newly verified · "+selection.alreadyVerified+" already verified · "+result.failed+" failed · "+(candidates.length-result.verified-result.failed)+" remaining. ":"";
       discoveryStatus.textContent=(c.signal.aborted?"Paused. ":"")+summary+discoveryMessage();
     }catch(err){discoveryStatus.textContent=String(err.message||"Hashing stopped")+". "+discoveryMessage();}
+    finally{controller=null;paint();}
+  }
+  async function exportSourceEvidence(){
+    if(controller||sourceBusy||!discovery)return;
+    let targets;
+    try{
+      if(discovery.month!==month.value||discovery.since_utc!==since.value)throw Error("Discovery scope changed. Run Discover inventory again.");
+      targets=selectEvidenceTargets(discovery,evidenceIds.value);
+    }catch(err){discoveryStatus.textContent=err.message;return;}
+    const c=new AbortController();controller=c;paint();
+    try{
+      const files=await collectEvidence(targets,c.signal,(i,n)=>{discoveryStatus.textContent="Reading pinned source "+i+"/"+n+" for local ZIP…";});
+      if(c.signal.aborted)throw Error("Evidence export paused; no archive created.");
+      const blob=evidenceZip(files,discovery.month),url=URL.createObjectURL(blob),a=el("a");
+      a.href=url;a.download="billy-source-evidence-"+discovery.month+".zip";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+      discoveryStatus.textContent=files.length+" source images exported locally with verified SHA-256. No upload or approval.";
+    }catch(err){discoveryStatus.textContent=err.message||"Evidence export failed.";}
     finally{controller=null;paint();}
   }
   discoveryFile.addEventListener("change",async()=>{
