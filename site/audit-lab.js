@@ -269,6 +269,32 @@
     for(const row of rows){const r=e("tr");for(const value of row)r.append(e("td",String(value??"—")));tb.append(r);}
     wrap.append(t);return wrap;
   }
+  function renderSourceReview(w){
+    if(!w||w.mode!=="read_only"||w.uploads_authorized!==false||!Array.isArray(w.groups))return e("p","Source review worklist is unavailable on this backend.");
+    const details=e("details");details.open=true;
+    details.append(e("summary","Unmatched source review · "+w.source_families+" families / "+w.logical_records+" records"),
+      e("p","No exact stored source hash. Metadata is review evidence only, not a confirmed match or proof of a missing document. Financial display normalization does not change approvals or totals."));
+    if(!w.complete_scan)details.append(e("p","Incomplete source scan; counts cover verified hashes only."));
+    const labels={complete_metadata_support:"Complete metadata support",partial_metadata_support:"Partial metadata support",possible_existing:"Other possible existing",held_or_unresolved:"Held or unresolved"};
+    const grid=e("div",null,"billy-audit-grid");for(const [k,label] of Object.entries(labels))grid.append(tile(label,w.counts[k]||0));details.append(grid);
+    const filter=e("select"),batch=e("select"),targets=e("textarea"),list=e("div");
+    for(const [k,label] of [["all","All unmatched families"],...Object.entries(labels)]){const o=e("option",label);o.value=k;filter.append(o);}
+    targets.readOnly=true;targets.rows=5;targets.style.width="100%";targets.setAttribute("aria-label","Pinned photo export targets");
+    const chosen=()=>w.groups.filter(g=>filter.value==="all"||g.status===filter.value);
+    const showTargets=()=>{targets.value=chosen().slice(Number(batch.value||0)*50,Number(batch.value||0)*50+50).map(g=>g.source_ids[0]+" "+g.sha256).join("\n");};
+    const show=()=>{
+      const rows=chosen();batch.replaceChildren();
+      for(let i=0;i<rows.length;i+=50){const o=e("option","Batch "+(i/50+1)+" · "+(Math.min(50,rows.length-i))+" images");o.value=String(i/50);batch.append(o);}
+      batch.value="0";showTargets();
+      list.replaceChildren(table(["Source family / record","Review evidence","Financial comparison","Other candidates / safeguard"],rows.flatMap(g=>g.logical.map(r=>[
+        g.sha256.slice(0,12)+" · "+r.source_id+" · "+[r.vendor,r.reference,r.date,r.role].filter(Boolean).join(" / "),
+        (labels[g.status]||g.status)+" · "+(r.unique_support?r.unique_support.record_id+" ("+r.unique_support.stage+", "+r.unique_support.signals.join(", ")+")":r.strong_candidates.map(c=>c.record_id+" ("+(c.claimed?"claimed, ":"")+c.competing+" competing)").join("; ")||"No unique support"),
+        r.money?[r.money.status,r.money.reference_minor==null?null:(r.money.reference_minor/100).toFixed(2)+" "+(r.money.reference_currency||"?"),r.money.observed_minor==null?null:(r.money.observed_minor/100).toFixed(2)+" "+(r.money.observed_currency||"?")].filter(Boolean).join(" · "):"—",
+        [...g.reasons,...r.other_candidates.map(c=>c.record_id+(c.claimed?" (already claimed)":"")), ...g.potential_record_ids.map(id=>"Potential: "+id)].join(" · ")]))));
+    };
+    filter.addEventListener("change",show);batch.addEventListener("change",showTargets);
+    details.append(filter,e("p","Copy the pinned lines into Bridge → Inventory Discovery → Source image evidence. One representative per physical file; up to 50 per ZIP."),batch,targets,list);show();return details;
+  }
   function render(){
     body.replaceChildren();
     const grid=e("div",null,"billy-audit-grid");grid.append(tile("JetRead records",report.source_records),tile("Billy records",report.billy_records),tile("Approved",report.billy_approved),tile("Billy without exact source",report.records_without_exact_source));
@@ -294,6 +320,7 @@
         [x.job_status,x.job_attempts!=null?"attempts "+x.job_attempts:null,x.job_attention].filter(Boolean).join(" · ")||"—"])));
       f.addEventListener("change",show);groupDetails.append(f,list);show();body.append(groupDetails);
     }
+    if(report.source_review)body.append(renderSourceReview(report.source_review));
     body.append(e("h2","Identity reconciliation"));
     const grid2=e("div",null,"billy-audit-grid");for(const [key,label] of Object.entries(names))grid2.append(tile(label,report.counts?.[key]||0));body.append(grid2);
     body.append(e("p","An exact reported hash identifies source bytes, not necessarily the individual paper. Metadata matches and unresolved records are not permission to upload or skip."));
@@ -547,6 +574,7 @@
     financeBody.append(grid,e("p","Read-only snapshot · "+financeReport.generated_at+". Expense totals use reviewed, nonduplicate JetRead records; comparable totals require one-to-one source correspondence and comparable monetary roles. Pending Billy amounts are provisional. Agreement is not approval; currencies are never netted. Missing amounts and unverified identities are excluded from comparable amounts."));
     const fmt=v=>Number.isSafeInteger(v)?(v/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):"—";
     const moneyTable=items=>table(["Group","Currency","JetRead total","Comparable records","JetRead comparable","Billy comparable","Billy − JetRead","JetRead not comparable"],items.map(x=>[x.group,x.currency,fmt(x.reference_minor),x.comparable_count+"/"+x.reference_count,fmt(x.comparable_jetread_minor),fmt(x.comparable_billy_minor),fmt(x.comparable_delta_minor),fmt(x.noncomparable_reference_minor)]));
+    if(financeReport.source_review)financeBody.append(renderSourceReview(financeReport.source_review));
     financeBody.append(e("h2","Expense reconciliation"),moneyTable(r.reference_expense_money));
     if(financeReport.bulk_automation)renderBulkAutomation(financeReport.bulk_automation,fmt);
     if(financeReport.approval_plan)renderApprovalPlan(financeReport.approval_plan,fmt);
