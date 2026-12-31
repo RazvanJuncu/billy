@@ -10,3 +10,17 @@
 8. A0.3 cleanup remains fail-closed and batch-specific. The work list and verification history remain as provenance after rollback. Previously approved and financially linked records cannot be deleted by cleanup. AI charges are not reversible.
 ## Release gates
 No actual bulk production migration, paid verification, approval or cleanup during development. Authenticating and running the source canary is required before bulk admission. A browser tab must remain active for source retrieval; no cloud background JetRead credentials are stored.
+
+
+## Inventory Discovery (Bridge 0.5.0)
+
+This is a separate **read-only discovery** workflow, not an extension of a migration manifest.
+
+1. In JetRead, expand **Inventory Discovery** and choose the audit month and recent timestamp start date (UTC). Click **Discover inventory**. The Bridge uses the same bounded authenticated GET inventory endpoint, without a document-date filter, and reports dated-month, undated/invalid-date, recent-timestamp and not-reviewed counts. Counts overlap; a recent timestamp is not evidence of the document's accounting month.
+2. Timestamp fields are not part of the existing transfer protocol. Discovery checks a small explicit list (uploaded/created/updated/modified, snake_case and camelCase), reports present/valid/recent coverage and only interprets ISO timestamps with explicit timezone. Actual JetRead field availability and semantics must be checked with an authenticated scan; a missing timestamp does not imply old or new. The recent date window is UTC.
+3. An existing month manifest (including one loaded with **Load saved manifest**) provides historical per-ID source fingerprints and metadata. **Load previous discovery** permits comparing all prior inventory IDs and candidate metadata, even across a browser refresh. New IDs are relative to that inventory snapshot, not inferred upload times. Records absent from a prior snapshot are flagged, never deleted. First scans without a previous full inventory cannot determine new IDs outside the dated month.
+4. **Hash discovery candidates** optionally re-reads bounded source bytes for undated, recent, new or metadata-changed candidates and dated-month records without historical evidence. Hashes from prior manifests are explicitly `historical_only`, never current-byte proof; only actual successful retrieval can produce `verified_discovery`. Within a scan, successful current reads are retained across pause/resume. Candidate sets above 500 require metadata review instead of unbounded hashing.
+5. **Save discovery report** exports `billy-audit-discovery/1` with allowlisted candidate fields, raw-ID inventory index, timestamp coverage and hash provenance. It contains sensitive business metadata: keep it private. Audit Lab's **Open local manifest** can display this format separately without calling a backend endpoint, replacing the migration manifest or granting upload permission. It is not accepted by transfer or staging endpoints.
+6. A complete unchanged fresh migration manifest now returns `no_changes` during preview, before inventory matching or continuation RPC. Changes, removals and shared-source additions still use the existing fail-closed rules. No approval, token budget or admission change is made on this no-op.
+
+The initial authenticated JetRead acceptance test is still required. No source timestamps have been verified against the live API in the development environment; the timestamp-coverage report is designed to make that observable.
