@@ -44,7 +44,7 @@
   cutoff.addEventListener("change",()=>{resetMonth();savePrefs({cutoff:cutoff.value,finance:false,engineering:false});refresh();void control("status");});
   const canary=button("Run / resume three-source canary",()=>void batch(3)),
     stage=button("Run / resume bulk pipeline",()=>void batch(100)),pause=button("Pause after current source",()=>{pauseRequested=true;status.textContent="Pausing after the current source response…";refresh();});
-  const body=e("div",null,"billy-audit-body");
+  const body=e("div",null,"billy-audit-body"),discoveryBody=e("div");
   const safety=e("div",null,"billy-audit-safety"),summary=e("p","No migration batch loaded.");
   const loadBatch=button("Refresh batch status",()=>void control("status")),
     admission=button("Pause migration admission",()=>void control(batchState?.paused?"resume":"pause")),
@@ -56,6 +56,7 @@
   const fuelContinue=button("Preview fuel-release continuation",()=>void extendFuel());
   const manifestContinue=button("Preview fresh-manifest continuation",()=>void extendManifest());
   const overlapContinue=button("Preview reviewed pre-cutoff continuation",()=>void extendOverlap());
+  const reviewedContinue=button("Review one pinned fuel source",()=>void extendReviewedSource());
   const retryFailed=button("Retry failed transfers once",()=>void retryPipeline());
   const auditButton=button("Refresh engineering audit",()=>void engineeringAudit());
   const verifyButton=button("Verify disputed fields with AI",()=>void verifyDisputes());
@@ -66,10 +67,10 @@
   const engineBody=e("div"),financeBody=e("div");
   const financeButton=button("Refresh financial reconciliation",()=>void reconcileFinance()),financeExport=button("Export reconciliation",exportFinance);
   safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup,
-    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,overlapContinue,manifestContinue,
+    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,overlapContinue,manifestContinue,reviewedContinue,
     e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
     e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
-  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,connection,status,actions,safety,
+  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,connection,status,actions,discoveryBody,safety,
     e("h2","Inventory & financial reconciliation"),financeButton,financeExport,financeBody,
     e("h2","Engineering audit"),auditButton,verifyButton,exportIssues,engineBody,body);document.body.append(dialog);
   const style=e("style");style.textContent=".billy-audit-dialog{box-sizing:border-box;width:min(960px,95vw);max-height:88vh;overflow:auto;background:var(--surface,#121719);color:var(--text,#edf1f3);border:1px solid #48545a;border-radius:14px;padding:20px;text-align:left}.billy-audit-dialog::backdrop{background:#0009}.billy-audit-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.billy-audit-dialog h1{font-size:23px;margin:0}.billy-audit-dialog h2{font-size:16px;margin:18px 0 8px}.billy-audit-dialog p{font-size:13px;line-height:1.55}.billy-audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.billy-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.billy-audit-tile{border:1px solid #48545a;padding:10px;border-radius:8px;font-size:12px;overflow-wrap:anywhere}.billy-audit-tile strong{display:block;font-size:22px}.billy-audit-dialog table{width:100%;border-collapse:collapse;font-size:12px}.billy-audit-dialog th,.billy-audit-dialog td{text-align:left;padding:7px;vertical-align:top;border-bottom:1px solid #48545a;overflow-wrap:anywhere}.billy-audit-scroll{overflow:auto;max-height:45vh}.billy-audit-dialog select{max-width:100%;font:inherit;margin:8px 0;padding:5px}.billy-audit-dialog details{margin:12px 0}.billy-audit-status{min-height:1.5em;color:#a6bbc9}";document.head.append(style);
@@ -79,7 +80,7 @@
   }
   function invalidate(){
     if(savedScope===scope())return;
-    epoch++;controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
+    epoch++;controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();discoveryBody.replaceChildren();engineBody.replaceChildren();financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
     attentionKey=null;lastReady=false;batchFresh=false;autoOpened=false;restoreView=null;
     if(dialog.open)dialog.close();
     if(savedScope){
@@ -117,7 +118,7 @@
     pipelineSummary.textContent=configured?Object.entries(pipelineState.counts||{}).map(([k,v])=>v+" "+k).join(" · ")+" · persisted on server":"No persistent work list loaded.";
     tokenBudget.disabled=locked;raiseBudget.disabled=!safe||!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit||Number(tokenBudget.value)>2000000;
     fuelContinue.disabled=!safe||!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||pipelineState?.items?.some(x=>["pending","leased","failed"].includes(x.state));
-    overlapContinue.disabled=fuelContinue.disabled;
+    overlapContinue.disabled=fuelContinue.disabled;reviewedContinue.disabled=fuelContinue.disabled;
     manifestContinue.disabled=fuelContinue.disabled||!bridgeActive||!manifest;
     retryFailed.disabled=!safe||!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
     const exceptions=pipelineState?.attention||[],unack=exceptions.filter(x=>!x.acknowledged_at);
@@ -217,12 +218,28 @@
     status.textContent="Received "+value.records.length+" source records for "+value.month+". Ready for read-only reconciliation.";
     body.replaceChildren();refresh();
   }
+  function showDiscovery(value){
+    const rows=value.records;
+    if(value.mode!=="read_only_discovery"||!Array.isArray(rows)||rows.length>5000||!/^\d{4}-(0[1-9]|1[0-2])$/.test(value.month||"")||
+      rows.some(x=>!x?.record||typeof x.record.id!=="string"||!Array.isArray(x.reasons)||x.reasons.some(v=>typeof v!=="string")))throw Error("Invalid discovery report.");
+    const summary=e("details");summary.open=true;
+    summary.append(e("summary","Inventory Discovery · "+value.month+" · "+rows.length+" candidate records"),
+      e("p","Local read-only discovery evidence. Not a migration manifest; no source transfer or approval is authorized."),
+      e("p",rows.filter(x=>x.reasons.includes("undated_or_invalid_date")).length+" undated/invalid · "+rows.filter(x=>x.reasons.includes("recent_timestamp")).length+" recent timestamp · "+rows.filter(x=>x.source?.state==="verified_discovery").length+" discovery hashes"));
+    const visible=rows.filter(x=>x.reasons.some(r=>r!=="dated_month")||x.metadata_state!=="unchanged");
+    const viewport=e("div",null,"billy-audit-scroll");
+    viewport.append(table(["Source ID","Document date","Status","Discovery evidence","Source hash state"],visible.map(x=>[
+      x.record.id,String(x.record.document_date||"—"),String(x.record.status||"—"),x.reasons.join(", ")+" · "+String(x.metadata_state||"not compared"),String(x.source?.state||"not checked")])));
+    summary.append(viewport);discoveryBody.replaceChildren(summary);
+  }
   file.addEventListener("change",async()=>{
     const currentScope=savedScope;
     try{
-      const f=file.files?.[0];if(!f||f.size>LIMIT)throw Error("Invalid file or manifest too large.");
+      const f=file.files?.[0];if(!f||f.size>8*1024*1024)throw Error("Invalid file or manifest too large.");
       const value=JSON.parse(await f.text());
       if(!ready()||!currentScope||currentScope!==scope()||busy||waiting||batchBusy||controlBusy||verificationBusy)return;
+      if(value?.schema==="billy-audit-discovery/1"){showDiscovery(value);return;}
+      if(f.size>LIMIT)throw Error("Invalid file or manifest too large.");
       bridgeActive=false;accept(value);void reconcile();
     }catch(err){status.textContent=err.message||"Unable to read manifest.";}
     finally{file.value="";refresh();}
@@ -253,6 +270,32 @@
     for(const row of rows){const r=e("tr");for(const value of row)r.append(e("td",String(value??"—")));tb.append(r);}
     wrap.append(t);return wrap;
   }
+  function renderSourceReview(w){
+    if(!w||w.mode!=="read_only"||w.uploads_authorized!==false||!Array.isArray(w.groups))return e("p","Source review worklist is unavailable on this backend.");
+    const details=e("details");details.open=true;
+    details.append(e("summary","Unmatched source review · "+w.source_families+" families / "+w.logical_records+" records"),
+      e("p","No exact stored source hash. Metadata is review evidence only, not a confirmed match or proof of a missing document. Financial display normalization does not change approvals or totals."));
+    if(!w.complete_scan)details.append(e("p","Incomplete source scan; counts cover verified hashes only."));
+    const labels={complete_metadata_support:"Complete metadata support",partial_metadata_support:"Partial metadata support",possible_existing:"Other possible existing",held_or_unresolved:"Held or unresolved"};
+    const grid=e("div",null,"billy-audit-grid");for(const [k,label] of Object.entries(labels))grid.append(tile(label,w.counts[k]||0));details.append(grid);
+    const filter=e("select"),batch=e("select"),targets=e("textarea"),list=e("div");
+    for(const [k,label] of [["all","All unmatched families"],...Object.entries(labels)]){const o=e("option",label);o.value=k;filter.append(o);}
+    targets.readOnly=true;targets.rows=5;targets.style.width="100%";targets.setAttribute("aria-label","Pinned photo export targets");
+    const chosen=()=>w.groups.filter(g=>filter.value==="all"||g.status===filter.value);
+    const showTargets=()=>{targets.value=chosen().slice(Number(batch.value||0)*50,Number(batch.value||0)*50+50).map(g=>g.source_ids[0]+" "+g.sha256).join("\n");};
+    const show=()=>{
+      const rows=chosen();batch.replaceChildren();
+      for(let i=0;i<rows.length;i+=50){const o=e("option","Batch "+(i/50+1)+" · "+(Math.min(50,rows.length-i))+" images");o.value=String(i/50);batch.append(o);}
+      batch.value="0";showTargets();
+      list.replaceChildren(table(["Source family / record","Review evidence","Financial comparison","Other candidates / safeguard"],rows.flatMap(g=>g.logical.map(r=>[
+        g.sha256.slice(0,12)+" · "+r.source_id+" · "+[r.vendor,r.reference,r.date,r.role].filter(Boolean).join(" / "),
+        (labels[g.status]||g.status)+" · "+(r.unique_support?r.unique_support.record_id+" ("+r.unique_support.stage+", "+r.unique_support.signals.join(", ")+")":r.strong_candidates.map(c=>c.record_id+" ("+(c.claimed?"claimed, ":"")+c.competing+" competing)").join("; ")||"No unique support"),
+        r.money?[r.money.status,r.money.reference_minor==null?null:(r.money.reference_minor/100).toFixed(2)+" "+(r.money.reference_currency||"?"),r.money.observed_minor==null?null:(r.money.observed_minor/100).toFixed(2)+" "+(r.money.observed_currency||"?")].filter(Boolean).join(" · "):"—",
+        [...g.reasons,...r.other_candidates.map(c=>c.record_id+(c.claimed?" (already claimed)":"")), ...g.potential_record_ids.map(id=>"Potential: "+id)].join(" · ")]))));
+    };
+    filter.addEventListener("change",show);batch.addEventListener("change",showTargets);
+    details.append(filter,e("p","Copy the pinned lines into Bridge → Inventory Discovery → Source image evidence. One representative per physical file; up to 50 per ZIP."),batch,targets,list);show();return details;
+  }
   function render(){
     body.replaceChildren();
     const grid=e("div",null,"billy-audit-grid");grid.append(tile("JetRead records",report.source_records),tile("Billy records",report.billy_records),tile("Approved",report.billy_approved),tile("Billy without exact source",report.records_without_exact_source));
@@ -278,6 +321,7 @@
         [x.job_status,x.job_attempts!=null?"attempts "+x.job_attempts:null,x.job_attention].filter(Boolean).join(" · ")||"—"])));
       f.addEventListener("change",show);groupDetails.append(f,list);show();body.append(groupDetails);
     }
+    if(report.source_review)body.append(renderSourceReview(report.source_review));
     body.append(e("h2","Identity reconciliation"));
     const grid2=e("div",null,"billy-audit-grid");for(const [key,label] of Object.entries(names))grid2.append(tile(label,report.counts?.[key]||0));body.append(grid2);
     body.append(e("p","An exact reported hash identifies source bytes, not necessarily the individual paper. Metadata matches and unresolved records are not permission to upload or skip."));
@@ -381,6 +425,7 @@
       const token_limit=Math.min(2500000,pipelineState.token_limit+500000),fields={manifest,token_limit};
       const data=await pipelineRequest("manifest_preview",fields);
       if(runEpoch!==epoch)return;
+      if(data.state==="no_changes"){status.textContent="No changes detected. All "+data.new_count+" source records are unchanged; migration admission remains paused.";return;}
       if(data.state!=="manifest_preview"){status.textContent="Fresh manifest not extended: "+data.state;return;}
       if(!confirm("Append "+data.count+" eligible new source families ("+data.previous_count+" → "+data.new_count+" reference records)? "+(data.held?.length||0)+" new families remain held. Prior records and work stay unchanged. Recorded extraction-token ceiling: "+token_limit+" (not a provider billing cap). Admission stays paused until you resume."))return;
       const result=await pipelineRequest("manifest_extend",{...fields,reason:data.snapshot,confirmed:true});
@@ -388,6 +433,27 @@
       if(result.state!=="manifest_extended")throw Error(result.state);
       await pipelineRequest("status");financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
       status.textContent=result.count+" verified new source families appended. Admission remains paused. Resume only when ready.";
+    }catch(err){if(runEpoch===epoch)status.textContent=err.message;}
+    finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
+  }
+  async function extendReviewedSource(){
+    if(reviewedContinue.disabled)return;
+    const runEpoch=epoch;controlBusy=true;refresh();
+    try{
+      const raw=window.prompt("Enter reviewed evidence JSON for ONE pinned operational fuel source. Compare the original image, reference, uplift station and every listed alias/candidate before attesting. No upload or expense approval occurs here.",
+        JSON.stringify({sha256:"",token_limit:0,evidence:{attested:false,reference:"",vendor:"",date:"",registration:"",airport:"",litres:0,alias_hashes:[],candidate_ids:[]}},null,2));
+      if(!raw)return;
+      const parsed=JSON.parse(raw),fields={sha256:parsed.sha256,token_limit:parsed.token_limit,evidence:parsed.evidence};
+      const data=await pipelineRequest("reviewed_preview",fields);
+      if(runEpoch!==epoch)return;
+      if(data.state!=="reviewed_preview"){status.textContent="Reviewed source blocked: "+data.state;return;}
+      if(!window.confirm("Authorize only the following source for a later explicit resume? No expense approval. One root, then admission pauses. Recorded-token ceiling (not a provider cap): "+data.token_ceiling+"\n"+JSON.stringify(data.decision,null,2)))return;
+      if(runEpoch!==epoch)return;
+      const result=await pipelineRequest("reviewed_extend",{...fields,reason:data.snapshot,confirmed:true});
+      if(runEpoch!==epoch)return;
+      if(result.state!=="reviewed_extended")throw Error(result.state);
+      await pipelineRequest("status");
+      status.textContent="Receipt "+result.snapshot+" saved. Admission remains paused. Separately authorize extraction before resuming; receipt expires after 60 minutes.";
     }catch(err){if(runEpoch===epoch)status.textContent=err.message;}
     finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
   }
@@ -530,6 +596,7 @@
     financeBody.append(grid,e("p","Read-only snapshot · "+financeReport.generated_at+". Expense totals use reviewed, nonduplicate JetRead records; comparable totals require one-to-one source correspondence and comparable monetary roles. Pending Billy amounts are provisional. Agreement is not approval; currencies are never netted. Missing amounts and unverified identities are excluded from comparable amounts."));
     const fmt=v=>Number.isSafeInteger(v)?(v/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):"—";
     const moneyTable=items=>table(["Group","Currency","JetRead total","Comparable records","JetRead comparable","Billy comparable","Billy − JetRead","JetRead not comparable"],items.map(x=>[x.group,x.currency,fmt(x.reference_minor),x.comparable_count+"/"+x.reference_count,fmt(x.comparable_jetread_minor),fmt(x.comparable_billy_minor),fmt(x.comparable_delta_minor),fmt(x.noncomparable_reference_minor)]));
+    if(financeReport.source_review)financeBody.append(renderSourceReview(financeReport.source_review));
     financeBody.append(e("h2","Expense reconciliation"),moneyTable(r.reference_expense_money));
     if(financeReport.bulk_automation)renderBulkAutomation(financeReport.bulk_automation,fmt);
     if(financeReport.approval_plan)renderApprovalPlan(financeReport.approval_plan,fmt);
@@ -809,3 +876,4 @@
   document.addEventListener("visibilitychange",()=>{if(!document.hidden){refresh();if(dialog.open&&ready()&&!controlBusy&&!busy&&!waiting&&!batchBusy&&!verificationBusy)void control("status");}});
   refresh();
 })();
+

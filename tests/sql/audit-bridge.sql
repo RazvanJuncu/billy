@@ -396,3 +396,58 @@ reset role;
 do $$ begin
  if has_function_privilege('authenticated','public.billy_audit_manifest_continue(uuid,uuid,uuid,text,jsonb,jsonb,text,integer,text)','EXECUTE') or has_table_privilege('authenticated','public.billy_audit_manifest_revisions','SELECT') then raise exception 'public continuation access';end if;
 end $$;
+
+-- Reviewed source continuation: synthetic originals only. Pending migration
+-- must be exercised in isolated PostgreSQL before it can become deployable.
+alter table public.billy_background_jobs add column status text;
+\ir ../../supabase/pending-migrations/audit_reviewed_source.sql
+insert into public.organizations values ('20000000-0000-0000-0000-000000000004');
+insert into public.organization_memberships values ('20000000-0000-0000-0000-000000000004','10000000-0000-0000-0000-000000000001','owner');
+set role service_role;
+do $$
+declare org uuid:='20000000-0000-0000-0000-000000000004'; usr uuid:='10000000-0000-0000-0000-000000000001';
+ b uuid; m jsonb; d jsonb; r jsonb; h text; raw text:='%PDF-review-fuel'; tok text; snap text; l uuid; job uuid;
+begin
+ h:=encode(sha256(convert_to(raw,'UTF8')),'hex');
+ b:=(public.billy_audit_batch_control(org,usr,'2026-12','2026-12-09','start')->>'batch_id')::uuid;
+ m:=jsonb_build_object('month','2026-12','records',jsonb_build_array(jsonb_build_object(
+ 'record',jsonb_build_object('id','review-fuel','document_date','2026-12-20','status','reviewed','record_kind','line_item','category','fuel','applied_profile','Fueling'),
+ 'source',jsonb_build_object('state','retrieved','sha256',h,'bytes',length(raw),'mime','application/pdf'))));
+ d:=jsonb_build_object('kind','reviewed_operational_fuel','sha256',h,'source_id','review-fuel','source_ids',jsonb_build_array('review-fuel'),
+ 'bytes',length(raw),'mime','application/pdf','evidence',jsonb_build_object('attested',true,'alias_hashes','[]'::jsonb));
+ r:=public.billy_audit_pipeline(org,usr,b,'configure',m,jsonb_build_array(jsonb_build_object('sha256',h,'source_id','review-fuel','bytes',length(raw),'mime','application/pdf')),p_budget=>500000);
+ if r->>'state'<>'configured' then raise exception 'configure review fixture %',r;end if;
+ update public.billy_audit_work_items set state='held',attempts=1,last_reason='identity_hold' where batch_id=b and source_sha256=h;
+ update public.billy_audit_batches set paused=true,bulk_enabled=true where id=b;
+ tok:=public.billy_audit_overlap_inventory(org,usr)->>'token';
+ if public.billy_audit_reviewed_source(org,usr,b,'reviewed_preview',d,tok,125001,null)->>'state'<>'budget_blocked' then raise exception 'budget bypass';end if;
+ insert into public.billy_intake_jobs(organization_id,created_by,status) values(org,usr,'queued') returning id into job;
+ tok:=public.billy_audit_overlap_inventory(org,usr)->>'token';
+ if public.billy_audit_reviewed_source(org,usr,b,'reviewed_preview',d,tok,125000,null)->>'state'<>'processing_in_progress' then raise exception 'queue bypass';end if;
+ delete from public.billy_intake_jobs where id=job;
+ tok:=public.billy_audit_overlap_inventory(org,usr)->>'token';
+ r:=public.billy_audit_reviewed_source(org,usr,b,'reviewed_preview',d,tok,125000,null);snap:=r->>'snapshot';
+ if r->>'state'<>'reviewed_preview' or exists(select 1 from public.billy_audit_reviewed_source_receipts where batch_id=b)
+ then raise exception 'preview failed or wrote %',r;end if;
+ if public.billy_audit_reviewed_source(org,usr,b,'reviewed_extend',d,tok,125000,repeat('0',64))->>'state'<>'snapshot_changed' then raise exception 'stale receipt';end if;
+ r:=public.billy_audit_reviewed_source(org,usr,b,'reviewed_extend',d,tok,125000,snap);
+ if r->>'state'<>'reviewed_extended' or not(select paused from public.billy_audit_batches where id=b) or (select attempts from public.billy_audit_work_items where batch_id=b and source_sha256=h)<>1 then raise exception 'confirmation failed %',r;end if;
+ update public.billy_audit_batches set paused=false where id=b;
+ r:=public.billy_audit_pipeline(org,usr,b,'claim');l:=(r->'work'->>'lease_id')::uuid;
+ if r->>'state'<>'claimed' then raise exception 'lease not claimed %',r;end if;
+ if public.billy_audit_pipeline_stage(org,usr,b,h,l,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'fuel.pdf')->>'state'<>'review_receipt_required' then raise exception 'ordinary stage bypass';end if;
+ if public.billy_audit_reviewed_stage(org,usr,b,h,l,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'fuel.pdf',repeat('0',64),d)->>'state'<>'review_identity_changed' then raise exception 'stale inventory accepted';end if;
+ r:=public.billy_audit_reviewed_stage(org,usr,b,h,l,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'fuel.pdf',tok,d);
+ if r->>'state'<>'queued' or not(select paused from public.billy_audit_batches where id=b)
+ or not exists(select 1 from public.billy_audit_reviewed_source_evidence where batch_id=b and source_sha256=h and original_bytes=convert_to(raw,'UTF8'))
+ or (select manifest from public.billy_audit_pipelines where batch_id=b) is distinct from m
+ then raise exception 'reviewed stage failed %',r;end if;
+ if public.billy_audit_reviewed_stage(org,usr,b,h,l,'application/pdf',length(raw),encode(convert_to(raw,'UTF8'),'base64'),'fuel.pdf',tok,d)->>'state'<>'already_staged' then raise exception 'idempotency failed';end if;
+end $$;
+reset role;
+do $$ begin
+ if has_table_privilege('authenticated','public.billy_audit_reviewed_source_evidence','SELECT')
+ or has_table_privilege('service_role','public.billy_audit_reviewed_source_receipts','UPDATE')
+ or has_function_privilege('authenticated','public.billy_audit_reviewed_source(uuid,uuid,uuid,text,jsonb,text,integer,text)','EXECUTE')
+ then raise exception 'reviewed evidence privilege violation';end if;
+end $$;

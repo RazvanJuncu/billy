@@ -11,7 +11,7 @@ function api(over={}){
  ISO_CURRENCIES:new Set(["EUR","RON","USD","DKK","RSD","CZK","CHF","PLN","TRY"]),MODEL:"test-model",providerKey:()=>"test-key",b64:bytes=>Buffer.from(bytes).toString("base64"),
  sha256:async bytes=>crypto.createHash("sha256").update(bytes).digest("hex"),
  json:(v,status=200)=>Response.json(v,{status}),error:(detail,status)=>Response.json({detail},{status}),database:async()=>[],...over});
- vm.runInContext(backend.slice(backend.indexOf("function financialTransactionStatus("),backend.indexOf("function financialCardLast4("))+helper+"\nthis.api={auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditManifestContinuation,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings,auditBulkReconciliation,auditBulkRepairCandidate,auditBulkSettled,financialTransactionStatus};",ctx);return ctx.api;
+ vm.runInContext(backend.slice(backend.indexOf("function financialTransactionStatus("),backend.indexOf("function financialCardLast4("))+helper+"\nthis.api={auditReviewedSourceDecision,auditSourceReviewTicketIdentity,auditSourceReviewTicketAllocation,auditSourceReviewWorklist,auditSourceReviewAmount,auditSourceReviewCurrency,auditSourceReviewMoney,auditBridgeAmount,auditFinanceCurrency,auditBridgeManifest,auditBridgeBatchPlan,auditEngineering,auditPipelineOrder,auditPipelineControl,auditPipelineStage,auditBlindCompare,auditBlindRead,auditBlindEvidenceParts,auditFinanceReconciliation,auditFinanceManifestDelta,auditManifestContinuation,auditFinanceOperation,auditFinanceMoney,auditBridgeCache,auditApprovalPlan,auditApprovalCurrentReadings,auditBulkReconciliation,auditBulkRepairCandidate,auditBulkSettled,financialTransactionStatus};",ctx);return ctx.api;
 }
 const plan=(a,m,rs,js=[],bg=[],ledger=[])=>a.auditBridgeBatchPlan(a.auditBridgeManifest(m),rs,js,bg,ledger,"2026-12-09");
 function eng(m,rs,js=[],bg=[],l=[]){const a=api();return a.auditEngineering(a.auditBridgeManifest(m),plan(a,m,rs,js,bg,l),rs,js,bg,l);}
@@ -486,4 +486,147 @@ test("fresh manifest permits only new whole families under the existing matcher"
  assert.equal(a.auditManifestContinuation(old,a.auditBridgeManifest(manifest([src("old",{amount:99}),src("fresh",{},H2)])),p),null);
  assert.equal(a.auditManifestContinuation(old,a.auditBridgeManifest(manifest([src("old"),src("nested")])),p),null);
  assert.equal(a.auditManifestContinuation(old,a.auditBridgeManifest(manifest([src("fresh",{},H2)])),p),null);
+});
+
+
+test("identical complete fresh preview is a read-only no-op before matcher or RPC",async()=>{
+ const saved=manifest([src("old"),src("old2",{},H2)]);
+ const normalized=api().auditBridgeManifest(saved),calls=[];
+ const a=api({database:async(p,method,table)=>{
+  calls.push([method,table]);if(method!=="GET")throw Error("unexpected write or RPC");
+  if(table==="billy_audit_pipelines")return [{manifest:normalized,token_limit:2500000}];
+  if(table==="billy_audit_batches")return [{id:J,month:"2026-12",cutoff:"2026-12-09",paused:true,bulk_enabled:true}];
+  throw Error("unexpected inventory read");
+ }});
+ const req=new Request("https://test",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({batch_id:J,action:"manifest_preview",manifest:manifest([...saved.records].reverse()),token_limit:2500000})});
+ const response=await a.auditPipelineControl(req,{role:"owner",organization_id:J,user_id:J2});
+ assert.equal(response.status,200);assert.deepEqual(await response.json(),{state:"no_changes",count:0,previous_count:2,new_count:2,mode:"read_only",uploads_authorized:false});
+ assert.equal(calls.length,2);
+});
+test("source review classifies unmatched hashes only; globally claimed or repeated candidates remain unverified",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([
+  src("one",{invoice_number:"INV111"},H),
+  src("two",{invoice_number:"INV222"},H2),
+  src("three",{invoice_number:"INV333"},"c".repeat(64)),
+  src("exact",{invoice_number:"INV333"},"d".repeat(64)),
+  src("collision",{invoice_number:"INV222"},"e".repeat(64)),
+  src("intake",{invoice_number:"INV444"},"f".repeat(64))
+ ]));
+ const rs=[record(J,{invoice_number:"INV111"},"9".repeat(64)),record(J2,{invoice_number:"INV222"},"8".repeat(64)),record("claimed",{invoice_number:"INV333"},"d".repeat(64))];
+ const jobs=[{id:"job",source_sha256:"f".repeat(64),status:"ready"}];
+ const p=a.auditBridgeBatchPlan(m,rs,jobs,[],[],"2026-12-09"),report=a.auditSourceReviewWorklist(m,p,rs,jobs,[]);
+ assert.equal(report.source_families,4);
+ assert.equal(report.counts.complete_metadata_support,1);
+ assert.equal(report.groups.find(x=>x.source_ids[0]==="one").logical[0].unique_support.record_id,J);
+ assert.equal(report.groups.find(x=>x.source_ids[0]==="two").logical[0].unique_support,null);
+ assert.equal(report.groups.find(x=>x.source_ids[0]==="three").logical[0].strong_candidates[0].claimed,true);
+ assert.equal(report.uploads_authorized,false);
+ assert.equal(p.groups.find(x=>x.source_ids[0]==="one").disposition,"possible_existing");
+});
+test("mixed physical family remains partial, no logical child is assumed matched",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([src("supported"),src("unmatched",{invoice_number:"DIFFERENT"})]));
+ const rs=[record(J,{},"9".repeat(64))],p=a.auditBridgeBatchPlan(m,rs,[],[],[],"2026-12-09");
+ const r=a.auditSourceReviewWorklist(m,p,rs,[],[]);
+ assert.equal(r.counts.partial_metadata_support,1);assert.equal(r.logical_records,2);
+});
+test("display-only monetary normalization handles TL and strict Swiss grouping without changing migration gates",()=>{
+ const a=api();
+ assert.equal(a.auditSourceReviewAmount("1'241.80"),124180);
+ assert.equal(a.auditSourceReviewAmount("−1'241.80"),null);
+ assert.equal(a.auditSourceReviewAmount("-1’241.80"),-124180);
+ for(const x of ["12'41.80","1'241","1'241,80","1’234'567.89","1'241.801"])assert.equal(a.auditSourceReviewAmount(x),null);
+ assert.equal(a.auditSourceReviewCurrency("TL"),"TRY");
+ assert.equal(a.auditSourceReviewCurrency("tl"),"TRY");
+ assert.equal(a.auditSourceReviewCurrency("T.L."),null);
+ assert.equal(a.auditBridgeAmount("1'241.80"),null);
+ assert.equal(a.auditFinanceCurrency("TL"),null);
+ assert.equal(a.auditSourceReviewMoney({amount:"1'241.80",currency:"TL"},{grand_total:1241.8,currency:"TRY"}).status,"agreement");
+ assert.equal(a.auditSourceReviewMoney({amount:40,currency:"TL"},{grand_total:40,payment_amount:-40,currency:"TRY"}).status,"not_comparable");
+});
+
+const reviewFuel=(id,hash=H,over={})=>src(id,{category:"fuel",applied_profile:"Fueling",vendor:"Example Fuel",invoice_number:"123",amount:null,currency:null,registration:"YR-TEST",airport_icao:"LRBS",...over},hash);
+const proof=(over={})=>({attested:true,reference:"123",vendor:"Example Fuel",date:"2026-12-20",registration:"YR-TEST",airport:"LRBS",litres:500,alias_hashes:[],candidate_ids:[],...over});
+test("reviewed exception is precise, limited to operational fuel, and ordinary plan stays held",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([reviewFuel("fuel")])),p=a.auditBridgeBatchPlan(m,[],[],[],[],"2026-12-09");
+ assert.equal(p.groups[0].disposition,"hold");
+ const run=e=>a.auditReviewedSourceDecision(m,p,[[],[],[],[]],H,e);
+ assert.equal(run(proof()).kind,"reviewed_operational_fuel");
+ for(const e of [proof({attested:false}),proof({reference:"124"}),proof({airport:"LROP"}),proof({litres:0}),proof({candidate_ids:[J]})])assert.equal(run(e),null);
+ for(const over of [{amount:50,currency:"EUR"},{record_kind:"payment"},{record_kind:"statement"},{document_date:"2026-12-08"},{duplicate_of:"duplicate"},{status:"draft"}]){
+   const f=a.auditBridgeManifest(manifest([reviewFuel("fuel",H,over)]));
+   assert.equal(a.auditReviewedSourceDecision(f,a.auditBridgeBatchPlan(f,[],[],[],[],"2026-12-09"),[[],[],[],[]],H,proof()),null);
+ }
+});
+test("review rejects exact source or printed reference and requires positive candidate exclusion",()=>{
+ const a=api(),m=a.auditBridgeManifest(manifest([reviewFuel("fuel",H,{invoice_number:"FUEL12345"})]));
+ const check=(rs,js=[],bg=[],l=[],e=proof({reference:"FUEL12345"}))=>a.auditReviewedSourceDecision(m,a.auditBridgeBatchPlan(m,rs,js,bg,l,"2026-12-09"),[rs,js,bg,l],H,e);
+ for(const inv of [[[],[{id:J,source_sha256:H,status:"queued"}]],[[record(J,{},H)]],[[],[],[{id:J,source_sha256:H}]], [[],[],[],[{source_sha256:H,source_ids:["fuel"]}]]])assert.equal(check(...inv),null);
+ const b=record(J,{supplier_name:"Example Fuel",invoice_number:"FUEL12345",aircraft_registration:"YR-OTHER",airport_icao:"LROP"},H2);
+ assert.equal(check([b],[],[],[],proof({reference:"FUEL12345",candidate_ids:[J]})),null);
+});
+test("reviewed aliases require an explicit canonical PDF and matching operational metadata",()=>{
+ const a=api(),one=reviewFuel("canonical",H,{invoice_number:"FUEL12345"}),two=reviewFuel("alias",H2,{invoice_number:"FUEL12345"});
+ two.source.mime="image/jpeg";
+ const m=a.auditBridgeManifest(manifest([one,two]));
+ const run=(e,inv=[[],[],[],[]],hash=H)=>a.auditReviewedSourceDecision(m,a.auditBridgeBatchPlan(m,...inv,"2026-12-09"),inv,hash,e);
+ assert.equal(run(proof({reference:"FUEL12345"})),null);
+ assert.ok(run(proof({reference:"FUEL12345",alias_hashes:[H2]})));
+ assert.equal(run(proof({reference:"FUEL12345",alias_hashes:[H]}),[[],[],[],[]],H2),null);
+ assert.equal(run(proof({reference:"FUEL12345",alias_hashes:[H2]}),[[],[{source_sha256:H2}],[],[]]),null);
+});
+test("SBB ticket matching is display-only, requires structured token, validity, CHF fare and unique correspondence",()=>{
+ const a=api(),r=src("rail",{vendor:"SBB",applied_profile:"Taxi",category:"taxi",invoice_number:"1234567890",amount:34,currency:"CHF",document_date:"2026-12-01"});
+ const b=record(J,{supplier_name:"SBB",invoice_number:null,ticket_reference:"273 1234567890 01120817",ticket_valid_from:"2026-12-01T00:00:00",grand_total:"34",currency:"CHF"},H2);
+ b.review_metadata.classification.profile="public_transport_ticket";
+ const m=a.auditBridgeManifest(manifest([r])),run=rs=>a.auditSourceReviewWorklist(m,a.auditBridgeBatchPlan(m,rs,[],[],[],"2026-12-09"),rs,[],[]);
+ assert.equal(run([b]).groups[0].logical[0].unique_support.signals[0],"sbb_ticket_token");
+ for(const override of [{ticket_reference:"273 1234567891 01120817"},{ticket_reference:"X1234567890Y"},{ticket_valid_from:"2026-12-02T00:00:00"},{grand_total:"35"},{supplier_name:"Other Railway"},{currency:"EUR"}]){
+   assert.equal(run([{...b,extracted_data:{...b.extracted_data,...override}}]).groups[0].logical[0].unique_support,null);
+ }
+ assert.equal(run([b,{...b,id:J2}]).groups[0].logical[0].unique_support,null);
+ const p=a.auditBridgeBatchPlan(m,[b],[],[],[],"2026-12-09");assert.notEqual(p.groups[0].disposition,"new_candidate");
+});
+test("SBB shared receipt allocation cannot count same ticket twice or exceed receipt",()=>{
+ const a=api(),t=record(J,{grand_total:"34",currency:"CHF"}),pay=record(J2,{grand_total:"68",currency:"CHF"});
+ const l={expense_document_id:J,payment_document_id:J2,amount_minor:3400,currency:"CHF",state:"active"};
+ assert.equal(a.auditSourceReviewTicketAllocation(t,[t,pay],[l,{...l,expense_document_id:"other"}]).status,"within_receipt_total");
+ assert.equal(a.auditSourceReviewTicketAllocation(t,[t,pay],[l,{...l,expense_document_id:"other",amount_minor:3500}]).status,"allocation_conflict");
+ assert.equal(a.auditSourceReviewTicketAllocation(t,[t,pay],[l,{...l}]).status,"ambiguous");
+});
+test("reviewed preview is role-gated and never invokes stage or paid verification",async()=>{
+ const m=auditManifestForReview(),calls=[];
+ function auditManifestForReview(){return api().auditBridgeManifest(manifest([reviewFuel("fuel")]));}
+ const a=api({database:async(_p,_method,table,_q,body)=>{
+  calls.push(table);
+  if(table==="rpc/billy_audit_overlap_inventory")return {state:"inventory",token:H2};
+  if(table==="rpc/billy_audit_reviewed_source"){assert.equal(body.p_decision.sha256,H);assert.equal(body.p_action,"reviewed_preview");return {state:"reviewed_preview",snapshot:H2};}
+  return ({billy_audit_pipelines:[{manifest:m,manifest_sha256:H,token_limit:2500000}],billy_audit_batches:[{paused:true,bulk_enabled:true,cutoff:"2026-12-09"}]})[table]||[];
+ }});
+ const req=(over={})=>new Request("https://test.invalid",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"reviewed_preview",batch_id:J,sha256:H,token_limit:2400000,evidence:proof(),...over})});
+ const principal={role:"reviewer",organization_id:J,user_id:J2};
+ assert.equal((await a.auditPipelineControl(req(),{role:"operator"})).status,403);
+ assert.equal((await a.auditPipelineControl(req({action:"reviewed_extend"}),principal)).status,400);
+ assert.equal(calls.length,0);
+ assert.equal((await (await a.auditPipelineControl(req(),principal)).json()).state,"reviewed_preview");
+ assert.ok(!calls.some(x=>/stage|verify/.test(x)));
+});
+test("reviewed transfer routes only to receipt RPC and changed inventory/bytes fail before staging",async()=>{
+ const raw=Buffer.from("%PDF-test-fuel"),hash=crypto.createHash("sha256").update(raw).digest("hex");
+ const srcrow=reviewFuel("fuel",hash);srcrow.source.bytes=raw.length;
+ const a0=api(),m=a0.auditBridgeManifest(manifest([srcrow]));
+ const decision=a0.auditReviewedSourceDecision(m,a0.auditBridgeBatchPlan(m,[],[],[],[],"2026-12-09"),[[],[],[],[]],hash,proof());
+ let inventory=H2,stageCount=0;
+ const a=api({mimeOf:()=>"application/pdf",safeFileName:x=>x,database:async(_p,_method,table,_q,body)=>{
+  if(table==="rpc/billy_audit_overlap_inventory")return {state:"inventory",token:inventory};
+  if(table==="rpc/billy_audit_reviewed_stage"){stageCount++;assert.equal(body.p_decision.sha256,hash);return {state:"queued",job_id:J};}
+  assert.ok(!["rpc/billy_audit_pipeline_stage","rpc/billy_audit_overlap_stage"].includes(table));
+  return ({billy_audit_pipelines:[{manifest:m,manifest_sha256:H}],billy_audit_batches:[{paused:false,bulk_enabled:true,cutoff:"2026-12-09"}],
+    billy_audit_reviewed_source_receipts:[{decision,inventory_token:H2,manifest_sha256:H}]})[table]||[];
+ }});
+ const req=(data=raw)=>{const f=new FormData();f.set("file",new Blob([data],{type:"application/pdf"}),"test.pdf");f.set("batch_id",J2);f.set("lease_id",J);f.set("sha256",hash);return new Request("https://test.invalid",{method:"POST",body:f});};
+ const principal={role:"reviewer",organization_id:J,user_id:J2};
+ assert.equal((await a.auditPipelineStage(req(),principal)).status,200);
+ inventory=H;assert.equal((await a.auditPipelineStage(req(),principal)).status,409);
+ assert.equal((await a.auditPipelineStage(req(Buffer.from("different")),principal)).status,409);
+ assert.equal(stageCount,1);
 });
