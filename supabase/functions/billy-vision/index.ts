@@ -12725,7 +12725,7 @@ async function auditBridgeBatch(req,principal,mode){
   const [records,jobs,background,ledger,links]=await auditBridgeBatchInventory(principal,mode==="plan");
   const plan=auditBridgeBatchPlan(manifest,records,jobs,background,ledger,cutoff,mode==="stage"?hash:null);
   if(mode==="plan")return json({schema:AUDIT_BRIDGE_SCHEMA,month:manifest.month,mode:"read_only",uploads_authorized:false,batch_plan:plan,
-    ...auditBridgeReconcile(manifest,records,jobs,background),source_review:auditSourceReviewWorklist(manifest,plan,records,jobs,background),engineering:auditEngineering(manifest,plan,records,jobs,background,ledger,links)});
+    ...auditBridgeReconcile(manifest,records,jobs,background),source_review:auditSourceReviewWorklist(manifest,plan,records,jobs,background,auditBridgeCache(),links),engineering:auditEngineering(manifest,plan,records,jobs,background,ledger,links)});
   const group=plan.groups[0];
   if(!group||group.sha256!==hash||group.bytes!==file.size)return error("Source is not in this verified manifest.",409);
   let mime;try{mime=mimeOf(file.name,bytes);}catch{return error("Invalid source signature.",400);}
@@ -13046,7 +13046,36 @@ function auditSourceReviewMoney(r,data){
     status:amount===null||!currency||!observedCurrency||values.length!==1||values[0]===null?"not_comparable":
       currency!==observedCurrency?"currency_difference":amount!==values[0]?"amount_difference":"agreement"};
 }
-function auditSourceReviewWorklist(manifest,plan,records,jobs,background,cache=auditBridgeCache()){
+// Read-only SBB ticket correspondence: never used for approval or admission.
+function auditSourceReviewTicketIdentity(r,b){
+  const vendor=v=>["sbb","sbbcffffs","schweizerischebundesbahnen"].includes(auditBridgeNorm(v));
+  if(auditFinanceReferenceRole(r)!=="expense"||!["taxi","publictransportticket"].includes(auditBridgeNorm(r.applied_profile))||
+     b.review_metadata?.classification?.profile!=="public_transport_ticket"||!vendor(r.vendor)||
+     !/^\d{10}$/.test(String(r.invoice_number||""))||auditFinanceCurrency(r.currency)!=="CHF")return null;
+  const day=auditBridgeDate(r.document_date),amount=auditBridgeAmount(r.amount);
+  if(!day||!(amount>0))return null;
+  for(const [stage,d] of [["reviewed",b.reviewed_data],["native",b.extracted_data]]){
+    if(!d||!vendor(d.supplier_name)||auditBridgeDate(String(d.ticket_valid_from||"").slice(0,10))!==day)continue;
+    const refs=[d.ticket_reference,d.invoice_number].filter(Boolean).map(x=>String(x).trim());
+    if(!refs.length||!refs.every(x=>x===String(r.invoice_number)||/^\d{3} \d{10} \d{8}$/.test(x)&&x.split(" ")[1]===String(r.invoice_number)))continue;
+    if(!refs.some(x=>x.includes(" ")))continue;
+    const money=auditFinanceMoney(d);
+    if(money.currency==="CHF"&&money.amount_minor===amount)return {stage,signals:["sbb_ticket_token","vendor","validity_date","amount_currency"]};
+  }
+  return null;
+}
+function auditSourceReviewTicketAllocation(ticket,records,links){
+ const active=links.filter(l=>!l.revoked_at&&l.state==="active"),own=active.filter(l=>l.expense_document_id===ticket.id);
+ if(own.length!==1)return {status:own.length?"ambiguous":"not_verified"};
+ const link=own[0],payment=records.find(r=>r.id===link.payment_document_id),all=active.filter(l=>l.payment_document_id===link.payment_document_id);
+ const money=auditFinanceMoney(payment?.reviewed_data||payment?.extracted_data),ticketMoney=auditFinanceMoney(ticket.reviewed_data||ticket.extracted_data);
+ if(!payment||money.currency!=="CHF"||ticketMoney.currency!=="CHF"||link.amount_minor!==ticketMoney.amount_minor||
+    new Set(all.map(l=>l.expense_document_id)).size!==all.length||all.some(l=>l.currency!=="CHF"||!Number.isSafeInteger(l.amount_minor)||l.amount_minor<=0))
+   return {status:"allocation_conflict"};
+ const sum=all.reduce((n,l)=>n+l.amount_minor,0);
+ return {status:money.amount_minor>=sum?"within_receipt_total":"allocation_conflict",allocated_minor:sum,receipt_minor:money.amount_minor};
+}
+function auditSourceReviewWorklist(manifest,plan,records,jobs,background,cache=auditBridgeCache(),links=[]){
   const byId=new Map(records.map(r=>[r.id,r])),src=new Map(manifest.records.map(x=>[x.record.id,x.record]));
   const knownHashes=new Set([...records,...jobs,...background].map(x=>x.source_sha256));
   const claimed=new Set(plan.groups.flatMap(g=>g.existing_family_ids));
@@ -13055,7 +13084,7 @@ function auditSourceReviewWorklist(manifest,plan,records,jobs,background,cache=a
   for(const [id,r] of src){
     const matches=[];
     for(const b of records){
-      const evidence=auditFinanceIndependentIdentity(r,b,cache);
+      const evidence=auditBridgeNorm(r.vendor)==="sbb"&&/^\d{10}$/.test(String(r.invoice_number||""))?auditSourceReviewTicketIdentity(r,b):auditFinanceIndependentIdentity(r,b,cache);
       if(!evidence)continue;
       matches.push({record_id:b.id,...evidence});
       reverse.set(b.id,(reverse.get(b.id)||0)+1);
@@ -13069,7 +13098,8 @@ function auditSourceReviewWorklist(manifest,plan,records,jobs,background,cache=a
       const b=unique?byId.get(unique.record_id):null;
       return {source_id:r.id,vendor:r.vendor,reference:r.invoice_number,date:r.document_date,service_date:r.service_date,role:auditFinanceReferenceRole(r),
         strong_candidates:matches,unique_support:unique,other_candidates:m.candidates.map(c=>({record_id:c.id,evidence:c.evidence,claimed:claimed.has(c.id)})),
-        money:b?auditSourceReviewMoney(r,b[unique.stage==="reviewed"?"reviewed_data":"extracted_data"]):null};
+        money:b?auditSourceReviewMoney(r,b[unique.stage==="reviewed"?"reviewed_data":"extracted_data"]):null,
+        ...(unique?.signals.includes("sbb_ticket_token")?{payment_allocation:auditSourceReviewTicketAllocation(b,records,links)}:{})};
     });
     const supported=logical.filter(x=>x.unique_support).length;
     return {sha256:g.sha256,source_ids:g.source_ids,disposition:g.disposition,reasons:g.reasons,potential_record_ids:g.potential_record_ids,
@@ -13690,6 +13720,68 @@ function auditManifestContinuation(saved,incoming,plan){
  const groups=newGroups.filter(g=>g.disposition==="new_candidate").map(g=>({sha256:g.sha256,source_id:g.source_ids[0],source_ids:g.source_ids,bytes:g.bytes,mime:g.mime}));
  return {groups,held:newGroups.filter(g=>g.disposition!=="new_candidate").map(g=>({source_ids:g.source_ids,disposition:g.disposition,reasons:g.reasons})),delta};
 }
+// Scoped exception for one physical operational fuel release. The evidence
+// is an HQ attestation, not a rewrite of the historical manifest or OCR.
+function auditReviewedSourceDecision(manifest,plan,inventory,hash,evidence){
+ const [records,jobs,background,ledger]=inventory;
+ const g=plan.groups.find(x=>x.sha256===hash),items=manifest.records.filter(x=>x.source.sha256===hash);
+ if(!plan.complete||!g||items.length!==1||!["hold","possible_existing"].includes(g.disposition)||g.existing_family_ids.length||
+    [...records,...jobs,...background,...ledger].some(x=>x.source_sha256===hash)||!evidence||evidence.attested!==true)return null;
+ const r=items[0].record,blank=v=>v==null||String(v).trim()==="",norm=auditBridgeNorm;
+ if(auditFinanceReferenceRole(r)!=="nonmonetary_fuel"||r.document_date<=plan.cutoff||r.document_date.slice(0,7)!==manifest.month||
+    r.attached_to||r.duplicate_of||r.duplicate_state==="confirmed"||
+    g.reasons.some(x=>!["weak_identity","fuel_reference_collision"].includes(x)))return null;
+ const {reference,vendor,date,registration,airport,litres,alias_hashes,candidate_ids}=evidence;
+ if(typeof reference!=="string"||!/^[-A-Za-z0-9 /]{1,80}$/.test(reference)||!norm(reference)||norm(reference)!==norm(r.invoice_number)||
+    typeof vendor!=="string"||vendor.length>120||norm(vendor).length<3||norm(vendor)!==norm(r.vendor)||
+    date!==r.document_date||auditBridgeDate(date)!==date||(!blank(r.service_date)&&r.service_date!==date)||
+    !/^[A-Z]{1,3}-[A-Z0-9]{2,6}$/.test(registration||"")||registration!==r.registration||
+    !/^[A-Z]{4}$/.test(airport||"")||(!blank(r.airport_icao)&&airport!==r.airport_icao)||
+    typeof litres!=="number"||!Number.isFinite(litres)||litres<=0||litres>100000||
+    !Array.isArray(alias_hashes)||alias_hashes.length>20||alias_hashes.some(h=>typeof h!=="string"||!AUDIT_BRIDGE_HASH.test(h))||
+    !Array.isArray(candidate_ids)||candidate_ids.length>50||candidate_ids.some(id=>typeof id!=="string"||!INTAKE_UUID.test(id)))return null;
+ const aliases=manifest.records.filter(x=>x.record.id!==r.id&&
+   (norm(x.record.invoice_number)===norm(reference)||auditFuelRefCollision(norm(x.record.invoice_number),norm(reference))));
+ const expectedAliases=[...new Set(aliases.map(x=>x.source.sha256))].sort();
+ if(expectedAliases.some(h=>!AUDIT_BRIDGE_HASH.test(h||""))||JSON.stringify([...alias_hashes].sort())!==JSON.stringify(expectedAliases))return null;
+ // Only a positively identified canonical PDF may exclude alternative images.
+ if(aliases.length&&(g.mime!=="application/pdf"||aliases.some(x=>x.source.mime==="application/pdf"||
+   auditFinanceReferenceRole(x.record)!=="nonmonetary_fuel"||!(norm(x.record.vendor)===norm(vendor)||
+   [norm(x.record.vendor),norm(vendor)].every(v=>["omvpetromsa","omvpetromaviationsrl"].includes(v)))||
+   x.record.registration!==registration||x.record.airport_icao!==airport||x.record.document_date!==date||
+   [...records,...jobs,...background,...ledger].some(y=>y.source_sha256===x.source.sha256||y.source_ids?.includes(x.record.id)))))return null;
+ const ids=[...new Set([...g.potential_record_ids,...g.mappings.flatMap(m=>m.candidates.map(c=>c.id))])].sort();
+ if(JSON.stringify([...candidate_ids].sort())!==JSON.stringify(ids))return null;
+ // Candidate exclusion needs affirmative conflicting printed reference AND
+ // operational context, not merely a missing field or a fuzzy vendor match.
+ for(const b of records){
+   for(const d of [b.extracted_data,b.reviewed_data]){
+     if(!d)continue;const f=auditBridgeFields(d);
+     if([...f.reference].some(v=>v===norm(reference)||auditFuelRefCollision(v,norm(reference))))return null;
+     if(ids.includes(b.id)&&(!f.reference.size||!((f.registration.size&&!f.registration.has(norm(registration)))||
+       (f.airport_icao.size&&!f.airport_icao.has(norm(airport))))))return null;
+   }
+   if(ids.includes(b.id)&&!b.extracted_data&&!b.reviewed_data)return null;
+ }
+ return {kind:"reviewed_operational_fuel",sha256:hash,source_id:r.id,source_ids:[r.id],bytes:g.bytes,mime:g.mime,
+   reasons:[...g.reasons].sort(),disposition:g.disposition,evidence:{attested:true,reference,vendor,date,registration,airport,litres,
+   alias_hashes:expectedAliases,candidate_ids:ids}};
+}
+async function auditReviewedSourceControl(principal,d){
+ if(!AUDIT_BRIDGE_HASH.test(d.sha256||"")||!Number.isInteger(d.token_limit)||d.token_limit>2500000||d.token_limit<42000||
+    (d.action==="reviewed_extend"&&(d.confirmed!==true||!AUDIT_BRIDGE_HASH.test(d.reason||""))))return error("Invalid reviewed source request.",400);
+ const p=await auditPipelineLoad(principal,d.batch_id);
+ if(!p||!p.batch.paused||!p.batch.bulk_enabled)return json({state:"pause_required"},409);
+ const rev=await database(principal,"POST","rpc/billy_audit_overlap_inventory",{},{p_org:principal.organization_id,p_user:principal.user_id});
+ const inventory=await auditBridgeBatchInventory(principal);
+ const plan=auditBridgeBatchPlan(p.manifest,...inventory.slice(0,4),p.batch.cutoff,d.sha256);
+ const decision=auditReviewedSourceDecision(p.manifest,plan,inventory,d.sha256,d.evidence);
+ if(!decision)return json({state:"review_identity_blocked",group:plan.groups[0]||null},409);
+ if(rev?.state!=="inventory"||!AUDIT_BRIDGE_HASH.test(rev.token||""))return json({state:"inventory_changed"},409);
+ const result=await database(principal,"POST","rpc/billy_audit_reviewed_source",{},{p_org:principal.organization_id,p_user:principal.user_id,
+   p_batch:d.batch_id,p_action:d.action,p_decision:decision,p_inventory:rev.token,p_budget:d.token_limit,p_snapshot:d.reason||null});
+ return json(result,result?.state==="forbidden"?403:200);
+}
 async function auditPipelineBody(req,limit=2*1024*1024){
  if(!(req.headers.get("content-type")||"").startsWith("application/json")||Number(req.headers.get("content-length")||0)>limit)throw Error("Invalid body.");
  const reader=req.body.getReader(),decoder=new TextDecoder();let n=0,raw="";
@@ -13707,9 +13799,10 @@ async function auditPipelineLoad(principal,id){
 async function auditPipelineControl(req,principal){
  if(!canReviewIntake(principal))return error("HQ reviewer access required.",403);
  let d;
- try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend","overlap_preview","overlap_extend","manifest_preview","manifest_extend","finance_report","approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action))throw Error("Invalid action.");}
+ try{d=await auditPipelineBody(req);if(!INTAKE_UUID.test(d?.batch_id||"")||!["configure","status","claim","fail","hold","retry_failed","budget","report","verify","acknowledge_attention","fuel_preview","fuel_extend","overlap_preview","overlap_extend","reviewed_preview","reviewed_extend","manifest_preview","manifest_extend","finance_report","approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action))throw Error("Invalid action.");}
  catch{return error("Invalid pipeline request.",400);}
  if(["configure","claim"].includes(d.action)&&!await intakeEnabled(principal))return error("HQ intake is not enabled.",503);
+ if(["reviewed_preview","reviewed_extend"].includes(d.action))return await auditReviewedSourceControl(principal,d);
  if(d.action==="report"||d.action==="verify")return await auditPipelineReport(principal,d);
  if(["finance_report","approval_validate","approval_canary","bulk_approval_validate","bulk_approval_commit"].includes(d.action))return await auditPipelineFinanceReport(principal,d);
  if(["manifest_preview","manifest_extend"].includes(d.action)){
@@ -13800,11 +13893,23 @@ async function auditPipelineStage(req,principal){
    if(!AUDIT_BRIDGE_HASH.test(hash||"")||!INTAKE_UUID.test(batchId||"")||!INTAKE_UUID.test(lease||"")||!(file instanceof File)||!file.size||file.size>MAX_BYTES)throw Error("Invalid data.");
    bytes=new Uint8Array(await file.arrayBuffer());if(await sha256(bytes)!==hash)return error("Source fingerprint changed.",409);
  }catch{return error("Invalid pipeline source.",400);}
- const p=await auditPipelineLoad(principal,batchId);if(!p||p.batch.paused)return json({state:"batch_unavailable"},409);
+ const p=await auditPipelineLoad(principal,batchId);if(!p)return json({state:"batch_unavailable"},409);
  const manifest=p.manifest;
  const preCutoff=manifest.records.some(x=>x.source.sha256===hash&&x.record.document_date<=p.batch.cutoff);
+ const receipts=await database(principal,"GET","billy_audit_reviewed_source_receipts",{organization_id:"eq."+principal.organization_id,batch_id:"eq."+batchId,source_sha256:"eq."+hash,select:"decision,inventory_token,manifest_sha256",limit:"1"});
+ if(!Array.isArray(receipts))return json({state:"receipt_unavailable"},409);
+ const receipt=receipts[0];
+ if(p.batch.paused){
+   if(receipt&&receipt.decision?.bytes===file.size){
+     const retained=await database(principal,"GET","billy_audit_reviewed_source_evidence",{organization_id:"eq."+principal.organization_id,batch_id:"eq."+batchId,source_sha256:"eq."+hash,select:"job_id,mime",limit:"1"});
+     const ledger=await database(principal,"GET","billy_audit_sources",{organization_id:"eq."+principal.organization_id,migration_batch_id:"eq."+batchId,source_sha256:"eq."+hash,select:"job_id",limit:"1"});
+     let mime;try{mime=mimeOf(file.name,bytes);}catch{return json({state:"source_changed"},409);}
+     if(retained[0]?.job_id&&retained[0].job_id===ledger[0]?.job_id&&retained[0].mime===mime)return json({state:"already_staged",job_id:retained[0].job_id});
+   }
+   return json({state:"batch_unavailable"},409);
+ }
  let inventoryToken=null;
- if(preCutoff){
+ if(preCutoff||receipt){
    const rev=await database(principal,"POST","rpc/billy_audit_overlap_inventory",{},{p_org:principal.organization_id,p_user:principal.user_id});
    if(rev?.state!=="inventory"||!AUDIT_BRIDGE_HASH.test(rev.token||""))return json({state:"inventory_changed"},409);
    inventoryToken=rev.token;
@@ -13814,6 +13919,15 @@ async function auditPipelineStage(req,principal){
  if(!g||g.sha256!==hash||g.bytes!==file.size)return json({state:"source_changed"},409);
  let mime;try{mime=mimeOf(file.name,bytes);}catch{return json({state:"source_changed"},409);}
  if(mime!==g.mime)return json({state:"source_changed"},409);
+ if(receipt){
+   const decision=auditReviewedSourceDecision(manifest,plan,[records,jobs,background,ledger],hash,receipt.decision?.evidence);
+   // JSONB key order is not meaningful. SQL compares the complete decision.
+   if(!decision||p.manifest_sha256!==receipt.manifest_sha256||inventoryToken!==receipt.inventory_token)return json({state:"review_identity_changed"},409);
+   const result=await database(principal,"POST","rpc/billy_audit_reviewed_stage",{},{p_org:principal.organization_id,p_user:principal.user_id,
+     p_batch:batchId,p_hash:hash,p_lease:lease,p_mime:mime,p_bytes:bytes.byteLength,p_b64:b64(bytes),p_filename:safeFileName(file.name),
+     p_inventory:inventoryToken,p_decision:decision});
+   return json(result,["queued","already_staged"].includes(result?.state)?200:409);
+ }
  let reviewedOverlap=false;
  if(preCutoff&&g.disposition==="hold"){
    // Only the receipt-bound SQL path can admit this exception. Recompute the
@@ -13879,7 +13993,7 @@ async function auditPipelineFinanceReport(principal,d){
    delta.changed_family_preview=preview.groups.filter(g=>g.source_ids.some(id=>changed.has(id))).map(g=>({source_ids:g.source_ids,sha256:g.sha256,disposition:g.disposition,reasons:g.reasons,
      proposed_new_source:g.disposition==="new_candidate"&&!g.source_ids.some(id=>delta.rows.find(x=>x.source_id===id)?.status!=="new_logical_source")&&!work.some(w=>w.source_sha256===g.sha256)}));
  }
- return json({state:"finance_report",mode:"read_only",manifest_sha256:p.manifest_sha256,generated_at:new Date().toISOString(),reconciliation:result,source_review:auditSourceReviewWorklist(p.manifest,plan,records,jobs,background,cache),approval_plan:approvalPlan,bulk_automation:bulk,manifest_delta:delta,
+ return json({state:"finance_report",mode:"read_only",manifest_sha256:p.manifest_sha256,generated_at:new Date().toISOString(),reconciliation:result,source_review:auditSourceReviewWorklist(p.manifest,plan,records,jobs,background,cache,links),approval_plan:approvalPlan,bulk_automation:bulk,manifest_delta:delta,
    observation:"Paged live inventory; revalidate before any later mutation."});
 }
 async function auditPipelineReport(principal,d){

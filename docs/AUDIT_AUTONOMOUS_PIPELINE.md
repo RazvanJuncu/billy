@@ -53,3 +53,62 @@ The worklist's raw monetary comparison accepts explicit TL/TRY equivalence and
 strict Swiss apostrophe-grouped decimal amounts. This normalization applies to
 the new display-only comparison, never to the existing intake, canonical ledger,
 paid verification, or approval gates. A conflicting amount remains unresolved.
+
+### Reviewed Source Continuation (development draft)
+
+This is a **separate one-source HQ exception**, not automatic overlap or bulk
+continuation. It accepts a reviewed, post-cutoff, single-paper, nonmonetary fuel
+release only, from the complete saved manifest. A reviewer attests to the exact
+original hash, printed reference, vendor, date, tail, uplift station and litres,
+enumerating all other matching candidate IDs and any excluded alias hashes.
+No manifest row, existing extraction, payment link or approval is rewritten.
+The initial scope excludes statements, monetary invoices, drafts, attached
+documents and all multi-paper sources. Canonical alias handling is intentionally
+limited to a PDF with positively matching fuel metadata and an alternate image;
+the duplicate alternative stays blocked. Unknown or contradictory identity
+remains held. The reviewer must compare originals and flight/dispatch evidence;
+the server does not independently read the pixels in preview.
+
+The Audit Lab button accepts an explicit JSON review (no default attestation):
+```json
+{"sha256":"<exact source hash>","token_limit":2400000,"evidence":{"attested":true,"reference":"<printed reference>","vendor":"<saved vendor>","date":"2026-12-20","registration":"YR-TEST","airport":"LRBS","litres":500,"alias_hashes":[],"candidate_ids":[]}}
+```
+The sample is synthetic, not an authorization. The absolute token ceiling
+must be based on the fresh recorded baseline and cannot exceed its value plus
+125,000, the configured threshold, or a previous reviewed ceiling. Each source
+needs 42,000 remaining recorded-token headroom. A prior queued/running job
+(including quarantined children), unfinished transfer, unresolved reviewed
+family, or missing/stale evidence blocks admission. At most three receipts
+per batch; the existing bulk unlock does not override this limit. No paid
+call happens during preview or receipt confirmation. Confirmation leaves the
+batch paused. A separate authorized resume uses the existing lease controller;
+the reviewed stage verifies original bytes, MIME, length, manifest, current
+inventory and full decision, stores immutable private evidence and queues one
+root in the same transaction, then atomically pauses the batch again. The
+budget is a recorded-token planning stop, not a hard provider billing cap.
+
+**Storage:** service-only RLS tables retain immutable review receipts (reviewer,
+timestamp, expiry, snapshot, manifest/inventory, typed decision and budget)
+and verified original bytes bound to the queued job. No public image access,
+no user-facing evidence download endpoint yet. Evidence is not removed by
+normal batch rollback; approved retention/access policy and a separately
+authorized supersession process are required before deletion or replacing an
+expired receipt. No evidence or customer identifiers are committed to GitHub.
+Expired/stale receipts block rather than silently reset or refresh work.
+The original bridge export ZIPs remain independent evidence until separately
+authorized retention ingestion; this implementation retains originals when
+staged, not a bulk archive upload.
+
+SBB correspondence uses only the read-only source review worklist: exact middle
+ticket token in a structured full reference, SBB issuer, validity start day,
+exact CHF fare, mutually unique assignment. Payment allocation is reported
+separately, and over-allocation or duplicate links are flagged. No approval
+matcher, native OCR, financial ledger or link state is changed.
+
+**Deployment gate:** `supabase/pending-migrations/audit_reviewed_source.sql` is
+intentionally pending, not an applied migration. Test it against an isolated
+PostgreSQL schema with the current migration chain before deployment. Apply
+schema before updated edge code; missing receipt storage fails closed. Do not
+resume production during development. Verify actual provider balance, clear the
+prior queue through an independently authorized review, confirm the exact
+source and current budget, and inspect each canary before considering the next.

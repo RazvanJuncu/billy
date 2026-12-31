@@ -56,6 +56,7 @@
   const fuelContinue=button("Preview fuel-release continuation",()=>void extendFuel());
   const manifestContinue=button("Preview fresh-manifest continuation",()=>void extendManifest());
   const overlapContinue=button("Preview reviewed pre-cutoff continuation",()=>void extendOverlap());
+  const reviewedContinue=button("Review one pinned fuel source",()=>void extendReviewedSource());
   const retryFailed=button("Retry failed transfers once",()=>void retryPipeline());
   const auditButton=button("Refresh engineering audit",()=>void engineeringAudit());
   const verifyButton=button("Verify disputed fields with AI",()=>void verifyDisputes());
@@ -66,7 +67,7 @@
   const engineBody=e("div"),financeBody=e("div");
   const financeButton=button("Refresh financial reconciliation",()=>void reconcileFinance()),financeExport=button("Export reconciliation",exportFinance);
   safety.append(e("h2","Migration safety"),summary,loadBatch,admission,unlock,cleanup,
-    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,overlapContinue,manifestContinue,
+    e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,overlapContinue,manifestContinue,reviewedContinue,
     e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
     e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
   actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,connection,status,actions,discoveryBody,safety,
@@ -117,7 +118,7 @@
     pipelineSummary.textContent=configured?Object.entries(pipelineState.counts||{}).map(([k,v])=>v+" "+k).join(" · ")+" · persisted on server":"No persistent work list loaded.";
     tokenBudget.disabled=locked;raiseBudget.disabled=!safe||!configured||locked||Number(tokenBudget.value)<=pipelineState?.token_limit||Number(tokenBudget.value)>2000000;
     fuelContinue.disabled=!safe||!configured||locked||!batchState?.paused||!batchState?.bulk_enabled||pipelineState?.items?.some(x=>["pending","leased","failed"].includes(x.state));
-    overlapContinue.disabled=fuelContinue.disabled;
+    overlapContinue.disabled=fuelContinue.disabled;reviewedContinue.disabled=fuelContinue.disabled;
     manifestContinue.disabled=fuelContinue.disabled||!bridgeActive||!manifest;
     retryFailed.disabled=!safe||!configured||locked||!pipelineState.items?.some(x=>x.state==="failed"&&x.retry_generation===0);
     const exceptions=pipelineState?.attention||[],unack=exceptions.filter(x=>!x.acknowledged_at);
@@ -432,6 +433,27 @@
       if(result.state!=="manifest_extended")throw Error(result.state);
       await pipelineRequest("status");financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
       status.textContent=result.count+" verified new source families appended. Admission remains paused. Resume only when ready.";
+    }catch(err){if(runEpoch===epoch)status.textContent=err.message;}
+    finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
+  }
+  async function extendReviewedSource(){
+    if(reviewedContinue.disabled)return;
+    const runEpoch=epoch;controlBusy=true;refresh();
+    try{
+      const raw=window.prompt("Enter reviewed evidence JSON for ONE pinned operational fuel source. Compare the original image, reference, uplift station and every listed alias/candidate before attesting. No upload or expense approval occurs here.",
+        JSON.stringify({sha256:"",token_limit:0,evidence:{attested:false,reference:"",vendor:"",date:"",registration:"",airport:"",litres:0,alias_hashes:[],candidate_ids:[]}},null,2));
+      if(!raw)return;
+      const parsed=JSON.parse(raw),fields={sha256:parsed.sha256,token_limit:parsed.token_limit,evidence:parsed.evidence};
+      const data=await pipelineRequest("reviewed_preview",fields);
+      if(runEpoch!==epoch)return;
+      if(data.state!=="reviewed_preview"){status.textContent="Reviewed source blocked: "+data.state;return;}
+      if(!window.confirm("Authorize only the following source for a later explicit resume? No expense approval. One root, then admission pauses. Recorded-token ceiling (not a provider cap): "+data.token_ceiling+"\n"+JSON.stringify(data.decision,null,2)))return;
+      if(runEpoch!==epoch)return;
+      const result=await pipelineRequest("reviewed_extend",{...fields,reason:data.snapshot,confirmed:true});
+      if(runEpoch!==epoch)return;
+      if(result.state!=="reviewed_extended")throw Error(result.state);
+      await pipelineRequest("status");
+      status.textContent="Receipt "+result.snapshot+" saved. Admission remains paused. Separately authorize extraction before resuming; receipt expires after 60 minutes.";
     }catch(err){if(runEpoch===epoch)status.textContent=err.message;}
     finally{if(runEpoch===epoch){controlBusy=false;refresh();}}
   }
