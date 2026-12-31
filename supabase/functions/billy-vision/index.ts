@@ -12725,7 +12725,7 @@ async function auditBridgeBatch(req,principal,mode){
   const [records,jobs,background,ledger,links]=await auditBridgeBatchInventory(principal,mode==="plan");
   const plan=auditBridgeBatchPlan(manifest,records,jobs,background,ledger,cutoff,mode==="stage"?hash:null);
   if(mode==="plan")return json({schema:AUDIT_BRIDGE_SCHEMA,month:manifest.month,mode:"read_only",uploads_authorized:false,batch_plan:plan,
-    ...auditBridgeReconcile(manifest,records,jobs,background),engineering:auditEngineering(manifest,plan,records,jobs,background,ledger,links)});
+    ...auditBridgeReconcile(manifest,records,jobs,background),source_review:auditSourceReviewWorklist(manifest,plan,records,jobs,background),engineering:auditEngineering(manifest,plan,records,jobs,background,ledger,links)});
   const group=plan.groups[0];
   if(!group||group.sha256!==hash||group.bytes!==file.size)return error("Source is not in this verified manifest.",409);
   let mime;try{mime=mimeOf(file.name,bytes);}catch{return error("Invalid source signature.",400);}
@@ -13024,6 +13024,61 @@ function auditFinanceIndependentIdentity(r,b,cache=auditBridgeCache()){
      return {stage,signals:["fuel_reference_variant","vendor","date","registration","airport"]};
  }
  return null;
+}
+// Display-only normalization. Do not use these in intake, paid verification,
+// financial ledger, or approval decisions: those retain their existing gates.
+function auditSourceReviewAmount(value){
+  if(typeof value==="string"){
+    const s=value.trim();
+    if(/^[-+]?\d{1,3}(?:'\d{3})+\.\d{1,2}$/.test(s)||/^[-+]?\d{1,3}(?:’\d{3})+\.\d{1,2}$/.test(s))
+      return auditBridgeAmount(s.replace(/['’]/g,""));
+  }
+  return auditBridgeAmount(value);
+}
+function auditSourceReviewCurrency(value){
+  return typeof value==="string"&&/^TL$/i.test(value.trim())?"TRY":auditFinanceCurrency(value);
+}
+function auditSourceReviewMoney(r,data){
+  const amount=auditSourceReviewAmount(r.amount),currency=auditSourceReviewCurrency(r.currency);
+  const raw=[data?.grand_total,data?.payment_amount].filter(x=>x!=null&&String(x).trim()!=="");
+  const values=[...new Set(raw.map(auditSourceReviewAmount))],observedCurrency=auditSourceReviewCurrency(data?.currency);
+  return {reference_minor:amount,reference_currency:currency,observed_minor:values.length===1?values[0]:null,observed_currency:observedCurrency,
+    status:amount===null||!currency||!observedCurrency||values.length!==1||values[0]===null?"not_comparable":
+      currency!==observedCurrency?"currency_difference":amount!==values[0]?"amount_difference":"agreement"};
+}
+function auditSourceReviewWorklist(manifest,plan,records,jobs,background,cache=auditBridgeCache()){
+  const byId=new Map(records.map(r=>[r.id,r])),src=new Map(manifest.records.map(x=>[x.record.id,x.record]));
+  const knownHashes=new Set([...records,...jobs,...background].map(x=>x.source_sha256));
+  const claimed=new Set(plan.groups.flatMap(g=>g.existing_family_ids));
+  const candidates=new Map(),reverse=new Map();
+  // Check global ambiguity including exact families, not just unmatched rows.
+  for(const [id,r] of src){
+    const matches=[];
+    for(const b of records){
+      const evidence=auditFinanceIndependentIdentity(r,b,cache);
+      if(!evidence)continue;
+      matches.push({record_id:b.id,...evidence});
+      reverse.set(b.id,(reverse.get(b.id)||0)+1);
+    }
+    candidates.set(id,matches);
+  }
+  const groups=plan.groups.filter(g=>g.sha256&&!knownHashes.has(g.sha256)).map(g=>{
+    const logical=g.mappings.map(m=>{
+      const r=src.get(m.source_id),matches=candidates.get(m.source_id).map(c=>({...c,claimed:claimed.has(c.record_id),competing:reverse.get(c.record_id)}));
+      const unique=matches.length===1&&!matches[0].claimed&&matches[0].competing===1?matches[0]:null;
+      const b=unique?byId.get(unique.record_id):null;
+      return {source_id:r.id,vendor:r.vendor,reference:r.invoice_number,date:r.document_date,service_date:r.service_date,role:auditFinanceReferenceRole(r),
+        strong_candidates:matches,unique_support:unique,other_candidates:m.candidates.map(c=>({record_id:c.id,evidence:c.evidence,claimed:claimed.has(c.id)})),
+        money:b?auditSourceReviewMoney(r,b[unique.stage==="reviewed"?"reviewed_data":"extracted_data"]):null};
+    });
+    const supported=logical.filter(x=>x.unique_support).length;
+    return {sha256:g.sha256,source_ids:g.source_ids,disposition:g.disposition,reasons:g.reasons,potential_record_ids:g.potential_record_ids,
+      status:supported===logical.length?"complete_metadata_support":supported?"partial_metadata_support":g.disposition==="possible_existing"?"possible_existing":"held_or_unresolved",logical};
+  });
+  const counts={};
+  for(const g of groups)counts[g.status]=(counts[g.status]||0)+1;
+  return {mode:"read_only",uploads_authorized:false,month:manifest.month,complete_scan:plan.complete,source_families:groups.length,
+    logical_records:groups.reduce((n,g)=>n+g.logical.length,0),counts,groups};
 }
 function auditFinanceCategoryState(r,b){
  const expected=auditFinanceCategory(r.category),native=auditFinanceCategory(b?.review_metadata?.classification?.expense_category);
@@ -13824,7 +13879,7 @@ async function auditPipelineFinanceReport(principal,d){
    delta.changed_family_preview=preview.groups.filter(g=>g.source_ids.some(id=>changed.has(id))).map(g=>({source_ids:g.source_ids,sha256:g.sha256,disposition:g.disposition,reasons:g.reasons,
      proposed_new_source:g.disposition==="new_candidate"&&!g.source_ids.some(id=>delta.rows.find(x=>x.source_id===id)?.status!=="new_logical_source")&&!work.some(w=>w.source_sha256===g.sha256)}));
  }
- return json({state:"finance_report",mode:"read_only",manifest_sha256:p.manifest_sha256,generated_at:new Date().toISOString(),reconciliation:result,approval_plan:approvalPlan,bulk_automation:bulk,manifest_delta:delta,
+ return json({state:"finance_report",mode:"read_only",manifest_sha256:p.manifest_sha256,generated_at:new Date().toISOString(),reconciliation:result,source_review:auditSourceReviewWorklist(p.manifest,plan,records,jobs,background,cache),approval_plan:approvalPlan,bulk_automation:bulk,manifest_delta:delta,
    observation:"Paged live inventory; revalidate before any later mutation."});
 }
 async function auditPipelineReport(principal,d){
