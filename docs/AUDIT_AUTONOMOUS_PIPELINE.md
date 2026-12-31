@@ -28,3 +28,28 @@ The initial authenticated JetRead acceptance test is still required. No source t
 ### Targeted hashing (Bridge 0.5.1)
 
 After updating or reloading, run **Discover inventory** again for the desired scope. In **Target source IDs**, paste one or more exact discovery record IDs (comma, semicolon, whitespace or newline separated), then click **Hash selected IDs**. The Bridge validates every ID against the current discovery snapshot before retrieving any photos, deduplicates the list, and limits it to 50 distinct IDs per action. Invalid or unknown IDs fail the entire selection without a photo request. The targeted action never falls back to the bulk candidate list; a successfully verified row is skipped on retry within the same scan. Use **Save discovery report** to export the results. Only the discovery report changes locally; no migration manifest, source authorization, upload, accounting record or AI provider is touched.
+
+### Source-family review (Bridge 0.5.2)
+
+The read-only plan and financial-report responses now include a separate
+`source_review` worklist for retrieved hashes absent from document, intake and
+attachment job fingerprints. It counts complete/partial metadata support, other
+possible existing families and held/unresolved families. Strong support must be
+globally unique across all manifest logical records and cannot reuse a record
+already in any exact source family. Even complete metadata support does not
+prove physical identity or change a migration disposition.
+
+For manual visual comparison, select a worklist category and batch and copy the
+pinned ID/SHA-256 lines into Bridge → Inventory Discovery → Source image
+evidence. First discover inventory for the relevant scope. The Bridge validates
+all IDs against the current discovery report, retrieves only explicit targets
+(up to 50 and 100 MiB total), verifies each fresh hash and exports a local ZIP of
+original bytes with an evidence index. A mismatch, invalid source, size limit or
+pause stops the export without an archive. The ZIP is not a migration manifest
+and contains private source images; keep it in the authorized audit workspace.
+No source images are sent to HQ or persisted by this action.
+
+The worklist's raw monetary comparison accepts explicit TL/TRY equivalence and
+strict Swiss apostrophe-grouped decimal amounts. This normalization applies to
+the new display-only comparison, never to the existing intake, canonical ledger,
+paid verification, or approval gates. A conflicting amount remains unresolved.
