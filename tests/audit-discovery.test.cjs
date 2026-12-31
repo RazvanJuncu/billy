@@ -110,7 +110,7 @@ test("Bridge UI fetches only the explicitly selected photo and exports discovery
  vm.runInNewContext(script,{window:win,location:{origin:"https://myjet.jetread.io"},
   document:{body,createElement:tag=>new El(tag)},sessionStorage:{getItem:()=>null,removeItem:()=>{}},
   GM_listValues:()=>[],GM_getValue:()=>null,GM_setValue:()=>{throw Error("unexpected bridge write");},GM_deleteValue:()=>{throw Error("unexpected bridge delete");},
-  setInterval:()=>0,setTimeout:(fn)=>{fn();return 0;},AbortController,AbortSignal,DOMException,Response,Blob,TextDecoder,Uint8Array,
+  setInterval:()=>0,setTimeout:(fn)=>{fn();return 0;},AbortController,AbortSignal,DOMException,Response,Blob,TextDecoder,TextEncoder,Uint8Array,
   crypto:{subtle:{digest:async(_algorithm,content)=>crypto.createHash("sha256").update(content).digest()}},
   URL:{createObjectURL:blob=>{exported=blob;return "blob:test";},revokeObjectURL:()=>{}},
   fetch:async(url,opts)=>{
@@ -138,4 +138,42 @@ test("Bridge UI fetches only the explicitly selected photo and exports discovery
  assert.equal(result.records.find(x=>x.record.id==="b").source.sha256,crypto.createHash("sha256").update(bytes).digest("hex"));
  assert.equal(result.records.find(x=>x.record.id==="a").source.state,"not_checked");
  assert.equal(result.records.find(x=>x.record.id==="c").source.state,"not_checked");
+ const evidence=body.all().find(x=>x["aria-label"]==="Evidence source IDs and hashes");
+ evidence.value="b "+result.records.find(x=>x.record.id==="b").source.sha256;evidence.handlers.input();
+ find("Export selected source images (ZIP)").click();
+ await settle(()=>!find("Save discovery report").disabled);
+ assert.equal(calls.length,3);assert.ok(calls[2].endsWith("/b/photo"));
+ assert.equal(exported.type,"application/zip");
+ assert.equal(Buffer.from(await exported.arrayBuffer()).readUInt32LE(0),0x04034b50);
+});
+test("pinned evidence validates the entire selection before retrieving exact bytes",async()=>{
+ const crypto=require("node:crypto"),bytes=Buffer.from("%PDF-test-evidence"),hash=crypto.createHash("sha256").update(bytes).digest("hex");
+ const d=scan([row("first"),row("second"),row("third")]);
+ const target=bridge.selectEvidenceTargets(d,"second "+hash+"\nsecond "+hash);
+ assert.deepEqual(target,[{id:"second",sha256:hash}]);
+ for(const input of ["first "+hash+"\nunknown "+hash,"first "+hash+"\nfirst "+H,"first","../first "+hash])
+  assert.throws(()=>bridge.selectEvidenceTargets(d,input));
+ const calls=[],read=async id=>{calls.push(id);return {info:{state:"retrieved",sha256:hash,bytes:bytes.length,mime:"application/pdf"},bytes}};
+ const files=await bridge.collectEvidence(target,new AbortController().signal,()=>{},read,async()=>{});
+ assert.deepEqual(calls,["second"]);assert.equal(files[0].name,"second.pdf");
+ assert.equal(d.records[1].source.state,"not_checked","export never changes the discovery or migration fingerprint");
+ const archive=Buffer.from(await bridge.evidenceZip(files,"2026-12").arrayBuffer());
+ assert.equal(archive.readUInt32LE(0),0x04034b50);
+ const n=archive.readUInt16LE(26),size=archive.readUInt32LE(18);
+ assert.equal(archive.subarray(30,30+n).toString(),"second.pdf");
+ assert.deepEqual(archive.subarray(30+n,30+n+size),bytes);
+ const end=archive.length-22;assert.equal(archive.readUInt32LE(end),0x06054b50);assert.equal(archive.readUInt16LE(end+10),2);
+ assert.equal(archive.readUInt32LE(archive.readUInt32LE(end+16)),0x02014b50);
+ await assert.rejects(bridge.collectEvidence([{id:"first",sha256:H},{id:"third",sha256:hash}],new AbortController().signal,()=>{},read,async()=>{}),/Source changed/);
+ assert.equal(calls.at(-1),"first");
+ d.records[0].source={state:"verified_discovery",sha256:hash,bytes:bytes.length,mime:"application/pdf"};
+ assert.throws(()=>bridge.selectEvidenceTargets(d,"first "+H),/differs/);
+});
+test("evidence export stops on pause without continuing or accumulating an archive",async()=>{
+ const d=scan([row("a"),row("b")]),bytes=Buffer.from("%PDF-evidence"),c=new AbortController(),calls=[];
+ const targets=bridge.selectEvidenceTargets(d,"a "+H+"\nb "+H);
+ await assert.rejects(bridge.collectEvidence(targets,c.signal,()=>{},async id=>{
+  calls.push(id);return {info:{state:"retrieved",sha256:H,bytes:bytes.length,mime:"application/pdf"},bytes};
+ },async()=>c.abort()),/paused/);
+ assert.deepEqual(calls,["a"]);
 });
