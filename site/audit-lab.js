@@ -44,7 +44,7 @@
   cutoff.addEventListener("change",()=>{resetMonth();savePrefs({cutoff:cutoff.value,finance:false,engineering:false});refresh();void control("status");});
   const canary=button("Run / resume three-source canary",()=>void batch(3)),
     stage=button("Run / resume bulk pipeline",()=>void batch(100)),pause=button("Pause after current source",()=>{pauseRequested=true;status.textContent="Pausing after the current source response…";refresh();});
-  const body=e("div",null,"billy-audit-body");
+  const body=e("div",null,"billy-audit-body"),discoveryBody=e("div");
   const safety=e("div",null,"billy-audit-safety"),summary=e("p","No migration batch loaded.");
   const loadBatch=button("Refresh batch status",()=>void control("status")),
     admission=button("Pause migration admission",()=>void control(batchState?.paused?"resume":"pause")),
@@ -69,7 +69,7 @@
     e("h2","Persistent transfer controller"),pipelineSummary,budgetLabel,raiseBudget,retryFailed,fuelContinue,overlapContinue,manifestContinue,
     e("h2","Processing exceptions"),attentionSummary,acknowledge,attentionList,
     e("p","One transfer at a time; backpressure at 5 active source families. Three exhausted transfers or 3 new or changed processing families needing attention pause admission. Acknowledged exceptions remain unresolved and available for review. The token threshold counts stored native extraction tokens only, not total provider billing."));
-  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,connection,status,actions,safety,
+  actions.append(connect,importButton,run,save,canary,stage,pause,file);dialog.append(header,intro,cutoffLabel,connection,status,actions,discoveryBody,safety,
     e("h2","Inventory & financial reconciliation"),financeButton,financeExport,financeBody,
     e("h2","Engineering audit"),auditButton,verifyButton,exportIssues,engineBody,body);document.body.append(dialog);
   const style=e("style");style.textContent=".billy-audit-dialog{box-sizing:border-box;width:min(960px,95vw);max-height:88vh;overflow:auto;background:var(--surface,#121719);color:var(--text,#edf1f3);border:1px solid #48545a;border-radius:14px;padding:20px;text-align:left}.billy-audit-dialog::backdrop{background:#0009}.billy-audit-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.billy-audit-dialog h1{font-size:23px;margin:0}.billy-audit-dialog h2{font-size:16px;margin:18px 0 8px}.billy-audit-dialog p{font-size:13px;line-height:1.55}.billy-audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.billy-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}.billy-audit-tile{border:1px solid #48545a;padding:10px;border-radius:8px;font-size:12px;overflow-wrap:anywhere}.billy-audit-tile strong{display:block;font-size:22px}.billy-audit-dialog table{width:100%;border-collapse:collapse;font-size:12px}.billy-audit-dialog th,.billy-audit-dialog td{text-align:left;padding:7px;vertical-align:top;border-bottom:1px solid #48545a;overflow-wrap:anywhere}.billy-audit-scroll{overflow:auto;max-height:45vh}.billy-audit-dialog select{max-width:100%;font:inherit;margin:8px 0;padding:5px}.billy-audit-dialog details{margin:12px 0}.billy-audit-status{min-height:1.5em;color:#a6bbc9}";document.head.append(style);
@@ -79,7 +79,7 @@
   }
   function invalidate(){
     if(savedScope===scope())return;
-    epoch++;controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();engineBody.replaceChildren();financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
+    epoch++;controller?.abort();controller=null;wirePending?.reject(Error("Account changed."));wirePending=null;pauseRequested=true;batchBusy=false;generation++;savedScope=scope();manifest=null;report=null;waiting=false;busy=false;bridgeActive=false;batchState=null;pipelineState=null;engineeringReport=null;verificationHistory=[];verificationBusy=false;controlBusy=false;clearTimeout(waitingTimer);body.replaceChildren();discoveryBody.replaceChildren();engineBody.replaceChildren();financeReport=null;approvalValidation.clear();bulkValidation.clear();financeBody.replaceChildren();
     attentionKey=null;lastReady=false;batchFresh=false;autoOpened=false;restoreView=null;
     if(dialog.open)dialog.close();
     if(savedScope){
@@ -217,12 +217,28 @@
     status.textContent="Received "+value.records.length+" source records for "+value.month+". Ready for read-only reconciliation.";
     body.replaceChildren();refresh();
   }
+  function showDiscovery(value){
+    const rows=value.records;
+    if(value.mode!=="read_only_discovery"||!Array.isArray(rows)||rows.length>5000||!/^\d{4}-(0[1-9]|1[0-2])$/.test(value.month||"")||
+      rows.some(x=>!x?.record||typeof x.record.id!=="string"||!Array.isArray(x.reasons)||x.reasons.some(v=>typeof v!=="string")))throw Error("Invalid discovery report.");
+    const summary=e("details");summary.open=true;
+    summary.append(e("summary","Inventory Discovery · "+value.month+" · "+rows.length+" candidate records"),
+      e("p","Local read-only discovery evidence. Not a migration manifest; no source transfer or approval is authorized."),
+      e("p",rows.filter(x=>x.reasons.includes("undated_or_invalid_date")).length+" undated/invalid · "+rows.filter(x=>x.reasons.includes("recent_timestamp")).length+" recent timestamp · "+rows.filter(x=>x.source?.state==="verified_discovery").length+" discovery hashes"));
+    const visible=rows.filter(x=>x.reasons.some(r=>r!=="dated_month")||x.metadata_state!=="unchanged");
+    const viewport=e("div",null,"billy-audit-scroll");
+    viewport.append(table(["Source ID","Document date","Status","Discovery evidence","Source hash state"],visible.map(x=>[
+      x.record.id,String(x.record.document_date||"—"),String(x.record.status||"—"),x.reasons.join(", ")+" · "+String(x.metadata_state||"not compared"),String(x.source?.state||"not checked")])));
+    summary.append(viewport);discoveryBody.replaceChildren(summary);
+  }
   file.addEventListener("change",async()=>{
     const currentScope=savedScope;
     try{
-      const f=file.files?.[0];if(!f||f.size>LIMIT)throw Error("Invalid file or manifest too large.");
+      const f=file.files?.[0];if(!f||f.size>8*1024*1024)throw Error("Invalid file or manifest too large.");
       const value=JSON.parse(await f.text());
       if(!ready()||!currentScope||currentScope!==scope()||busy||waiting||batchBusy||controlBusy||verificationBusy)return;
+      if(value?.schema==="billy-audit-discovery/1"){showDiscovery(value);return;}
+      if(f.size>LIMIT)throw Error("Invalid file or manifest too large.");
       bridgeActive=false;accept(value);void reconcile();
     }catch(err){status.textContent=err.message||"Unable to read manifest.";}
     finally{file.value="";refresh();}
@@ -381,6 +397,7 @@
       const token_limit=Math.min(2500000,pipelineState.token_limit+500000),fields={manifest,token_limit};
       const data=await pipelineRequest("manifest_preview",fields);
       if(runEpoch!==epoch)return;
+      if(data.state==="no_changes"){status.textContent="No changes detected. All "+data.new_count+" source records are unchanged; migration admission remains paused.";return;}
       if(data.state!=="manifest_preview"){status.textContent="Fresh manifest not extended: "+data.state;return;}
       if(!confirm("Append "+data.count+" eligible new source families ("+data.previous_count+" → "+data.new_count+" reference records)? "+(data.held?.length||0)+" new families remain held. Prior records and work stay unchanged. Recorded extraction-token ceiling: "+token_limit+" (not a provider billing cap). Admission stays paused until you resume."))return;
       const result=await pipelineRequest("manifest_extend",{...fields,reason:data.snapshot,confirmed:true});
@@ -809,3 +826,4 @@
   document.addEventListener("visibilitychange",()=>{if(!document.hidden){refresh();if(dialog.open&&ready()&&!controlBusy&&!busy&&!waiting&&!batchBusy&&!verificationBusy)void control("status");}});
   refresh();
 })();
+
