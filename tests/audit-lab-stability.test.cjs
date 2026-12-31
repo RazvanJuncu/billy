@@ -57,3 +57,14 @@ test("pagehide and bfcache pageshow restore timers without starting migration",a
  const x=app();x.launch.click();await settle();x.events.pagehide();assert.equal(x.timers.size,0);
  x.events.pageshow({persisted:true});await settle();assert.equal(x.timers.size,2);assert.ok(x.dialog.open);
 });
+
+test("local discovery import is display-only and cleared on account change",async()=>{
+ const x=app();x.launch.click();await settle();
+ const file=x.dialog.all().find(n=>n.tagName==="input"&&n.type==="file");
+ const d={schema:"billy-audit-discovery/1",mode:"read_only_discovery",month:"2026-12",records:[{record:{id:"undated",document_date:null,status:"pending"},reasons:["undated_or_invalid_date"],metadata_state:"not_compared",source:{state:"historical_only"}}]};
+ file.files=[{size:JSON.stringify(d).length,text:async()=>JSON.stringify(d)}];
+ const before=x.calls.length;await file.listeners.change();await settle();
+ assert.ok(x.dialog.textContent.includes("Inventory Discovery · 2026-12"));assert.ok(x.dialog.textContent.includes("historical_only"));
+ assert.equal(x.calls.length,before);assert.ok(x.button("Run / resume bulk pipeline").disabled);
+ x.state.org="other";x.refresh();assert.ok(!x.dialog.textContent.includes("Inventory Discovery · 2026-12"));
+});
