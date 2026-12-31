@@ -13662,6 +13662,13 @@ async function auditPipelineControl(req,principal){
    if(!p||!p.batch.paused||!p.batch.bulk_enabled)return json({state:"pause_required"},409);
    if(d.action==="manifest_extend"&&(d.confirmed!==true||!AUDIT_BRIDGE_HASH.test(d.reason||"")))return error("Explicit review confirmation and current snapshot required.",400);
    let incoming;try{incoming=auditBridgeManifest(d.manifest);if(!Number.isInteger(d.token_limit)||d.token_limit<p.token_limit||d.token_limit>Math.min(2500000,p.token_limit+500000))throw Error("Invalid budget");}catch{return error("Invalid fresh manifest or bounded budget.",400);}
+   // An identical, complete snapshot is a successful read-only no-op.
+   // Check before loading inventory and never call the continuation RPC.
+   if(d.action==="manifest_preview"&&incoming.month===p.manifest.month&&incoming.records.every(x=>x.source.state==="retrieved")){
+     const delta=auditFinanceManifestDelta(p.manifest,incoming);
+     if(delta.saved_count===delta.new_count&&delta.rows.every(x=>x.status==="unchanged"))
+       return json({state:"no_changes",count:0,previous_count:delta.saved_count,new_count:delta.new_count,mode:"read_only",uploads_authorized:false});
+   }
    const rev=await database(principal,"POST","rpc/billy_audit_overlap_inventory",{},{p_org:principal.organization_id,p_user:principal.user_id});
    if(rev?.state!=="inventory"||!AUDIT_BRIDGE_HASH.test(rev.token||""))return error("Inventory token unavailable.",409);
    const [records,jobs,background,ledger]=await auditBridgeBatchInventory(principal);
