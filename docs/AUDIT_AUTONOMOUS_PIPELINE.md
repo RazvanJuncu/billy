@@ -24,3 +24,7 @@ This is a separate **read-only discovery** workflow, not an extension of a migra
 6. A complete unchanged fresh migration manifest now returns `no_changes` during preview, before inventory matching or continuation RPC. Changes, removals and shared-source additions still use the existing fail-closed rules. No approval, token budget or admission change is made on this no-op.
 
 The initial authenticated JetRead acceptance test is still required. No source timestamps have been verified against the live API in the development environment; the timestamp-coverage report is designed to make that observable.
+
+### Targeted hashing (Bridge 0.5.1)
+
+After updating or reloading, run **Discover inventory** again for the desired scope. In **Target source IDs**, paste one or more exact discovery record IDs (comma, semicolon, whitespace or newline separated), then click **Hash selected IDs**. The Bridge validates every ID against the current discovery snapshot before retrieving any photos, deduplicates the list, and limits it to 50 distinct IDs per action. Invalid or unknown IDs fail the entire selection without a photo request. The targeted action never falls back to the bulk candidate list; a successfully verified row is skipped on retry within the same scan. Use **Save discovery report** to export the results. Only the discovery report changes locally; no migration manifest, source authorization, upload, accounting record or AI provider is touched.
