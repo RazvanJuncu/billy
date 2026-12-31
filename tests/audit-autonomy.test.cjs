@@ -487,3 +487,19 @@ test("fresh manifest permits only new whole families under the existing matcher"
  assert.equal(a.auditManifestContinuation(old,a.auditBridgeManifest(manifest([src("old"),src("nested")])),p),null);
  assert.equal(a.auditManifestContinuation(old,a.auditBridgeManifest(manifest([src("fresh",{},H2)])),p),null);
 });
+
+
+test("identical complete fresh preview is a read-only no-op before matcher or RPC",async()=>{
+ const saved=manifest([src("old"),src("old2",{},H2)]);
+ const normalized=api().auditBridgeManifest(saved),calls=[];
+ const a=api({database:async(p,method,table)=>{
+  calls.push([method,table]);if(method!=="GET")throw Error("unexpected write or RPC");
+  if(table==="billy_audit_pipelines")return [{manifest:normalized,token_limit:2500000}];
+  if(table==="billy_audit_batches")return [{id:J,month:"2026-12",cutoff:"2026-12-09",paused:true,bulk_enabled:true}];
+  throw Error("unexpected inventory read");
+ }});
+ const req=new Request("https://test",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({batch_id:J,action:"manifest_preview",manifest:manifest([...saved.records].reverse()),token_limit:2500000})});
+ const response=await a.auditPipelineControl(req,{role:"owner",organization_id:J,user_id:J2});
+ assert.equal(response.status,200);assert.deepEqual(await response.json(),{state:"no_changes",count:0,previous_count:2,new_count:2,mode:"read_only",uploads_authorized:false});
+ assert.equal(calls.length,2);
+});
